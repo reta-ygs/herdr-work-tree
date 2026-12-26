@@ -33,5 +33,8 @@ jobs:
       - name: Build the packages and run the checks
         run: nix flake check --print-build-logs
 
+      - name: Remove the Git LFS filter of the runner image
+        run: sudo git config --system --remove-section filter.lfs
+
       - name: Run the tests
         run: bash tests/run-all.sh

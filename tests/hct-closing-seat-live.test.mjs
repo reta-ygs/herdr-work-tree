@@ -85,7 +85,7 @@ test('a seat is closed from its detail by the same checks as hct close', async (
   const before = endings().length;
   await choose('desk', 'api', /❯ 一覧へ戻る/);
   const shown = await choose('desk', CLOSE, CONFIRM);
-  assert.match(shown, /動いているプロセスが 3件: (coreutils|sleep) 2個、node[^]*一緒に終わることがあるもの: [^\n]*node/);
+  assert.match(shown, /動いているプロセスが 3件: (?:coreutils 2個、node|node、sleep 2個)[^]*一緒に終わることがあるもの: [^\n]*node/);
   assert.match(shown, new RegExp(`席も閉じる[^]*claude --resume ${session}`));
   assert.match(await confirm('desk', /api（t\w+）を閉じた/), new RegExp(session));
   assert.equal(await isRunning(address), false);

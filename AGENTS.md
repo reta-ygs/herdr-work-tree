@@ -33,6 +33,7 @@ bash tests/run-all.sh
 - Tests import from `../src`. The live tests also run the package that Nix builds.
 - Tests must never touch a running herdr-core, the database on `127.0.0.1:8789` or GitHub. `tests/hct-suite.sh` gives each group its own.
 - The tests of seats need a systemd user session. When you change `seat.c`, `seats.mjs`, `slices.mjs`, `revive.mjs` or `up.mjs`, run the suite where one exists, and check that the output has no `SKIP`.
+- The tests expect a system Git configuration (`/etc/gitconfig`) without filters. hct ignores `GIT_*` variables, and with a filter such as Git LFS it reports uncommitted changes as not certain.
 - A new live test file must be added to the list in `tests/hct-suite.sh`.
 - If a live test times out on a busy machine, run that file alone before you change it, for example `bash tests/run-all.sh seat-live` for `tests/hct-seat-live.test.mjs`. Do not raise limits to hide it.
 
