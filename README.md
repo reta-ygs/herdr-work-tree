@@ -99,6 +99,8 @@ All settings are under `programs.hct.settings`.
 | `minAvailable` | `"4G"` | Available memory below which hct starts no agent |
 | `maxWorking` | `4` | Working agents at which hct starts no other agent |
 | `maxAgents` | `8` | Agents in seats at which hct starts no other agent |
+| `limitAgents` | `true` | Set to `false` to remove only the `maxAgents` limit. Working and memory limits still apply. |
+| `recordMemoryRefusals` | `false` | Record the time and reason when memory limits prevent a start. Run `hct memory-refusals --weeks 8` for weekly counts. |
 | `personalOwners` | `[ ]` | GitHub owners whose repositories are personal. All others count as company repositories. |
 | `personalAgents`, `companyAgents` | `[ "claude" "codex" "pi" ]` | Agents that may work in each kind of repository. `personalAgents` also accepts `"agy"`, Antigravity CLI. |
 | `autoSelectPersonalAgent` | `false` | In personal repositories, `hct run` without `--agent` starts the first agent of `personalAgents` that is installed |

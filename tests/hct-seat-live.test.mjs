@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { before, test } from 'node:test';
@@ -236,8 +236,16 @@ test('no agent starts beyond the thresholds unless it is forced', async () => {
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /空きメモリ.*--force/);
   assert.equal(starts().length, count);
+  const stats = async () => JSON.parse((await hctWith({ HCT_CONFIG: config }, 'memory-refusals', '--weeks', '1', '--json')).stdout);
+  assert.deepEqual(await stats(), { recording: false, weeks: null });
+  fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config)), recordMemoryRefusals: true }));
+  assert.equal((await hctWith({ HCT_CONFIG: config }, ...args)).code, 1);
   const forced = await hctWith({ HCT_CONFIG: config }, ...args, '--force');
   assert.equal(forced.code, 0, forced.stderr);
+  const { weeks: [row] } = await stats();
+  assert.deepEqual([row.total, row.available, row.slice], [1, 1, 0]);
+  const line = fs.readFileSync(path.join(process.env.XDG_STATE_HOME, 'hct', 'memory-refusals.jsonl'), 'utf8');
+  assert.match(line, /^\{"at":"[\dT:.-]+Z","reasons":\["available"\]\}\n$/);
   await ready('tight', 'pi');
   await steps('close', 'tight');
   const begun = starts().length;
@@ -265,6 +273,7 @@ test('only opted-in personal child seats choose Antigravity and hand over withou
   const env = { HCT_CONFIG: config };
   const options = { ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG, 'utf8')), personalOwners: ['me'], autoSelectPersonalAgent: true };
   const allow = personalAgents => fs.writeFileSync(config, JSON.stringify({ ...options, personalAgents }));
+  await steps('link', 'coord', '--issue', 'TSK-711');
   allow(['agy', 'codex']);
   const count = starts().length;
   assert.equal((await hctWith(env, ...args)).code, 2);
@@ -290,6 +299,7 @@ test('only opted-in personal child seats choose Antigravity and hand over withou
   assert.match(start.prompt, /hct role[^]*brief\.md/);
   assert.ok(start.prompt.includes(CHILD_RULE));
   assert.match(await roleIn('auto'), /リード auto[^]*--agent を省いて[^]*hct report|リード auto[^]*hct report[^]*--agent を省いて/);
+  assert.doesNotMatch(await roleIn('auto'), /TSK-711/);
   assert.match((await hctWith(env, 'swap', 'auto', 'agy', '--resume')).stderr, /再開できる agy の会話がない/);
   assert.equal(readSeat('auto').agent, start.pid);
   assert.deepEqual(starts().slice(count), ['agy']);
@@ -309,6 +319,15 @@ test('only opted-in personal child seats choose Antigravity and hand over withou
   assert.equal((await hctWith(env, 'swap', 'auto', 'agy')).code, 0);
   await ready('auto', 'antigravity');
   assert.match(lastStart('agy').prompt, /引き継いでください/);
+  const remote = owner => execFileSync('git', ['-C', cwd, 'remote', 'set-url', 'origin', `git@github.com:${owner}/tool.git`]);
+  remote('acme');
+  assert.equal((await hctWith(env, 'swap', 'auto', 'codex')).code, 0);
+  await ready('auto', 'codex');
+  const current = readSeat('auto');
+  const record = readRecord('auto');
+  remote('me');
+  assert.match((await hctWith(env, 'swap', 'auto', 'agy', '--force')).stderr, /引き継ぎ元/);
+  assertStillRunning('auto', current, record);
   await steps('close', 'auto');
   const only = path.join(work, 'only-codex');
   fs.mkdirSync(only);
@@ -346,3 +365,82 @@ test('a seat of an older hct keeps its agent when it cannot start the new one', 
   await ready('older', 'pi');
   await steps('close', 'older');
 });
+
+function assertStillRunning(slug, seat, record) {
+  assert.deepEqual(readRecord(slug), record);
+  assert.equal(readSeat(slug).pid, seat.pid);
+  assert.equal(readSeat(slug).agent, seat.agent);
+  assert.ok(members(slug).includes(String(seat.agent)));
+  process.kill(seat.agent, 0);
+}
+
+test('swap checks the running supervisor’s own settings before stopping the agent', async () => {
+  const cwd = path.join(work, 'settings');
+  execFileSync('git', ['init', '-q', cwd]);
+  execFileSync('git', ['-C', cwd, 'remote', 'add', 'origin', 'git@github.com:alice/shop.git']);
+  const file = path.join(work, 'restricted.json');
+  const settings = { ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG)), personalOwners: ['alice'], personalAgents: ['codex'] };
+  fs.writeFileSync(file, JSON.stringify(settings));
+  const call = (bin, config, ...args) => spawnSync(bin, args, { encoding: 'utf8', env: { ...process.env, HCT_CONFIG: config } });
+  const { HCT_TEST_RESTRICTED_BIN: restricted, HCT_TEST_EXPANDED_BIN: expanded } = process.env;
+  for (const [slug, config] of [['wrapped', ''], ['explicit', file]]) {
+    const start = call(restricted, config, 'run', slug, '--cwd', cwd, '--brief', brief, '--agent', 'codex');
+    assert.equal(start.status, 0, start.stderr);
+    await ready(slug, 'codex');
+    const seat = readSeat(slug);
+    const record = readRecord(slug);
+    const swap = agent => call(expanded, '', 'swap', slug, agent, '--force');
+    assert.match(swap('agy').stderr, /agy はこのリポジトリでは使えない/);
+    assertStillRunning(slug, seat, record);
+    assert.match(await roleIn(slug), /hct role/);
+    if (config) {
+      assert.match(swap('claude').stderr, /claude はこのリポジトリでは使えない/);
+      assertStillRunning(slug, seat, record);
+      fs.unlinkSync(config);
+      assert.match(swap('claude').stderr, /設定を読めない/);
+      assertStillRunning(slug, seat, record);
+      fs.writeFileSync(config, JSON.stringify({ ...settings, personalOwners: [] }));
+      assert.match(swap('claude').stderr, /所有者の判定が変わった/);
+      assertStillRunning(slug, seat, record);
+      fs.writeFileSync(config, JSON.stringify({ ...settings, personalAgents: ['codex', 'claude'] }));
+    }
+    const result = swap('claude');
+    assert.equal(result.status, 0, result.stderr);
+    await ready(slug, 'claude');
+    await steps('close', slug);
+  }
+});
+
+for (const [slug, bin, reason] of [
+  ['previous', process.env.HCT_TEST_PREVIOUS_BIN, /agy に対応しているか確認できない/],
+  ['prior', process.env.HCT_TEST_PRIOR_BIN, /引き継ぎ元/],
+]) {
+  if (!bin) continue;
+  test(`a ${slug} supervisor keeps its agent with new settings and unknown history`, async () => {
+    const cwd = path.join(work, slug);
+    execFileSync('git', ['init', '-q', cwd]);
+    execFileSync('git', ['-C', cwd, 'remote', 'add', 'origin', 'git@github.com:alice/shop.git']);
+    const config = path.join(work, slug + '.json');
+    const settings = {
+      ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG)), personalOwners: ['alice'], personalAgents: ['agy', 'codex', 'claude'],
+      autoSelectPersonalAgent: true, limitAgents: false, recordMemoryRefusals: true,
+    };
+    fs.writeFileSync(config, JSON.stringify(settings));
+    execFileSync(bin, ['run', slug, '--cwd', cwd, '--brief', brief, '--agent', 'codex', '--parent', 'coord'], {
+      env: { ...process.env, HCT_CONFIG: config },
+    });
+    await ready(slug, 'codex');
+    const seat = readSeat(slug);
+    const record = readRecord(slug);
+    const next = path.join(work, slug + '-new.json');
+    fs.writeFileSync(next, JSON.stringify({ ...settings, personalAgents: ['future', ...settings.personalAgents], future: true }));
+    const swap = agent => hctWith({ HCT_CONFIG: next }, 'swap', slug, agent, '--force');
+    assert.match((await swap('agy')).stderr, reason);
+    assertStillRunning(slug, seat, record);
+    const changed = await swap('claude');
+    assert.equal(changed.code, 0, changed.stderr);
+    await ready(slug, 'claude');
+    assert.equal(readRecord(slug).personal, false);
+    await steps('close', slug);
+  });
+}

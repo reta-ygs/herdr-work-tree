@@ -71,7 +71,7 @@ static bool save(const char *phase) {
   int file = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (file < 0)
     return false;
-  bool written = dprintf(file, "pid=%ld\nstart=%lld\nphase=%s\nrequest=%s\nagent=%ld\n%s", (long)getpid(), started_at,
+  bool written = dprintf(file, "pid=%ld\nstart=%lld\nphase=%s\npolicy=1\nrequest=%s\nagent=%ld\n%s", (long)getpid(), started_at,
                          phase, request, (long)agent, fields) > 0;
   close(file);
   return written && rename(temporary, final) == 0;

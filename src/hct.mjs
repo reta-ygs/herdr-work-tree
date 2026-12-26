@@ -16,6 +16,7 @@ import { linkFacts } from './lookup.mjs';
 import { conversationOf, earlierPlaces, readRecord, samePlace, sharedDirectory } from './nodes.mjs';
 import { describeNodes, observe } from './observe.mjs';
 import { readConfig } from './policy.mjs';
+import { weeklyRefusals } from './refusals.mjs';
 import { markRead, next, ownSession, readResult, report, why } from './report.mjs';
 import { identify, quote, resolveTarget } from './resume.mjs';
 import { currentRole, hookRole } from './role.mjs';
@@ -56,9 +57,13 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       席を作り、指示（brief）を渡してエージェントを起動する。親の既定は実行したセッション
       個人用の自動選択が有効な個人リポジトリだけ --agent を省略でき、許可順に最初に見つかったものを使う
       稼働数か空きメモリが基準を外れていると起動しない。--force で承知のうえ起動する
+      limitAgents を false にすると総席数の上限だけを外す
+  hct memory-refusals [--weeks <週数>] [--json]
+      recordMemoryRefusals で記録したメモリ不足による起動拒否を月曜始まりで集計する（今週を含む 8 週が既定）
   hct swap <slug> <${AGENTS.join('|')}> [--resume] [--model <モデル>] [--force]
       席の中のエージェントを差し替える。旧エージェントの停止を確かめてから起動し、子・待ち・ターミナルは残す
       既定では handoff.md を渡して新しい会話を始める。--resume は、その席で使った同じエージェントの会話を続ける
+      交代先を監督プロセスの設定が拒否するときは、旧エージェントを止める前に中止する
       agy は子の席の新しい会話だけで使え、--resume は使えない
       途中で止まったときは、同じコマンドをもう一度実行する
   hct report <ファイル> [--slug <slug>]
@@ -800,6 +805,18 @@ async function open(args) {
 }
 
 const commands = {
+  'memory-refusals': args => {
+    const { options } = parse(args, { weeks: string, json: flag }, []);
+    const weeks = options.weeks ?? '8';
+    if (!/^[1-9]\d{0,2}$/.test(weeks)) throw usageError('--weeks は 1 から 999 の整数で指定する');
+    const recording = readConfig().recordMemoryRefusals;
+    const rows = weeklyRefusals(Number(weeks));
+    if (options.json) return print(JSON.stringify({ recording, weeks: rows }, null, 2));
+    if (!recording) print('現在は記録を停止中');
+    if (!rows) return print('メモリ不足による起動拒否の記録なし');
+    print('週の初日    拒否件数  内訳（重複あり）');
+    for (const row of rows) print(`${row.start}  ${row.total} 件  空き不足 ${row.available} 件、上限までの残り不足 ${row.slice} 件`);
+  },
   check: checkWaits,
   ls,
   up: open,

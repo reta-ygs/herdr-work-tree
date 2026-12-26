@@ -61,6 +61,12 @@ in
         default = 4;
         description = "Working agents at which hct starts no other agent.";
       };
+      limitAgents = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Enforce maxAgents in addition to the working and memory limits.";
+      };
+      recordMemoryRefusals = lib.mkEnableOption "recording the time and reason of starts refused for lack of memory";
       maxAgents = lib.mkOption {
         type = lib.types.ints.positive;
         default = 8;

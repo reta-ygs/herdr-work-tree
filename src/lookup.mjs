@@ -102,11 +102,45 @@ function parseRemotes(text) {
   return remotes;
 }
 
+const TRUSTED_REMOTE = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([a-z0-9](?:-?[a-z0-9]){0,38})\/(?!\.{1,2}(?:\.git)?\/?$)[a-z0-9._-]{1,100}(?:\.git)?\/?$/i;
+
 export async function remoteOwners(cwd, run = runCommand) {
-  const { code, stdout } = await run('git', ['-C', cwd, 'remote', '-v']);
-  if (code !== 0) return [];
-  const addresses = stdout.split('\n').map(line => line.split('\t')[1]?.replace(/ \((?:fetch|push)\)(?: \[[^\]]*\])?$/, '')).filter(Boolean);
-  return [...new Set(addresses.map(address => repository(address)?.owner ?? null))];
+  const git = (...args) => run('git', ['-C', cwd, ...args]);
+  const raw = await git('config', '-z', '--get-regexp', '^remote\\.');
+  if (raw.code !== 0 || raw.stderr || !raw.stdout.endsWith('\0')) return [];
+  const remotes = new Map();
+  let pushDefault;
+  for (const entry of raw.stdout.slice(0, -1).split('\0')) {
+    if (entry.startsWith('remote.pushdefault\n')) {
+      pushDefault = entry.slice('remote.pushdefault\n'.length);
+      continue;
+    }
+    const [, name, key, value] = /^remote\.([\w./-]+)\.([\w-]+)(?:\n([^\r\n]*))?$/.exec(entry) ?? [];
+    if (!name || key === 'vcs') return [];
+    const remote = remotes.get(name) ?? { url: [], pushurl: [] };
+    if (key === 'url' || key === 'pushurl') {
+      if (!value) return [];
+      remote[key].push(value);
+    }
+    remotes.set(name, remote);
+  }
+  if (pushDefault !== undefined && !remotes.has(pushDefault)) return [];
+  const listed = await git('remote');
+  if (listed.code !== 0 || listed.stderr || !listed.stdout.endsWith('\n')) return [];
+  const names = new Set(listed.stdout.slice(0, -1).split('\n'));
+  if (names.size !== remotes.size) return [];
+  const owners = new Set();
+  for (const [name, { url, pushurl }] of remotes) {
+    if (!names.has(name) || url.length !== 1 || pushurl.length > 1) return [];
+    for (const [flags, address] of [[[], url[0]], [['--push'], pushurl[0] ?? url[0]]]) {
+      const owner = TRUSTED_REMOTE.exec(address)?.[1];
+      if (!owner) return [];
+      const effective = await git('remote', 'get-url', '--all', ...flags, '--', name);
+      if (effective.code !== 0 || effective.stderr || effective.stdout !== `${address}\n`) return [];
+      owners.add(owner.toLowerCase());
+    }
+  }
+  return [...owners];
 }
 
 export async function inspectFolder(cwd, run, previous = null, now = Date.now()) {

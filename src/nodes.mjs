@@ -234,6 +234,19 @@ export function appendHistory(slug, entry) {
   }
 }
 
+export function writeSupervisorConfig({ slug, launch }, file) {
+  replace(controlFile(slug, 'supervisor.json'), JSON.stringify({ launch, file: file ? path.resolve(file) : null }));
+}
+
+export function readSupervisorConfig({ slug, launch }) {
+  let saved;
+  try { saved = JSON.parse(readControl(slug, 'supervisor.json')); } catch { saved = null; }
+  if (!launch || saved?.launch !== launch || (saved.file !== null && (typeof saved.file !== 'string' || !path.isAbsolute(saved.file)))) {
+    throw new HctError('監督プロセスの設定を確認できないため差し替えない');
+  }
+  return saved.file;
+}
+
 export function readSeat(slug) {
   const state = openControl(slug, 'seat');
   if (state === null) return null;
@@ -246,6 +259,7 @@ export function readSeat(slug) {
     pid,
     alive: processStart(pid) === found.start,
     phase: found.phase,
+    checksPolicy: found.policy === '1' || found.agy === '1',
     request: found.request || null,
     agent: number('agent') || null,
     exit: number('exit'),
