@@ -57,6 +57,21 @@ test('other sessions are told their parent, links and own waits only', () => {
   assert.match(role(terminals, null, 't2'), /待ち: 確認できない/);
 });
 
+test('unavailable link policy is distinct from a session without links', () => {
+  const parent = node('t1', 'coord', null, { labels: { 'link.issue': 'TSK-711' } });
+  assert.match(role([node('t2', 'shop-api', 'coord')], [], 't2'), /リンク: なし/);
+  const config = process.env.HCT_CONFIG;
+  try {
+    process.env.HCT_CONFIG = path.join(state, 'missing.json');
+    const text = role([parent, node('t2', 'shop-api', 'coord', { labels: { 'link.pr': 'acme/shop#41' } })], [], 't2');
+    assert.match(text, /リンク: 確認できない/);
+    assert.doesNotMatch(text, /TSK-711|acme\/shop/);
+  } finally {
+    if (config === undefined) delete process.env.HCT_CONFIG;
+    else process.env.HCT_CONFIG = config;
+  }
+});
+
 test('unmanaged and unknown sessions get nothing', () => {
   const loose = { ...node('t9', 'x'), labels: {} };
   assert.equal(role([loose], [], 't9'), '');

@@ -32,6 +32,20 @@ let
     procps
     util-linux
   ];
+  configuredHct =
+    personalAgents:
+    lib.getExe' (hct.override {
+      configPath = toString (
+        writeText "hct-config.json" (
+          builtins.toJSON {
+            inherit personalAgents;
+            personalOwners = [ "alice" ];
+            minAvailable = "1M";
+            memoryMax = "2G";
+          }
+        )
+      );
+    }) "hct";
   variables = {
     AGENT_WAIT_GRAPH_TEST_CLI = lib.getExe agent-wait-graph-surreal;
     AGENT_WAIT_GRAPH_TEST_PYTHON = lib.getExe python3;
@@ -39,6 +53,15 @@ let
     HCT_CATALOG = hct.catalog;
     HCT_TEST_NODE = "${nodejs}";
     HCT_TEST_PACKAGE = "${hct}";
+    HCT_TEST_RESTRICTED_BIN = configuredHct [
+      "codex"
+      "claude"
+    ];
+    HCT_TEST_EXPANDED_BIN = configuredHct [
+      "codex"
+      "claude"
+      "agy"
+    ];
     HCT_TEST_RECORDER = lib.getExe' util-linux "script";
     HCT_TEST_RUNTIME_PATH = hct.runtimePath;
     HCT_TEST_SETSID = lib.getExe' util-linux "setsid";

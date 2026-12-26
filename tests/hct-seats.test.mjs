@@ -81,7 +81,9 @@ test('only repositories of personal owners are personal', async () => {
   const config = { personalOwners: ['me'], personalAgents: ['claude', 'pi'], companyAgents: ['claude'] };
   assert.equal(classify(['Me'], config), 'personal');
   for (const owners of [[], [null], ['me', 'acme'], ['me', null], ['acme']]) assert.equal(classify(owners, config), 'company');
-  const remote = url => async (command, args) => ({ code: 0, stdout: args.includes('remote') ? `origin\t${url} (fetch)\norigin\t${url} (push)\n` : `remote.origin.url\n${url}\0`, stderr: '' });
+  const remote = url => async (command, args) => ({
+    code: 0, stderr: '', stdout: args.includes('config') ? `remote.origin.url\n${url}\0` : args.includes('get-url') ? `${url}\n` : 'origin\n',
+  });
   const vendor = (agent, url) => requireVendor(agent, '/w', { config, run: remote(url) });
   assert.equal(await vendor('pi', 'git@github.com:me/tool.git'), 'personal');
   assert.equal(await vendor('claude', 'https://github.com/acme/shop.git'), 'company');
@@ -106,6 +108,19 @@ test('every configured URL must agree with the fetch and push destinations', asy
   await refused();
   git('remote', 'add', 'origin', 'ssh://git@github.com/alice/shop.git');
   assert.equal(await check(), 'personal');
+  git('config', 'remote.origin.promisor', 'true');
+  git('config', 'remote.origin.partialclonefilter', 'blob:none');
+  assert.equal(await check(), 'personal');
+  git('remote', 'add', 'fork/alice', 'git@github.com:alice/shop.git');
+  git('config', 'remote.pushDefault', 'fork/alice');
+  fs.appendFileSync(path.join(cwd, '.git/config'), '[remote "fork/alice"]\n\tprune\n');
+  assert.equal(await check(), 'personal');
+  git('config', 'url.https://github.com/acme/.pushInsteadOf', 'git@github.com:alice/');
+  await refused();
+  git('config', '--unset', 'url.https://github.com/acme/.pushInsteadOf');
+  git('config', 'remote.pushDefault', 'git@github.com:acme/shop');
+  await refused();
+  git('config', 'remote.pushDefault', 'origin');
   git('remote', 'add', 'upstream', 'https://github.com/acme/shop');
   await refused();
   git('remote', 'set-url', 'upstream', 'https://github.com/alice/shop');
@@ -118,6 +133,10 @@ test('every configured URL must agree with the fetch and push destinations', asy
   git('config', '--replace-all', 'remote.origin.url', 'git@github.com:alice/shop');
   assert.equal(await check(), 'personal');
   git('config', 'url.https://github.com/acme/.insteadOf', 'https://github.com/alice/');
+  await refused();
+  git('config', '--unset', 'url.https://github.com/acme/.insteadOf');
+  assert.equal(await check(), 'personal');
+  fs.appendFileSync(path.join(cwd, '.git/config'), '[remote "origin"]\n\tpushurl\n');
   await refused();
 });
 
@@ -176,11 +195,19 @@ test('settings are validated and thresholds are explained', () => {
   assert.deepEqual(capacity({ ...calm, agents: 99, available: null }, config).reasons, []);
 });
 
-test('weekly memory refusal totals count a refusal once and distinguish missing and unreadable data', () => {
+test('weekly memory refusal totals count a refusal once and distinguish missing and unreadable data', t => {
   const file = path.join(stateDirectory(), 'memory-refusals.jsonl');
   const now = new Date(2027, 0, 11, 12);
   assert.equal(weeklyRefusals(3, now), null);
   recordRefusal(['available', 'slice'], new Date(2027, 0, 3, 23, 59));
+  const before = fs.readFileSync(file);
+  const write = t.mock.method(fs, 'writeFileSync', (fd, line) => {
+    fs.writeSync(fd, line.slice(0, 5));
+    throw new Error('partial append');
+  });
+  assert.throws(() => recordRefusal(['available'], now), /partial append/);
+  write.mock.restore();
+  assert.deepEqual(fs.readFileSync(file), before);
   recordRefusal(['slice'], new Date(2027, 0, 4));
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(weeklyRefusals(3, now), [

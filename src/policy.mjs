@@ -32,8 +32,10 @@ const names = value => Array.isArray(value) && value.every(name => typeof name =
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isApproval = ([id, value]) => !CATEGORIES.includes(id) && isRecord(value) && ['label', 'value', 'name', 'action'].every(name => typeof value[name] === 'string' && clean(value[name]) !== '');
 
+export const configFile = (env = process.env) => env.HCT_CONFIG || env.HCT_DEFAULT_CONFIG || null;
+
 export function readConfig(env = process.env) {
-  const file = env.HCT_CONFIG || env.HCT_DEFAULT_CONFIG;
+  const file = configFile(env);
   if (!file) return { ...DEFAULTS, approvalLabels: {} };
   let found;
   try {

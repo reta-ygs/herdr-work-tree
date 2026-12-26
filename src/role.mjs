@@ -118,7 +118,7 @@ function roleLinks(node) {
   try {
     if (readConfig().companyAgents.includes(agentName(node.agent))) return describeLinks(node);
   } catch {
-    return '';
+    return null;
   }
   const links = Object.fromEntries(Object.entries(node.links).map(([kind, entries]) => [kind, entries.filter(link => link.source !== 'inherited')]));
   return describeLinks({ ...node, links });
@@ -128,7 +128,7 @@ function introduction(node, address, { isSeat, listens }) {
   const links = roleLinks(node);
   return [
     `あなたは作業ツリーの${ROLES[node.role] ?? 'セッション'} ${nameOf(node)}（${address}）である。`,
-    `リンク: ${links ? quoteData(links, LINKS_WIDTH) : 'なし'}`,
+    `リンク: ${links === null ? '確認できない' : links ? quoteData(links, LINKS_WIDTH) : 'なし'}`,
     ...(isSeat ? seatRows(node) : parentRows(node, Boolean(node.parent?.managed && listens(node.parent.address)))),
     '- 外部の出来事を待つときは、ターンを終える前に hct wait で登録する。手順は work-tree スキルにある。',
     ...QUESTION_RULES,

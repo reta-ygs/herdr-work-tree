@@ -176,6 +176,11 @@ test('an adopted coordinator becomes a seat with the same conversation after a r
   await ready('coord', 'codex');
   await succeed('close', 'coord');
   const session = '11111111-2222-4333-8444-555555555555';
+  execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'git@github.com:alice/shop.git']);
+  const config = process.env.HCT_CONFIG;
+  fs.writeFileSync(config, JSON.stringify({
+    ...JSON.parse(fs.readFileSync(config)), personalOwners: ['alice'], personalAgents: ['agy', 'claude', 'codex'],
+  }));
   const open = async (...args) => {
     await start('old', [path.join(programs, 'claude'), ...args], { cwd: repo, env: { HOME: process.env.HOME } });
     await until(async () => (await readAllSessions()).terminals.some(found => found.state === 'live' && found.name === 'old' && found.status?.state === 'done'), '以前のコーディネーター');
@@ -188,9 +193,15 @@ test('an adopted coordinator becomes a seat with the same conversation after a r
   assert.deepEqual([lastStart('claude').session, lastStart('claude').resumed, lastStart('claude').cwd], [session, true, fs.realpathSync(repo)]);
   assert.equal(readRecord('coord').kind, 'seat');
   await ready('coord', 'claude');
+  assert.equal(readRecord('coord').personal, false);
+  const pid = readSeat('coord').agent;
+  assert.match((await hct('swap', 'coord', 'agy', '--force')).stderr, /引き継ぎ元/);
+  assert.equal(readSeat('coord').agent, pid);
+  process.kill(pid, 0);
   await succeed('close', 'coord');
   await open('--resume', session, 'hello');
   await restart();
   const fresh = await succeed('up', '--no-attach', '--new', '--cwd', repo);
   assert.match(fresh, new RegExp(`会話は引き継いでいない.*claude --resume ${session}`));
+  assert.equal(readRecord('coord').personal, true);
 });

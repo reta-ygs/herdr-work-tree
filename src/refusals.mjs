@@ -13,7 +13,7 @@ function withFile(flags, action) {
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 || (stat.mode & 0o077)) throw new HctError('記録の種類か権限が正しくない');
-    return action(fd);
+    return action(fd, stat.size);
   } finally {
     fs.closeSync(fd);
   }
@@ -22,7 +22,14 @@ function withFile(flags, action) {
 export function recordRefusal(reasons, now = new Date()) {
   if (!valid(reasons)) throw new HctError('記録する理由が正しくない');
   fs.mkdirSync(stateDirectory(), { recursive: true, mode: 0o700 });
-  withFile(O_WRONLY | O_CREAT | O_APPEND, fd => fs.writeFileSync(fd, `${JSON.stringify({ at: now.toISOString(), reasons })}\n`));
+  withFile(O_WRONLY | O_CREAT | O_APPEND, (fd, size) => {
+    try {
+      fs.writeFileSync(fd, `${JSON.stringify({ at: now.toISOString(), reasons })}\n`);
+    } catch (error) {
+      fs.ftruncateSync(fd, size);
+      throw error;
+    }
+  });
 }
 
 function monday(date, ago = 0) {

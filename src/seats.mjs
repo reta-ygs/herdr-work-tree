@@ -10,9 +10,9 @@ import { withLock } from './lock.mjs';
 import {
   appendHistory, appendShared, archiveNode, createNode, dropRequest, fitsShared, hasRequest, isLive, keptLabels, listRecords, newId, newRecord, nodeDirectory, ownerOf, passesThrough,
   placeOf, readRecord, readSeat, readShared, readText, requireOutsideState, requireShared, resultState, samePlace, setAside, sharedDirectory, sharedFile, sliceOf, stateDirectory, takeRequest,
-  UNWRITTEN, withNode, writeRecord, writeRequest, writeShared,
+  readSupervisorConfig, UNWRITTEN, withNode, writeRecord, writeRequest, writeShared, writeSupervisorConfig,
 } from './nodes.mjs';
-import { availableMemory, capacity, readConfig, repositoryKind, requireVendor } from './policy.mjs';
+import { availableMemory, capacity, configFile, readConfig, repositoryKind, requireVendor } from './policy.mjs';
 import { recordRefusal } from './refusals.mjs';
 import { foregroundPids } from './resume.mjs';
 import { requireLimit, sliceIsEmpty, stopSlice } from './slices.mjs';
@@ -228,7 +228,10 @@ function chooseName(slug, terminals) {
   return name;
 }
 
-const environment = () => Object.fromEntries(['XDG_STATE_HOME', 'HCT_CONFIG'].filter(name => process.env[name]).map(name => [name, process.env[name]]));
+const environment = () => ({
+  ...(process.env.XDG_STATE_HOME && { XDG_STATE_HOME: process.env.XDG_STATE_HOME }),
+  HCT_CONFIG: process.env.HCT_CONFIG ? path.resolve(process.env.HCT_CONFIG) : '',
+});
 
 function requestFor(record, { program, resume, prompt }) {
   return { id: record.request, slug: record.slug, agent: record.agent, program, resume, session: record.sessions[record.agent] ?? null, model: record.model, prompt };
@@ -351,6 +354,11 @@ async function requireAllowed(agent, { cwd, origins = [], personal }, config = r
   return allPersonal;
 }
 
+async function checkPlan(agent, record, config) {
+  const personal = await requireAllowed(agent, record, config);
+  if (record.personal && !personal) throw new HctError('起動の途中で所有者の判定が変わったため中止した');
+}
+
 async function passOn(record, before, { text, time, problem, refusal }, folder) {
   const { slug, agent, model } = record;
   if (refusal) return `前任の handoff.md は引き継いでいない（${refusal}）: ${path.join(folder, 'shared', 'handoff.md')}`;
@@ -387,8 +395,8 @@ export async function createSeat({ slug, agent, model, cwd, brief, prompt, label
     requireSupervisor();
     if (adopted) refuseOpenConversation(sessions, slug, agent, adopted.session);
     const config = readConfig();
-    const kind = await requireVendor(agent, cwd, { config });
-    if (automatic && (!config.autoSelectPersonalAgent || kind !== 'personal')) throw usageError('--agent は必須');
+    const personal = await requireAllowed(agent, { cwd, personal: !adopted }, config);
+    if (automatic && (!config.autoSelectPersonalAgent || !personal)) throw usageError('--agent は必須');
     await requireCapacity(sessions, slug, { force });
     await requireOwnProcesses(slug, existing && settle(existing, sessions), sessions);
     await stopSlice(sliceOf(slug));
@@ -405,7 +413,7 @@ export async function createSeat({ slug, agent, model, cwd, brief, prompt, label
       agent, model: model ?? null, cwd, labels: keptLabels(labels),
       sessions: adopted ? { [agent]: adopted.session } : sessionFor(agent),
       previous: adopted ? [adopted.terminal] : [], origins,
-      personal: kind === 'personal' && (!origins.length || notes.personal),
+      personal: personal && (!origins.length || notes.personal),
     });
     const passed = notes ? await passOn(created, existing, notes, folder) : '';
     return { all: sessions, handover: passed, record: await launch(created, sessions, { program, resume: Boolean(adopted), prompt }) };
@@ -544,6 +552,10 @@ export async function replaceAgent(slug, agent, { resume = false, model, force =
     if (!isSame || !pending.switched || !isRunning(record, seat)) {
       record = await withStart(async () => {
         const personal = await requireAllowed(agent, record);
+        if (seat.supportsAgy) {
+          const config = readConfig({ HCT_CONFIG: readSupervisorConfig(record) });
+          await checkPlan(agent, { ...record, personal }, config);
+        }
         requireOutsideState(record.cwd);
         const program = requireSafeProgram(requireProgram(agent), record);
         refuseChildren(all, record);
@@ -730,8 +742,8 @@ export async function plan(directory) {
     && typeof resume === 'boolean' && (session === null || isSession(session));
   if (!isExpected) throw new HctError('起動の指示が記録と一致しない');
   assertAgent(agent);
-  const personal = await requireAllowed(agent, record);
-  if (record.personal && !personal) throw new HctError('起動の途中で所有者の判定が変わったため中止した');
+  writeSupervisorConfig(record, configFile());
+  await checkPlan(agent, record, readConfig());
   if (typeof program !== 'string' || !path.isAbsolute(program) || path.basename(program) !== agent) throw new HctError('エージェントの場所が正しくない');
   requireSafeProgram(program, record);
   requireOutsideState(record.cwd);
