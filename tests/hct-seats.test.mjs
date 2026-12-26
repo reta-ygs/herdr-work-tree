@@ -10,7 +10,7 @@ import { headline, plainText } from '../src/layout.mjs';
 import { assess, claudeOutcome, codexOutcome, limitText, summarizeLimits } from '../src/limits.mjs';
 import { withLock } from '../src/lock.mjs';
 import {
-  contains, createNode, hadPlace, newRecord, nodeDirectory, passesThrough, readRecord, readShared, requireOutsideState, sharedFile, stateDirectory, successorOf, takeRequest, unreadResult, withNode, writeRecord, writeRequest, writeShared,
+  contains, createNode, hadPlace, newRecord, nodeDirectory, passesThrough, readRecord, readSeat, readShared, requireOutsideState, sharedFile, stateDirectory, successorOf, takeRequest, unreadResult, withNode, writeRecord, writeRequest, writeShared,
 } from '../src/nodes.mjs';
 import { describeLost, findLost, isAutomatic, parentsFirst } from '../src/observe.mjs';
 import { DUTIES } from '../src/duties.mjs';
@@ -521,4 +521,33 @@ test('only a recorded successor inherits a wait', () => {
   writeRecord({ ...readRecord('moved'), phase: 'closed' });
   assert.equal(successorOf('moved'), null);
   assert.equal(successorOf('nobody'), null);
+});
+
+test('the state of a seat and its time come from the same write', async () => {
+  createNode('swapping');
+  const control = path.join(nodeDirectory('swapping'), 'control');
+  const writer = spawn(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs';
+    const [control] = process.argv.slice(1);
+    const end = Date.now() + 1500;
+    for (let turn = 0; Date.now() < end; turn++) {
+      const isOld = turn % 2 === 0;
+      fs.writeFileSync(control + '/seat.tmp', isOld ? 'pid=1\\nphase=empty\\nfailed=1\\n' : 'pid=1\\nphase=starting\\n', { mode: 0o600 });
+      fs.utimesSync(control + '/seat.tmp', isOld ? 1 : 2, isOld ? 1 : 2);
+      fs.renameSync(control + '/seat.tmp', control + '/seat');
+    }
+  `, control], { stdio: 'inherit' });
+  const ended = new Promise(resolve => writer.once('exit', resolve));
+  let isDone = false;
+  ended.then(() => { isDone = true; });
+  const seen = new Set();
+  while (!isDone) {
+    for (let count = 0; count < 200; count++) {
+      const seat = readSeat('swapping');
+      if (seat) seen.add(`${seat.phase} ${seat.at}`);
+    }
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(await ended, 0);
+  assert.deepEqual([...seen].sort(), ['empty 1000', 'starting 2000']);
 });

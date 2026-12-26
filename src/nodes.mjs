@@ -86,17 +86,25 @@ function requireControl(slug) {
   return [nodesDirectory(), nodeDirectory(slug), path.join(nodeDirectory(slug), 'control')].every(place => requirePrivate(place, 'directory'));
 }
 
-function readControl(slug, name) {
+function openControl(slug, name) {
   if (!requireControl(slug)) return null;
   const file = controlFile(slug, name);
   if (!requirePrivate(file, 'file')) return null;
+  let descriptor;
   try {
-    return fs.readFileSync(file, 'utf8');
+    descriptor = fs.openSync(file, O_RDONLY | O_NOFOLLOW);
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
+  try {
+    return { text: fs.readFileSync(descriptor, 'utf8'), at: fs.fstatSync(descriptor).mtimeMs };
+  } finally {
+    fs.closeSync(descriptor);
+  }
 }
+
+const readControl = (slug, name) => openControl(slug, name)?.text ?? null;
 
 function replace(file, content, time) {
   const temporary = `${file}.${newId()}.tmp`;
@@ -227,8 +235,9 @@ export function appendHistory(slug, entry) {
 }
 
 export function readSeat(slug) {
-  const text = readControl(slug, 'seat');
-  if (text === null) return null;
+  const state = openControl(slug, 'seat');
+  if (state === null) return null;
+  const { text, at } = state;
   const found = Object.fromEntries(text.split('\n').filter(line => line.includes('=')).map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
   const number = name => (/^-?[0-9]+$/.test(found[name] ?? '') ? Number(found[name]) : null);
   const pid = number('pid');
@@ -242,7 +251,7 @@ export function readSeat(slug) {
     exit: number('exit'),
     signal: number('signal'),
     failed: found.failed === '1',
-    at: fs.statSync(controlFile(slug, 'seat'), { throwIfNoEntry: false })?.mtimeMs ?? 0,
+    at,
   };
 }
 
