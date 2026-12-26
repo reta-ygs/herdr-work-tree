@@ -1,7 +1,7 @@
 import React, { useContext, useReducer, useRef } from "react";
-import { Box, Text, useInput, useStdout } from "ink";
+import { Box, Text, useStdout } from "ink";
 import { useBoundProp, useFocus, type ComponentRenderProps } from "@json-render/ink";
-import { ExitKeysContext } from "./keys.js";
+import { ExitKeysContext, useLatestInput } from "./keys.js";
 
 interface Option {
   label: string;
@@ -39,7 +39,7 @@ export function Select({
     cursorRef.current = { value: options[index].value, index, selected };
   }
 
-  useInput(
+  useLatestInput(
     (input, key) => {
       if (options.length === 0) {
         return;

@@ -1,4 +1,5 @@
-import { createContext } from "react";
+import { createContext, useCallback, useRef } from "react";
+import { useInput, type Key } from "ink";
 
 export interface ExitKeys {
   codes: ReadonlyMap<string, number>;
@@ -13,4 +14,15 @@ export function parseExitKey(value: string | undefined): [string, number] {
     throw new Error("--key requires <letter or digit>=<exit code 0-255>");
   }
   return [key, Number(code)];
+}
+
+type KeyHandler = (input: string, key: Key) => void;
+
+export function useLatestInput(handler: KeyHandler, options: { isActive: boolean }): void {
+  const latest = useRef(handler);
+  latest.current = handler;
+  useInput(
+    useCallback((input: string, key: Key) => latest.current(input, key), []),
+    options,
+  );
 }

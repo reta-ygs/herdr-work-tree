@@ -1,8 +1,8 @@
 import React, { useContext, useEffect, useReducer, useRef } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
 import { useBoundProp, type ComponentRenderProps } from "@json-render/ink";
 import { MAX_SPACING } from "./catalog.js";
-import { ExitKeysContext } from "./keys.js";
+import { ExitKeysContext, useLatestInput } from "./keys.js";
 
 interface Span {
   text: string;
@@ -170,7 +170,7 @@ export function EntryList({
     }
   });
 
-  useInput(
+  useLatestInput(
     (input, key) => {
       if (values.length === 0) {
         return;

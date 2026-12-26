@@ -1,6 +1,7 @@
 import React from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
 import { useBoundProp, useFocus, type ComponentRenderProps } from "@json-render/ink";
+import { useLatestInput } from "./keys.js";
 
 interface Tab {
   label: string;
@@ -25,7 +26,7 @@ export function Tabs({
   const { isActive } = useFocus();
   const [current, setCurrent] = useBoundProp<string>(value ?? tabs[0]?.value ?? "", bindings?.value);
 
-  useInput(
+  useLatestInput(
     (_input, key) => {
       if (tabs.length === 0 || (!key.leftArrow && !key.rightArrow)) {
         return;
