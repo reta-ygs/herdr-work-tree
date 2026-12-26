@@ -25,7 +25,7 @@ test('up keeps a session that an earlier hct up started and refuses unclear ones
   assert.equal(occupied.code, 1);
   assert.match(occupied.stderr, /hct adopt t\d+ --as coord/);
   await stop('coord');
-  assert.equal((await hct('up', '--agent', 'agy')).code, 2);
+  assert.equal((await hct('up', '--agent', 'unknown')).code, 2);
   assert.equal((await hct('up', '--agent', 'claude', '--cwd', path.join(work, 'missing'))).code, 2);
   const withoutAgents = process.env.PATH.split(':').filter(directory => !['claude', 'codex', 'pi'].some(name => fs.existsSync(path.join(directory, name)))).join(':');
   assert.match((await hctWith({ PATH: withoutAgents }, 'up')).stderr, /見つからない/);

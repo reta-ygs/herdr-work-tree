@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import { agentName } from './agents.mjs';
 import { buildBoard } from './board.mjs';
 import { COORDINATOR_RULES, HANDOFF_RULE, QUESTION_RULES } from './duties.mjs';
 import { coreIsRunning, currentFolders, readSessions } from './hc.mjs';
 import { describeLinks } from './links.mjs';
 import { createLookup, runCommand } from './lookup.mjs';
 import { earlierPlaces, readShared, sharedDirectory, sharedFile, UNWRITTEN } from './nodes.mjs';
+import { readConfig } from './policy.mjs';
 import { identify, ownsTerminal, resolveTarget, showsAgent } from './resume.mjs';
 import { HANDOFF } from './seats.mjs';
 import { clean, fit } from './text.mjs';
@@ -112,8 +114,18 @@ function seatRows(node) {
   ];
 }
 
+function roleLinks(node) {
+  try {
+    if (readConfig().companyAgents.includes(agentName(node.agent))) return describeLinks(node);
+  } catch {
+    return '';
+  }
+  const links = Object.fromEntries(Object.entries(node.links).map(([kind, entries]) => [kind, entries.filter(link => link.source !== 'inherited')]));
+  return describeLinks({ ...node, links });
+}
+
 function introduction(node, address, { isSeat, listens }) {
-  const links = describeLinks(node);
+  const links = roleLinks(node);
   return [
     `あなたは作業ツリーの${ROLES[node.role] ?? 'セッション'} ${nameOf(node)}（${address}）である。`,
     `リンク: ${links ? quoteData(links, LINKS_WIDTH) : 'なし'}`,

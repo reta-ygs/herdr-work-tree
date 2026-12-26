@@ -11,13 +11,11 @@ let
     lib.attrNames cfg.settings.approvalLabels
   );
   size = lib.types.strMatching "[1-9][0-9]*[KMGT]";
-  agents = lib.types.listOf (
-    lib.types.enum [
-      "claude"
-      "codex"
-      "pi"
-    ]
-  );
+  agents = [
+    "claude"
+    "codex"
+    "pi"
+  ];
   text =
     description:
     lib.mkOption {
@@ -63,6 +61,13 @@ in
         default = 4;
         description = "Working agents at which hct starts no other agent.";
       };
+      limitAgents = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Enforce maxAgents in addition to the working and memory limits.";
+      };
+      recordMemoryRefusals = lib.mkEnableOption "recording the time and reason of starts refused for lack of memory";
+      autoSelectPersonalAgent = lib.mkEnableOption "choosing the first installed personal agent for a new seat in a personal repository";
       maxAgents = lib.mkOption {
         type = lib.types.ints.positive;
         default = 8;
@@ -74,21 +79,13 @@ in
         description = "GitHub owners whose repositories are personal. Everything else is treated as a company repository.";
       };
       companyAgents = lib.mkOption {
-        type = agents;
-        default = [
-          "claude"
-          "codex"
-          "pi"
-        ];
+        type = lib.types.listOf (lib.types.enum agents);
+        default = agents;
         description = "Agents that may work in company repositories.";
       };
       personalAgents = lib.mkOption {
-        type = agents;
-        default = [
-          "claude"
-          "codex"
-          "pi"
-        ];
+        type = lib.types.listOf (lib.types.enum (agents ++ [ "agy" ]));
+        default = agents;
         description = "Agents that may work in personal repositories.";
       };
       approvalLabels = lib.mkOption {

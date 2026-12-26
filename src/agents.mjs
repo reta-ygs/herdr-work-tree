@@ -87,12 +87,16 @@ const BUILDERS = {
       ...(prompt ? [prompt] : []),
     ];
   },
+  agy({ resume, model, prompt, shared, duty }) {
+    if (resume) throw new HctError('agy の会話 ID を確認できないため再開しない');
+    return ['--add-dir', shared, ...(model ? ['--model', model] : []), '--prompt-interactive', [duty, prompt].filter(Boolean).join('\n')];
+  },
   pi({ session, model, prompt, duty }) {
     return ['--session-id', session, '--append-system-prompt', duty, ...(model ? ['--model', model] : []), ...(prompt ? ['--', prompt] : [])];
   },
 };
 
-export const choosesSession = agent => agent !== 'codex';
+export const choosesSession = agent => agent === 'claude' || agent === 'pi';
 
 export function buildArguments({ agent, resume, session, model, prompt, shared, duty }) {
   assertAgent(agent);
@@ -221,6 +225,7 @@ export const holdersOf = (agent, session) => (Object.hasOwn(HOLDERS, agent ?? ''
 
 export function agentName(app) {
   const name = String(app ?? '').toLowerCase();
+  if (name === 'antigravity') return 'agy';
   if (name === 'claude-code') return 'claude';
   return AGENTS.includes(name) ? name : null;
 }

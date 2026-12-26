@@ -4,12 +4,16 @@ import { HctError } from './errors.mjs';
 import { remoteOwners, runCommand } from './lookup.mjs';
 import { clean } from './text.mjs';
 
-export const AGENTS = ['claude', 'codex', 'pi'];
+export const DEFAULT_AGENTS = ['claude', 'codex', 'pi'];
+export const AGENTS = [...DEFAULT_AGENTS, 'agy'];
 
 const DEFAULTS = {
   personalOwners: [],
-  companyAgents: AGENTS,
-  personalAgents: AGENTS,
+  companyAgents: DEFAULT_AGENTS,
+  personalAgents: DEFAULT_AGENTS,
+  autoSelectPersonalAgent: false,
+  limitAgents: true,
+  recordMemoryRefusals: false,
   memoryMax: '10G',
   memorySwapMax: '2G',
   maxWorking: 4,
@@ -40,6 +44,8 @@ export function readConfig(env = process.env) {
   if (!isRecord(found)) throw new HctError(`hct の設定の形式が正しくない: ${file}`);
   found = { ...DEFAULTS, ...found };
   const valid = ['personalOwners', 'companyAgents', 'personalAgents'].every(name => names(found[name]))
+    && found.companyAgents.every(name => DEFAULT_AGENTS.includes(name)) && found.personalAgents.every(name => AGENTS.includes(name))
+    && ['autoSelectPersonalAgent', 'limitAgents', 'recordMemoryRefusals'].every(name => typeof found[name] === 'boolean')
     && ['memoryMax', 'memorySwapMax', 'minAvailable'].every(name => Number.isFinite(bytes(found[name])))
     && ['maxWorking', 'maxAgents'].every(name => Number.isInteger(found[name]) && found[name] > 0)
     && (found.approvalLabels === undefined || (isRecord(found.approvalLabels) && Object.entries(found.approvalLabels).every(isApproval)));
@@ -62,8 +68,12 @@ export function classify(owners, { personalOwners }) {
   return owners.length > 0 && owners.every(name => name !== null && personal.has(name.toLowerCase())) ? 'personal' : 'company';
 }
 
+export async function repositoryKind(cwd, config, run = runCommand) {
+  return classify(await remoteOwners(cwd, run), config);
+}
+
 export async function requireVendor(agent, cwd, { config = readConfig(), run = runCommand } = {}) {
-  const kind = classify(await remoteOwners(cwd, run), config);
+  const kind = await repositoryKind(cwd, config, run);
   const allowed = kind === 'personal' ? config.personalAgents : config.companyAgents;
   if (!allowed.includes(agent)) {
     throw new HctError(`${agent} はこのリポジトリでは使えない（${kind === 'personal' ? '個人' : '会社または所有者不明'}の扱い。使えるのは ${allowed.join(' / ')}）`);
@@ -78,14 +88,21 @@ export function availableMemory(text = fs.readFileSync('/proc/meminfo', 'utf8'))
 
 const gigabytes = value => `${(value / UNITS.G).toFixed(1)}G`;
 
-export function shortages({ working, agents, available, slice }, config, { memoryOnly = false } = {}) {
+export function capacity({ working, agents, available, slice }, config, { memoryOnly = false } = {}) {
   const found = [];
+  const reasons = [];
   if (!memoryOnly && working >= config.maxWorking) found.push(`稼働中のエージェントが ${working} 件（上限 ${config.maxWorking} 件）`);
-  if (!memoryOnly && agents >= config.maxAgents) found.push(`席のエージェントが ${agents} 件（上限 ${config.maxAgents} 件）`);
+  if (!memoryOnly && config.limitAgents !== false && agents >= config.maxAgents) found.push(`席のエージェントが ${agents} 件（上限 ${config.maxAgents} 件）`);
   if (available === null) found.push('空きメモリを確認できない');
-  else if (available < bytes(config.minAvailable)) found.push(`空きメモリが ${gigabytes(available)}（下限 ${config.minAvailable}）`);
+  else if (available < bytes(config.minAvailable)) {
+    reasons.push('available');
+    found.push(`空きメモリが ${gigabytes(available)}（下限 ${config.minAvailable}）`);
+  }
   if (slice.current !== null && slice.max - slice.current < HEADROOM) {
+    reasons.push('slice');
     found.push(`エージェント全体の使用量が ${gigabytes(slice.current)}（上限 ${gigabytes(slice.max)}、残り 1G 未満）`);
   }
-  return found;
+  return { found, reasons };
 }
+
+export const shortages = (...args) => capacity(...args).found;

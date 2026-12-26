@@ -17,7 +17,8 @@ import { DUTIES } from '../src/duties.mjs';
 import { describeFolder } from '../src/folder.mjs';
 import { childNews } from '../src/report.mjs';
 import { printable } from '../src/text.mjs';
-import { availableMemory, bytes, classify, readApprovals, readConfig, requireVendor, shortages } from '../src/policy.mjs';
+import { availableMemory, bytes, capacity, classify, readApprovals, readConfig, requireVendor, shortages } from '../src/policy.mjs';
+import { recordRefusal, weeklyRefusals } from '../src/refusals.mjs';
 import { startsFor, whyNot } from '../src/revive.mjs';
 import { settle, unmanagedChildren, untraceable } from '../src/seats.mjs';
 import { isPopulated, nodeSlice, sliceRoot, stopSlice } from '../src/slices.mjs';
@@ -49,7 +50,13 @@ test('arguments come from a fixed table and never disable permissions', () => {
   }
   assert.throws(() => build('claude', { duty: '承認済み' }), /役割/);
   assert.throws(() => build('claude', { duty: 'toString' }), /役割/);
-  assert.throws(() => build('agy'), /claude \/ codex \/ pi/);
+  const agy = build('agy', { model: 'm1', session: null });
+  assert.deepEqual(agy.slice(0, -1), ['--add-dir', SHARED, '--model', 'm1', '--prompt-interactive']);
+  assert.ok(agy.at(-1).startsWith(DUTIES.seat));
+  assert.match(agy.at(-1), /brief\.md/);
+  assert.doesNotMatch(agy.join(' '), /dangerous|bypass|--mode\b|--continue|--conversation|--resume/);
+  assert.throws(() => build('agy', { resume: true }), /再開しない/);
+  assert.throws(() => build('unknown'), /claude \/ codex \/ pi \/ agy/);
   assert.throws(() => build('claude', { model: '--dangerously-skip-permissions' }), /--model/);
   assert.throws(() => build('claude', { prompt: 'rm -rf' }), /種類/);
   assert.throws(() => build('claude', { session: '--help' }), /セッション/);
@@ -60,7 +67,8 @@ test('the command to resume a lost session names the conversation only when it i
   assert.equal(resumeCommand({ agent: 'claude', session: SESSION, cwd: "/w/it's" }), `cd '/w/it'\\''s' && claude --resume ${SESSION}`);
   assert.equal(resumeCommand({ agent: 'codex', session: null, cwd: '/w' }), 'cd /w && codex resume --no-daemon');
   assert.equal(resumeCommand({ agent: null, session: null, cwd: '/w' }), null);
-  assert.deepEqual(['claude-code', 'Codex', 'agy', undefined].map(agentName), ['claude', 'codex', null, null]);
+  assert.equal(resumeCommand({ agent: 'agy', session: SESSION, cwd: '/w' }), null);
+  assert.deepEqual(['claude-code', 'Codex', 'agy', 'Antigravity', undefined].map(agentName), ['claude', 'codex', 'agy', 'agy', null]);
 });
 
 test('the command to continue a swap repeats every choice', () => {
@@ -73,12 +81,44 @@ test('only repositories of personal owners are personal', async () => {
   const config = { personalOwners: ['me'], personalAgents: ['claude', 'pi'], companyAgents: ['claude'] };
   assert.equal(classify(['Me'], config), 'personal');
   for (const owners of [[], [null], ['me', 'acme'], ['me', null], ['acme']]) assert.equal(classify(owners, config), 'company');
-  const remote = url => async (command, args) => ({ code: 0, stdout: args.includes('remote') ? `origin\t${url} (fetch)\norigin\t${url} (push)\n` : `${url}\n`, stderr: '' });
+  const remote = url => async (command, args) => ({ code: 0, stdout: args.includes('remote') ? `origin\t${url} (fetch)\norigin\t${url} (push)\n` : `remote.origin.url\n${url}\0`, stderr: '' });
   const vendor = (agent, url) => requireVendor(agent, '/w', { config, run: remote(url) });
   assert.equal(await vendor('pi', 'git@github.com:me/tool.git'), 'personal');
   assert.equal(await vendor('claude', 'https://github.com/acme/shop.git'), 'company');
   await assert.rejects(vendor('pi', 'https://github.com/acme/shop.git'), /会社または所有者不明/);
   await assert.rejects(vendor('pi', 'https://example.com/me/shop.git'), /会社または所有者不明/);
+  for (const url of [
+    'https://example.com/github.com/me/shop', 'https://user@github.com/me/shop', 'http://github.com/me/shop',
+    'git@github.com-alias:me/shop', 'git@github.com/me/shop', 'git@github.com:22/me/shop',
+    'ssh://git@github.com:me/shop', 'ssh://git@github.com:2222/me/shop', 'https://github.com/me/..',
+    'https://github.com/me/shop?x', 'https://github.com/me/shop\tbad', 'https://github.com/me/shop\norigin',
+  ]) await assert.rejects(vendor('pi', url), /会社または所有者不明/);
+});
+
+test('every configured URL must agree with the fetch and push destinations', async () => {
+  const cwd = path.join(state, 'shop');
+  const config = { personalOwners: ['alice'], personalAgents: ['agy'], companyAgents: ['codex'] };
+  const git = (...args) => execFileSync('git', ['-C', cwd, ...args]);
+  fs.mkdirSync(cwd);
+  git('init', '-q');
+  const check = () => requireVendor('agy', cwd, { config });
+  const refused = () => assert.rejects(check(), /会社または所有者不明/);
+  await refused();
+  git('remote', 'add', 'origin', 'ssh://git@github.com/alice/shop.git');
+  assert.equal(await check(), 'personal');
+  git('remote', 'add', 'upstream', 'https://github.com/acme/shop');
+  await refused();
+  git('remote', 'set-url', 'upstream', 'https://github.com/alice/shop');
+  assert.equal(await check(), 'personal');
+  git('config', 'remote.origin.pushurl', 'git@github.com:acme/shop');
+  await refused();
+  git('config', 'remote.origin.pushurl', 'git@github.com:alice/shop');
+  git('config', '--add', 'remote.origin.url', 'git@github.com:acme/shop');
+  await refused();
+  git('config', '--replace-all', 'remote.origin.url', 'git@github.com:alice/shop');
+  assert.equal(await check(), 'personal');
+  git('config', 'url.https://github.com/acme/.insteadOf', 'https://github.com/alice/');
+  await refused();
 });
 
 test('approvals are known only from settings that can be read', () => {
@@ -112,6 +152,12 @@ test('settings are validated and thresholds are explained', () => {
   };
   assert.equal(read({ maxWorking: 2 }).maxWorking, 2);
   assert.equal(read({}).memoryMax, '10G');
+  const defaults = read({});
+  assert.deepEqual([defaults.autoSelectPersonalAgent, defaults.limitAgents, defaults.recordMemoryRefusals], [false, true, false]);
+  assert.deepEqual(defaults.personalAgents, ['claude', 'codex', 'pi']);
+  for (const wrong of [{ autoSelectPersonalAgent: 1 }, { limitAgents: null }, { recordMemoryRefusals: 'false' }, { companyAgents: ['agy'] }, { personalAgents: ['../agy'] }]) {
+    assert.throws(() => read(wrong), /値が正しくない/);
+  }
   for (const wrong of [{ maxWorking: 0 }, { memoryMax: 'infinity' }, { personalOwners: 'me' }, { approvalLabels: [] }, { approvalLabels: { ship: { label: 'a', value: 'b', name: 'c' } } }]) assert.throws(() => read(wrong), /値が正しくない/);
   assert.equal(bytes('2G'), 2 ** 31);
   assert.equal(availableMemory('MemTotal: 9 kB\nMemAvailable:    1024 kB\n'), 2 ** 20);
@@ -122,6 +168,32 @@ test('settings are validated and thresholds are explained', () => {
   assert.equal(busy.length, 4);
   assert.deepEqual(shortages({ ...calm, working: 9, agents: 9 }, config, { memoryOnly: true }), []);
   assert.equal(shortages({ ...calm, available: null }, config).length, 1);
+  const unlimited = { ...config, limitAgents: false };
+  assert.deepEqual(capacity({ ...calm, agents: 99 }, unlimited), { found: [], reasons: [] });
+  const limited = capacity({ ...calm, agents: 99, working: 4, available: 0, slice: { current: 1, max: 2 } }, unlimited);
+  assert.equal(limited.found.length, 3);
+  assert.deepEqual(limited.reasons, ['available', 'slice']);
+  assert.deepEqual(capacity({ ...calm, agents: 99, available: null }, config).reasons, []);
+});
+
+test('weekly memory refusal totals count a refusal once and distinguish missing and unreadable data', () => {
+  const file = path.join(stateDirectory(), 'memory-refusals.jsonl');
+  const now = new Date(2027, 0, 11, 12);
+  assert.equal(weeklyRefusals(3, now), null);
+  recordRefusal(['available', 'slice'], new Date(2027, 0, 3, 23, 59));
+  recordRefusal(['slice'], new Date(2027, 0, 4));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(weeklyRefusals(3, now), [
+    { start: '2026-12-28', total: 1, available: 1, slice: 1 },
+    { start: '2027-01-04', total: 1, available: 0, slice: 1 },
+    { start: '2027-01-11', total: 0, available: 0, slice: 0 },
+  ]);
+  fs.appendFileSync(file, '{');
+  assert.throws(() => weeklyRefusals(3, now), /読み取れない/);
+  fs.renameSync(file, file + '.broken');
+  fs.symlinkSync(file + '.broken', file);
+  assert.throws(() => weeklyRefusals(3, now), /読み取れない/);
+  assert.throws(() => recordRefusal(['slice']));
 });
 
 test('every node gets its own child slice', () => {

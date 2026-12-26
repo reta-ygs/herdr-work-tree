@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { before, test } from 'node:test';
 import { rpc } from '../src/hc.mjs';
 import { fake, hct, hctWith, list, screen, succeed, until, work } from './hct-live-support.mjs';
 import {
-  brief, dutyOf, handoff, lastStart, members, nodeDirectory, order, readRecord, readSeat, ready, repo, roleIn, run, sharedFile, sliceOf, starts, terminal,
+  brief, dutyOf, handoff, lastStart, members, nodeDirectory, order, programs, readRecord, readSeat, ready, repo, roleIn, run, sharedFile, sliceOf, starts, terminal,
 } from './hct-seat-support.mjs';
 
 const steps = async (...args) => {
@@ -40,7 +41,7 @@ test('run starts an agent in its own slice with a brief and nothing from hc that
   assert.equal(fs.readFileSync(sharedFile('lead-1', 'brief.md'), 'utf8'), fs.readFileSync(brief, 'utf8'));
   assert.equal((await run('lead-1')).code, 1);
   assert.equal((await run('coord')).code, 2);
-  assert.equal((await run('other', 'agy')).code, 2);
+  assert.match((await run('other', 'agy')).stderr, /このリポジトリでは使えない/);
   assert.equal((await run('other', 'claude', '--parent', 'nobody')).code, 3);
 });
 
@@ -144,7 +145,7 @@ test('a start that fails or waits for an answer is reported and can be repeated'
   assert.equal(failed.code, 1);
   assert.match(failed.stderr, /終了コード 7[^]*その後 hct swap lead-1 pi で確かめる/);
   assert.match((await hct('why', 'lead-1')).stdout, /差し替えの途中。続き: hct swap lead-1 pi\n/);
-  assert.match((await hct('swap', 'pi')).stderr, /引数は <slug> <claude\|codex\|pi>/);
+  assert.match((await hct('swap', 'pi')).stderr, /引数は <slug> <claude\|codex\|pi\|agy>/);
   fs.rmSync(path.join(work, 'refuse.pi'));
   fs.writeFileSync(path.join(work, 'ask.pi'), '');
   const asked = await hct('swap', 'lead-1', 'pi');
@@ -230,8 +231,16 @@ test('no agent starts beyond the thresholds unless it is forced', async () => {
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /空きメモリ.*--force/);
   assert.equal(starts().length, count);
+  const stats = async () => JSON.parse((await hctWith({ HCT_CONFIG: config }, 'memory-refusals', '--weeks', '1', '--json')).stdout);
+  assert.deepEqual(await stats(), { recording: false, weeks: null });
+  fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config)), recordMemoryRefusals: true }));
+  assert.equal((await hctWith({ HCT_CONFIG: config }, ...args)).code, 1);
   const forced = await hctWith({ HCT_CONFIG: config }, ...args, '--force');
   assert.equal(forced.code, 0, forced.stderr);
+  const { weeks: [row] } = await stats();
+  assert.deepEqual([row.total, row.available, row.slice], [1, 1, 0]);
+  const line = fs.readFileSync(path.join(process.env.XDG_STATE_HOME, 'hct', 'memory-refusals.jsonl'), 'utf8');
+  assert.match(line, /^\{"at":"[\dT:.-]+Z","reasons":\["available"\]\}\n$/);
   await ready('tight', 'pi');
   await steps('close', 'tight');
   const begun = starts().length;
@@ -243,4 +252,85 @@ test('no agent starts beyond the thresholds unless it is forced', async () => {
   assert.equal(starts().length, begun);
   fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG, 'utf8')), companyAgents: ['claude'] }));
   assert.match((await hctWith({ HCT_CONFIG: config }, ...args)).stderr, /このリポジトリでは使えない/);
+});
+
+test('automatic selection is confined to new personal seats and never resumes an agy conversation', async () => {
+  const cwd = path.join(work, 'shop');
+  const config = path.join(work, 'personal.json');
+  const settings = { ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG)), personalOwners: ['alice'], personalAgents: ['agy', 'codex'], companyAgents: ['codex'] };
+  const save = extra => fs.writeFileSync(config, JSON.stringify({ ...settings, ...extra }));
+  const call = (...args) => hctWith({ HCT_CONFIG: config }, ...args);
+  const start = (dir, ...extra) => call('run', 'shop-api', '--parent', 'coord', '--brief', brief, '--cwd', dir, ...extra);
+  execFileSync('git', ['init', '-q', cwd]);
+  execFileSync('git', ['-C', cwd, 'remote', 'add', 'origin', 'git@github.com:alice/shop.git']);
+  await steps('link', 'coord', '--issue', 'TSK-711');
+  save({});
+  assert.equal((await start(cwd)).code, 2);
+  save({ autoSelectPersonalAgent: true });
+  assert.equal((await start(repo, '--force')).code, 2);
+  assert.equal((await start(repo, '--agent', 'agy', '--force')).code, 1);
+  const first = await start(cwd, '--model', 'm1');
+  assert.equal(first.code, 0, first.stderr);
+  const { address } = await ready('shop-api', 'agy');
+  assert.deepEqual(readRecord('shop-api').sessions, {});
+  assert.match(lastStart('agy').prompt, /hct role[^]*brief\.md/);
+  assert.doesNotMatch(await roleIn('shop-api'), /TSK-711/);
+  const pid = readSeat('shop-api').agent;
+  assert.match((await call('swap', 'shop-api', 'agy', '--resume')).stderr, /再開できる agy の会話がない/);
+  assert.equal(readSeat('shop-api').agent, pid);
+  await rpc('terminal.kill', { terminal: address });
+  await rpc('terminal.wait', { terminal: address });
+  save({ personalAgents: ['codex', 'agy'], autoSelectPersonalAgent: true });
+  const restored = await call('up', '--restore', 'shop-api');
+  assert.equal(restored.code, 0, restored.stderr);
+  await ready('shop-api', 'agy');
+  assert.match(lastStart('agy').prompt, /引き継いで/);
+  await steps('close', 'shop-api');
+  save({ autoSelectPersonalAgent: true });
+  assert.equal((await start(cwd, '--agent', 'codex')).code, 0);
+  await ready('shop-api', 'codex');
+  assert.equal((await call('swap', 'shop-api', 'agy')).code, 0);
+  await ready('shop-api', 'agy');
+  const remote = owner => execFileSync('git', ['-C', cwd, 'remote', 'set-url', 'origin', `git@github.com:${owner}/shop.git`]);
+  remote('acme');
+  assert.equal((await call('swap', 'shop-api', 'codex')).code, 0);
+  await ready('shop-api', 'codex');
+  const current = readSeat('shop-api').agent;
+  remote('alice');
+  assert.match((await call('swap', 'shop-api', 'agy', '--force')).stderr, /引き継ぎ元/);
+  assert.equal(readSeat('shop-api').agent, current);
+  await steps('close', 'shop-api');
+  const agy = path.join(programs, 'agy');
+  fs.chmodSync(agy, 0o600);
+  try {
+    const pathWithoutAgy = process.env.PATH.split(':').filter(dir => dir === programs || !fs.existsSync(path.join(dir, 'agy'))).join(':');
+    const fallback = await hctWith({ HCT_CONFIG: config, PATH: pathWithoutAgy }, 'run', 'shop-api', '--cwd', cwd, '--brief', brief);
+    assert.equal(fallback.code, 0, fallback.stderr);
+    await ready('shop-api', 'codex');
+    await steps('close', 'shop-api');
+  } finally {
+    fs.chmodSync(agy, 0o755);
+  }
+});
+
+if (process.env.HCT_TEST_PREVIOUS_BIN) test('an older supervisor keeps its agent when asked to swap to agy', async () => {
+  const cwd = path.join(work, 'older');
+  execFileSync('git', ['init', '-q', cwd]);
+  execFileSync('git', ['-C', cwd, 'remote', 'add', 'origin', 'git@github.com:alice/shop.git']);
+  const config = path.join(work, 'older.json');
+  fs.writeFileSync(config, JSON.stringify({
+    ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG)), personalOwners: ['alice'], personalAgents: ['agy', 'codex', 'claude'],
+    autoSelectPersonalAgent: true, limitAgents: false, recordMemoryRefusals: true,
+  }));
+  execFileSync(process.env.HCT_TEST_PREVIOUS_BIN, ['run', 'older', '--cwd', cwd, '--brief', brief, '--agent', 'codex'], {
+    env: { ...process.env, HCT_CONFIG: config },
+  });
+  await ready('older', 'codex');
+  const pid = readSeat('older').agent;
+  const swap = agent => hctWith({ HCT_CONFIG: config }, 'swap', 'older', agent);
+  assert.match((await swap('agy')).stderr, /監督プロセスは agy に対応していない/);
+  assert.equal(readSeat('older').agent, pid);
+  assert.equal((await swap('claude')).code, 0);
+  await ready('older', 'claude');
+  await steps('close', 'older');
 });

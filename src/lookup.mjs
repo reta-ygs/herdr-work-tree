@@ -102,11 +102,37 @@ function parseRemotes(text) {
   return remotes;
 }
 
+const TRUSTED_REMOTE = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([a-z0-9](?:-?[a-z0-9]){0,38})\/(?!\.{1,2}(?:\.git)?\/?$)[a-z0-9._-]{1,100}(?:\.git)?\/?$/i;
+
 export async function remoteOwners(cwd, run = runCommand) {
-  const { code, stdout } = await run('git', ['-C', cwd, 'remote', '-v']);
-  if (code !== 0) return [];
-  const addresses = stdout.split('\n').map(line => line.split('\t')[1]?.replace(/ \((?:fetch|push)\)(?: \[[^\]]*\])?$/, '')).filter(Boolean);
-  return [...new Set(addresses.map(address => repository(address)?.owner ?? null))];
+  const git = (...args) => run('git', ['-C', cwd, ...args]);
+  const raw = await git('config', '-z', '--get-regexp', '^remote\\.');
+  if (raw.code !== 0 || raw.stderr || !raw.stdout.endsWith('\0')) return [];
+  const remotes = new Map();
+  for (const entry of raw.stdout.slice(0, -1).split('\0')) {
+    const [, name, key, value] = /^remote\.([\w.-]+)\.(\w+)\n([^\r\n]*)$/.exec(entry) ?? [];
+    if (!name || key === 'vcs') return [];
+    const remote = remotes.get(name) ?? { url: [], pushurl: [] };
+    if (key === 'url' || key === 'pushurl') remote[key].push(value);
+    remotes.set(name, remote);
+  }
+  const expected = new Set();
+  const owners = new Set();
+  for (const [name, { url, pushurl }] of remotes) {
+    if (url.length !== 1 || pushurl.length > 1) return [];
+    for (const [action, address] of [['fetch', url[0]], ['push', pushurl[0] ?? url[0]]]) {
+      const owner = TRUSTED_REMOTE.exec(address)?.[1];
+      if (!owner) return [];
+      owners.add(owner.toLowerCase());
+      expected.add(`${name}\t${address} (${action})`);
+    }
+  }
+  const effective = await git('remote', '-v');
+  if (effective.code !== 0 || effective.stderr || !effective.stdout.endsWith('\n')) return [];
+  for (const line of effective.stdout.slice(0, -1).split('\n')) {
+    if (!expected.delete(line)) return [];
+  }
+  return expected.size === 0 ? [...owners] : [];
 }
 
 export async function inspectFolder(cwd, run, previous = null, now = Date.now()) {

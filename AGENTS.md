@@ -60,6 +60,9 @@ Seats, waits and timers outlive an update. An old hct may read what a new one wr
 - Never write to GitHub.
 - End sessions only through `hct swap`, `hct close` and the confirmation screen of `hct view`.
 - When something cannot be checked, show that. Do not treat it as empty, finished or allowed.
+- Only use the configured personal agent order for new `hct run` seats with verified personal Git remotes. Never infer ownership from board links or pass a handover to an agent forbidden at its source.
+- Keep `agy` opt-in and personal only. Never guess its conversation ID. Check supervisor support before stopping a running agent.
+- Keep memory refusal records optional and limited to time and reason. Turning off the total seat limit must leave working and memory limits intact.
 - `hct check` moves a wait only to "ready to resume". It types only for waits with `--resume`, once, and does not repeat when the result is unknown.
 - `hct check` makes a lost seat again only for a wait with `--resume` that it ended, and only with the conversation that registered the wait.
 - Put no text from elsewhere into the system prompt of a seat. `duties.mjs` holds the fixed text.

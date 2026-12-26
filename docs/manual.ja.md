@@ -592,8 +592,8 @@ hct up --agent codex --cwd ~/workspace/shop-api
 - 既定では `~/workspace` で、Claude・Codex・pi のうち最初に見つかったものを起動する。
   `~/workspace` がなければ、`--cwd` の指定が要る。
   Claude がなければ Codex、どちらもなければ pi になる。
-  `--agent` には `claude`・`codex`・`pi` を指定できる。
-  pi を席で動かすことは、実機で未確認。
+  `--agent` には `claude`・`codex`・`pi` と、個人用に許可した `agy`（Antigravity CLI）を指定できる。
+  pi と agy は模擬プログラムでの試験のみで、実機での動作は未確認。
 - Codex のサンドボックスの中からは hc に接続できない。
   README の「Let Codex reach herdr-core」のルールを置くと、状況の確認と、待ちと質問の記録だけを、審査なしでサンドボックスの外で実行できる。
   この許可は、すべての Codex のセッションに効く。
@@ -679,6 +679,9 @@ Codex は、利用者の Codex の設定にかかわらず、常に `workspace-w
   | エージェント全体の上限までの残り | 1 GB 未満 | なし（固定） |
 
   `coord` には件数の基準を適用しない。
+  `limitAgents` の既定値は `true` で、`false` にすると `maxAgents` の制限だけを外す。
+  `maxAgents` の値は正整数のまま残す。
+  `maxWorking` とメモリの基準は変わらない。
 - すべての席のエージェントは、合計のメモリ上限（`memoryMax`、モジュールの既定値は 8 GB）を付けた `hct.slice` の中で動く。
   席ごとに子の slice を分ける。
   hc・Rex・SurrealDB はこの上限の外にある。
@@ -692,11 +695,58 @@ Codex は、利用者の Codex の設定にかかわらず、常に `workspace-w
   すべてのリモートの GitHub 所有者が `personalOwners` にあるときだけ個人のリポジトリとみなし、リモートがない場合、GitHub 以外の場合、ほかの所有者が 1 つでもある場合は会社のものとして扱う。
   使えるエージェントは `companyAgents` と `personalAgents` で決める。
   既定では `personalOwners` は空で、どちらにも Claude・Codex・pi のすべてを使える。
+  agy は `personalAgents` に指定した場合だけ使える。
+  個人専用のエージェントには `hct role` で親から継承したリンクを表示しない。
 - 設定ファイルがないか正しくないときは、`--force` を付けてもエージェントを起動しない。
   一覧は表示するが、承認待ちは「確認できない」と示し、閉じる候補を出さない。
 - 起動した後、最初のターンが始まるまで確認する。
   フォルダーの信頼の確認などで止まったときは、終了コード 1 で開き方を表示する。
   エージェントは席に残っているので、別のペインで答えれば続きから始まる。
+
+### 個人のリポジトリで自動選択する
+
+`programs.hct.settings` の設定例を示す。
+JSON ファイルで指定するときも同じキーを使う。
+
+```nix
+programs.hct.settings = {
+  personalOwners = [ "alice" ];
+  personalAgents = [ "agy" "codex" "claude" ];
+  companyAgents = [ "codex" "claude" ];
+  autoSelectPersonalAgent = true;
+  recordMemoryRefusals = true;
+};
+```
+
+- `autoSelectPersonalAgent` の既定値は `false` で、`hct run` には `--agent` が必要。
+  有効にして個人所有を確認できたときだけ、新しい席で `--agent` を省略できる。
+  例では `agy`・`codex`・`claude` の順に実行ファイルを探し、どれもなければ中止する。
+  明示したエージェントが使えなければ、別のものに切り替えずに中止する。
+  `hct up` の既定順や、作り直す席のエージェントは変えない。
+- 取得先と送信先をすべて調べ、Git の設定と実際に使われる URL が一致することを確かめる。
+  `https://github.com/alice/shop.git`・`git@github.com:alice/shop.git`・`ssh://git@github.com/alice/shop.git` の形に対応する。
+  ホストの別名、認証情報付き HTTPS、URL の書き換え、同じリモートの複数の取得先や送信先、読めない設定は所有者不明とする。
+  親や PR のリンクから所有者を推測しない。
+  GitHub 上の所有権や作業フォルダーの中身までは確認できないので、信頼できるフォルダーで使う。
+- 引き継ぎ元の作業フォルダーも交代や作り直しのたびに調べる。
+  旧版の席など、以前から個人用だったと確認できない席では、個人専用のエージェントに引き継がない。
+
+### メモリ不足で起動しなかった回数を調べる
+
+```sh
+hct memory-refusals
+hct memory-refusals --weeks 4 --json
+```
+
+`recordMemoryRefusals` を `true` にしたときだけ、起動を断った日時と理由を `~/.local/state/hct/memory-refusals.jsonl` に追記する。
+既定は `false` で、無効に戻しても以前の記録は残る。
+空きメモリ不足（`available`）と全体の上限までの残り不足（`slice`）が重なった場合、合計は 1 件、内訳はそれぞれ 1 件とする。
+件数だけが理由の拒否、空き容量を確認できなかっただけの場合、`--force` で起動した場合は記録しない。
+
+この端末の月曜から日曜までを 1 週として、今週を含めて既定で 8 週、`--weeks` で 1 から 999 週を表示する。
+記録がない場合は「記録なし」（JSON では `weeks: null`）、読めないか壊れている場合は終了コード 1 になる。
+0 件は、読み取った記録の中にその週の拒否がなかったことを表す。
+記録を停止していた期間の拒否は分からない。
 
 ### 結果を受け取る
 
@@ -760,6 +810,9 @@ hct swap shop-api claude --resume --model sonnet
 - `--resume` は、同じ会話がほかで動いていれば中止し、そのターミナルかプロセスを表示する。
   席の作り直しでも同じように確かめる。
   pi は起動時の引数に会話の ID があるときだけ検知できる。
+- agy は会話 ID を照合できないため、`hct swap shop-api agy --resume` は中止する。
+  `hct swap shop-api agy` で引き継ぎから新しく始める。
+  agy に対応していない旧版の監督プロセスでは、今のエージェントを止める前に交代を中止する。
 - `hct adopt` しただけのセッションは席ではないため、差し替えられない。
   引き継ぎを書かせ、エージェントを終了してから、同じ slug で `hct run` を実行する。
 - エージェントが systemd の別のユニットや Docker で起動した処理は slice の外にあるため、止めることも検知することもできない。
@@ -772,7 +825,7 @@ hct swap shop-api claude --resume --model sonnet
   Claude Code の解除時刻は記録の値で、Codex は直前に記録された使用量からの推定とする。
 - 特定のモデルだけの上限は、モデル名を付けて区別する。
 - 解除時刻を過ぎるか、同じ枠のほかの会話が使えていれば「上限解除」とする。
-- pi の上限は記録の形を確認できていないため「エラー（未分類）」と表示する。
+- pi と agy の上限は記録の形を確認できていないため「エラー（未分類）」と表示する。
 - 差し替えは自動では行わない。
   `hct why <slug>` に出るコマンドから、親か利用者が選ぶ。
 
@@ -790,7 +843,9 @@ hct up --restore shop-api
   `hc rm` で終了の記録が消えた席も、止められたものと区別できないため含めない。
   起動の途中で `hct` が止まり、最後の起動の結果が分からない席も含めない。
   止まった席を作り直すときは slug を指定する。
-  slug・親・リンク・会話は同じで、起動の基準を超えた分は起動せずに残す。
+  slug・親・リンクを保ち、確認できた会話を再開する。
+  agy の席は引き継ぎから新しい会話を始め、待ちが終わっても自動では作り直さない。
+  起動の基準を超えた分は起動せずに残す。
   会話を続けた席には何も入力しないため、続きを指示する。
 - `--resume` を付けた待ちが終わると、その宛先の席だけは [自動で作り直す](#失われた席を待ちが終わったときに作り直す)。
 - 席で `--resume` を付けた待ちは、作り直した席に引き継ぐ。
@@ -847,6 +902,7 @@ hct role
 | Claude Code | `claude-plugin/` のプラグインの `SessionStart` フック | 開始・再開・`/clear`・圧縮の後 |
 | Codex | Codex の設定に加えた `SessionStart` フック | 開始と圧縮の後（実測） |
 | pi | 席の起動時に渡すシステムプロンプトだけ | `hct up` と `hct run` で起動した席 |
+| agy | 最初の対話入力で役割と指示を渡す | `hct up` と `hct run` で起動した席 |
 
 - 席のエージェントには、起動・差し替え・作り直しのたびに、Claude Code と pi では `--append-system-prompt`、Codex では `developer_instructions` でも役割を渡す。
   これらは要約の対象にならない。

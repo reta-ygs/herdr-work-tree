@@ -55,6 +55,13 @@ let
       configPath = "/srv/hct.json";
       store.enable = false;
       settings.memoryMax = "10G";
+      settings.personalAgents = [
+        "agy"
+        "codex"
+      ];
+      settings.autoSelectPersonalAgent = true;
+      settings.limitAgents = false;
+      settings.recordMemoryRefusals = true;
     };
   };
   hctOf = config: lib.findFirst (package: lib.getName package == "hct") null config.home.packages;
@@ -115,6 +122,8 @@ runCommand "check-home-module"
         and .slices.hct.Slice == {MemoryMax: "8G", MemorySwapMax: "2G"}
         and .slices.hct.Unit."X-SwitchMethod" == "keep-old"
         and .settings.personalOwners == [] and .settings.approvalLabels == {}
+        and .settings.personalAgents == .settings.companyAgents
+        and .settings.limitAgents and .settings.autoSelectPersonalAgent == false and .settings.recordMemoryRefusals == false
         and .settings.companyAgents == ["claude", "codex", "pi"]
         and (.services."hct-check".Service
           | .Type == "oneshot" and (.ExecStart | test("/bin/hct check --scheduled$"))
@@ -126,7 +135,9 @@ runCommand "check-home-module"
           and .Service.Restart == "on-failure" and .Service.KillMode == "process"
           and (.Install.WantedBy | index("default.target") != null)))
       and (.external
-        | .packages == ["hct"] and .configPath == "/srv/hct.json" and .slices.hct.Slice.MemoryMax == "10G"
+        | .settings.personalAgents == ["agy", "codex"]
+        and .settings.autoSelectPersonalAgent and .settings.recordMemoryRefusals and (.settings.limitAgents | not)
+        and .packages == ["hct"] and .configPath == "/srv/hct.json" and .slices.hct.Slice.MemoryMax == "10G"
         and (.services | has("agent-wait-graph-surrealdb") | not))
       and .approvals.failed == [] and .approvals.settings.approvalLabels.deploy.label == "deploy.request"
       and (.reserved.failed | length) == 1

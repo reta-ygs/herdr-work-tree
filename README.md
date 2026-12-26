@@ -1,7 +1,7 @@
 # herdr-work-tree
 
 `hct` shows on one board where the work of your coding agents is stopped, and lets you resume it from there.
-It runs Claude Code, Codex and pi in terminals of [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`).
+It runs Claude Code, Codex, pi and Antigravity CLI (`agy`) in terminals of [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`).
 
 **The screens, messages and the manual are in Japanese.**
 The commands, options, JSON fields and this README are in English.
@@ -22,7 +22,7 @@ This project is not affiliated with herdr-core or Rex.
 | Linux with systemd | x86_64 or aarch64. Seats and the timer need a systemd user session. Used on NixOS; other distributions are untested, and so is aarch64. |
 | Nix with flakes | The flake builds hct with the `hc`, SurrealDB, Node.js and `rex-json-render` that it needs. hct keeps this `hc` to itself: the example below also adds it to your profile. |
 | Home Manager | For the units, the skill and the settings. |
-| Claude Code, Codex or pi | Install and log in yourself. Running pi in a seat is untested on a real machine. |
+| Claude Code, Codex, pi or Antigravity CLI | Install and log in yourself. Seats for pi and agy have only been tested with stand-ins. |
 | `gh`, logged in | Optional. Without it, waits on GitHub do not end by themselves and pull requests are not found. |
 | [Rex](https://rex.superlogical.com/) with [rex-herdr](https://github.com/reta-ygs/rex-herdr) | Optional. Lets `hct view` open a session in a tab. Without it, hct prints the `hc attach` command to run. |
 
@@ -99,8 +99,11 @@ All settings are under `programs.hct.settings`.
 | `minAvailable` | `"4G"` | Available memory below which hct starts no agent |
 | `maxWorking` | `4` | Working agents at which hct starts no other agent |
 | `maxAgents` | `8` | Agents in seats at which hct starts no other agent |
+| `limitAgents` | `true` | Set to `false` to ignore only `maxAgents`. Working and memory limits still apply. |
+| `recordMemoryRefusals` | `false` | Log the time and reasons for each start refused for low memory. Run `hct memory-refusals --weeks 8` to see weekly counts. |
 | `personalOwners` | `[ ]` | GitHub owners whose repositories are personal. All others count as company repositories. |
-| `personalAgents`, `companyAgents` | all | Agents that may work in each kind of repository |
+| `personalAgents`, `companyAgents` | `[ "claude" "codex" "pi" ]` | Agents allowed in each kind of repository. Only `personalAgents` accepts `"agy"`. |
+| `autoSelectPersonalAgent` | `false` | Allow `hct run` to choose the first installed agent in `personalAgents` when you omit `--agent` in a personal repository. |
 | `approvalLabels` | `{ }` | herdr-core labels that mark a session as waiting for your approval |
 
 Other options of `programs.hct`:
@@ -108,6 +111,21 @@ Other options of `programs.hct`:
 - `configPath`: read the settings from this file instead of one in the Nix store. You write the file yourself. hct starts no agent when it cannot read it.
 - `store.enable`: set it to `false` if you run the database yourself.
 - `store.package`, `herdrCorePackage`: use your own packages.
+
+For example, to prefer Antigravity CLI for new seats in your own repositories:
+
+```nix
+programs.hct.settings = {
+  personalOwners = [ "alice" ];
+  personalAgents = [ "agy" "codex" "claude" ];
+  autoSelectPersonalAgent = true;
+};
+```
+
+An explicit `--agent` takes precedence. The coordinator keeps its usual order of Claude Code, Codex and pi. Restoring a seat keeps its agent.
+Antigravity CLI receives the role and the brief or handover in its first interactive prompt. hct cannot verify its conversation ID. Use `hct swap shop-api agy` without `--resume` to start a new conversation. A wait cannot bring back a lost agy seat automatically.
+
+Check the Git configuration before trusting a folder. hct uses the owners in every fetch and push URL, independently of the board's links. It cannot verify who controls the repository on GitHub or whether a local checkout belongs to it.
 
 ### Keep the role after compaction
 
@@ -193,7 +211,7 @@ hct wait ci acme/shop#12 --then "Fix it if it failed, or ask for a review" --res
 
 Read this before you install it. hct acts on your behalf:
 
-- **It starts agents.** `hct up`, `hct run`, `hct swap` and `hct up --restore` start Claude Code, Codex or pi in the folder you name. It passes no option that skips permission prompts. Claude Code gets only access to the seat's own `shared/` folder in addition. **Codex always runs with the `workspace-write` sandbox**, whatever your Codex configuration says: even if you set `read-only`, it may write in that folder and in `shared/`.
+- **It starts agents.** `hct up`, `hct run`, `hct swap` and `hct up --restore` start agents in the folder you name. hct passes no option that skips permission prompts. Claude Code and Antigravity CLI get the seat's `shared/` folder in addition. **Codex always runs with the `workspace-write` sandbox**, whatever your Codex configuration says: even if you set `read-only`, it may write in that folder and in `shared/`.
 - **It types into sessions.** Answers and messages that you confirm in `hct view` are typed into the session. For a wait registered with `--resume`, the timer types the registered instruction by itself, once.
 - **It can start an agent while you are away.** When a wait with `--resume` ends and its seat was lost in a reboot, the timer makes that seat again with the same conversation.
 - **It does not answer for you.** It never answers a permission prompt.
