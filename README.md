@@ -151,7 +151,8 @@ environment.etc."codex/rules/hct.rules" = {
 };
 ```
 
-- Set the path that `command -v hct` prints. Without `host_executable`, the rule also allows any other program named `hct`, for example one in the working folder.
+- Set the path that `command -v hct` prints. Without `host_executable`, the rule also allows a path to any other program named `hct`.
+- Do not start Codex with a `PATH` that has a folder the agent can write to, such as `bin/` of the project. `host_executable` does not check a plain `hct`: the first one in `PATH` runs outside the sandbox. The same goes for `git` and `gh`, which `hct` starts.
 - Keep `mode`. Codex ignores a rules file that is a symbolic link, and `mode` makes it a regular file.
 - The rule applies to every Codex session on the machine. Leave out `run`, `swap`, `close` and `ok`, which start or end agents or record an approval.
 - Codex reads the rules when it starts. A command with a pipe, a redirection or a second command stays in the sandbox.
