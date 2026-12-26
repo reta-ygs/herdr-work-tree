@@ -89,7 +89,7 @@ hct wait time "明日 9:00" --resume --then "Check the nightly batch result; if 
 - Use `work` when another session's or issue's work blocks you and there is no PR to wait for yet. Name the session by its slug (lower case) or the issue by its key (upper case). Once a PR exists, wait with `pr` instead: it ends by itself. If `hct wait` warns that it found no session responsible, check that the work is not already finished.
 - If the work was already reported with `hct done`, `hct wait work` prints `すでに終わっているため登録していない` with the outcome and the time, and registers nothing. Check that the report covers what you need, then act on it. Only when you wait for new work under the same slug or issue, register with `--again`.
 - `--resume` lets hct type the `--then` text into this session once, when the wait is over and you are idle. Use it when the follow-up should start without the user. Without it nothing is typed. The text goes only to the terminal that held the destination when you registered; if `hct wait` warns that it could not pin one, nothing will be typed.
-- If this session is a seat and the host restarts before the wait ends, `hct check` restores the seat with the same conversation and then types the text, when the usual start limits allow it. It does so only for the conversation that registered the wait: after `/clear`, `/resume` or a swap, run the same `hct wait` again. A seat whose agent had already ended is not restored. So with `--resume` your work can continue with nobody present: write `--then` for that case, and stop at anything that needs the user's approval. Sessions that were only adopted are not restored.
+- If this session is a seat with a verifiable conversation ID and the host restarts before the wait ends, `hct check` restores the seat with the same conversation and then types the text, when the usual start limits allow it. It does so only for the conversation that registered the wait: after `/clear`, `/resume` or a swap, run the same `hct wait` again. A seat whose agent had already ended is not restored. So with `--resume` your work can continue with nobody present: write `--then` for that case, and stop at anything that needs the user's approval. Sessions that were only adopted are not restored.
 - `--then` is required. Write it for a reader with no memory of this session: what to do next, for success and for failure.
 - Every ending counts, not only success: rejection, failure, cancellation and closing also end the wait.
 - Add `--url` when the user needs a page to decide, and `--title` when the target alone does not explain the question.
@@ -131,13 +131,16 @@ hct next                       # wait up to 100 seconds for news from your child
 hct why shop-api               # why it stopped, the reset time, and the commands that apply
 hct result shop-api            # read its result; this marks it as read
 hct swap shop-api claude       # another agent takes over with handoff.md
-hct swap shop-api codex --resume   # the same agent goes on with its own conversation
+hct swap shop-api claude --resume   # the same agent goes on with its own earlier conversation
 hct close shop-api             # end a finished seat
 ```
 
 - Write the whole task into the brief: scope, when it is done, what needs the user's approval. How to report and hand over is in every seat's first instruction already.
 - The new seat becomes your child. Give each writing child its own git worktree; `hct run` warns when another session uses the same folder.
-- Use an agent that is installed on this host. The settings decide which agents a repository may use; `hct run` and `hct swap` refuse the others. Running `pi` in a seat has not been tried on a real machine.
+- Name an installed agent with `--agent`. The settings decide which agents a repository may use; `hct run` and `hct swap` refuse the others.
+- Omit `--agent` only when your first instruction or `hct role` tells you to. The user has then set an order of agents for personal repositories, and `hct run` starts the first one that is installed. If it says 「--agent は必須」, the repository does not count as personal: name an allowed agent and run it again.
+- `agy` (Antigravity CLI) works only where the settings allow it: in personal repositories, never for the coordinator, and always with a new conversation. hct cannot verify its conversation ID, so it refuses `hct swap <slug> agy --resume` and does not restore a lost `agy` seat for a wait. `hct up --restore <slug>` starts a new conversation with the handoff, so keep `handoff.md` current.
+- Running `pi` or `agy` in a seat has not been tried with the real programs.
 - If `hct run` or `hct swap` says that the first turn could not be confirmed, the agent usually asks whether to trust the folder. Tell the user which row to open; do not answer for them.
 - If the user runs `hc-rex-sync` of rex-herdr, where a seat appears in Rex depends on its parent. A child of the coordinator gets its own tab in the Rex session of its repository. A child of any other session appears as a minimized floating layer on its parent's tab, with a capsule to click. The user opens either by choosing its row in `hct view` and pressing `o`, or with `hc attach <id>` in another pane.
 - If it refuses because too many agents work or memory is short, wait for one to finish. Use `--force` only when the user agreed.

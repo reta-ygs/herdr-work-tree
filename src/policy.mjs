@@ -1,15 +1,15 @@
 import fs from 'node:fs';
+import { AGENTS, DEFAULT_AGENTS, locate } from './agents.mjs';
 import CATEGORIES from './categories.json' with { type: 'json' };
-import { HctError } from './errors.mjs';
+import { HctError, usageError } from './errors.mjs';
 import { remoteOwners, runCommand } from './lookup.mjs';
 import { clean } from './text.mjs';
 
-export const AGENTS = ['claude', 'codex', 'pi'];
-
 const DEFAULTS = {
   personalOwners: [],
-  companyAgents: AGENTS,
-  personalAgents: AGENTS,
+  autoSelectPersonalAgent: false,
+  companyAgents: DEFAULT_AGENTS,
+  personalAgents: DEFAULT_AGENTS,
   memoryMax: '10G',
   memorySwapMax: '2G',
   maxWorking: 4,
@@ -40,11 +40,24 @@ export function readConfig(env = process.env) {
   if (!isRecord(found)) throw new HctError(`hct の設定の形式が正しくない: ${file}`);
   found = { ...DEFAULTS, ...found };
   const valid = ['personalOwners', 'companyAgents', 'personalAgents'].every(name => names(found[name]))
+    && typeof found.autoSelectPersonalAgent === 'boolean'
     && ['memoryMax', 'memorySwapMax', 'minAvailable'].every(name => Number.isFinite(bytes(found[name])))
     && ['maxWorking', 'maxAgents'].every(name => Number.isInteger(found[name]) && found[name] > 0)
     && (found.approvalLabels === undefined || (isRecord(found.approvalLabels) && Object.entries(found.approvalLabels).every(isApproval)));
   if (!valid) throw new HctError(`hct の設定の値が正しくない: ${file}`);
-  return found;
+  return {
+    ...found,
+    companyAgents: found.companyAgents.filter(agent => DEFAULT_AGENTS.includes(agent)),
+    personalAgents: found.personalAgents.filter(agent => AGENTS.includes(agent)),
+  };
+}
+
+export function picksAgent(env = process.env) {
+  try {
+    return readConfig(env).autoSelectPersonalAgent;
+  } catch {
+    return false;
+  }
 }
 
 export function readApprovals(env = process.env) {
@@ -62,13 +75,23 @@ export function classify(owners, { personalOwners }) {
   return owners.length > 0 && owners.every(name => name !== null && personal.has(name.toLowerCase())) ? 'personal' : 'company';
 }
 
-export async function requireVendor(agent, cwd, { config = readConfig(), run = runCommand } = {}) {
+export async function selectAgent(requested, cwd, { config = readConfig(), run = runCommand, env = process.env } = {}) {
   const kind = classify(await remoteOwners(cwd, run), config);
   const allowed = kind === 'personal' ? config.personalAgents : config.companyAgents;
+  if (requested === undefined) {
+    if (!config.autoSelectPersonalAgent || kind !== 'personal') throw usageError('このリポジトリでは --agent は必須');
+    const agent = allowed.find(name => AGENTS.includes(name) && locate(name, env));
+    if (!agent) throw new HctError('このリポジトリで使えるエージェントが見つからない');
+    return agent;
+  }
+  requireVendor(requested, kind, allowed);
+  return requested;
+}
+
+function requireVendor(agent, kind, allowed) {
   if (!allowed.includes(agent)) {
     throw new HctError(`${agent} はこのリポジトリでは使えない（${kind === 'personal' ? '個人' : '会社または所有者不明'}の扱い。使えるのは ${allowed.join(' / ')}）`);
   }
-  return kind;
 }
 
 export function availableMemory(text = fs.readFileSync('/proc/meminfo', 'utf8')) {

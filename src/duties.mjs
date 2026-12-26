@@ -5,6 +5,8 @@ export const QUESTION_RULES = [
   '- 返事がないことを答えとみなさない。答えは、質問で聞いたことだけに使う。質問がその操作を聞いたのでなければ、マージ・リリース・外部への投稿の許可ではない。',
 ];
 
+export const CHILD_RULE = '- 子を hct run で起動するとき、指定がなければ --agent を省いて設定の優先順に任せ、必須と表示されたら許可されたものを指定する。';
+
 export const COORDINATOR_RULES = [
   '- 作業を分けて子のエージェントに任せ、結果を回収する。リポジトリは自分で編集しない。',
   '- 状況は記憶や要約ではなく hct ls で確かめてから判断する。',
@@ -34,3 +36,5 @@ const SEAT = [
 ].join('\n');
 
 export const DUTIES = { coordinator: COORDINATOR, seat: SEAT };
+
+export const dutyFor = (duty, { picksAgent = false } = {}) => (picksAgent ? `${DUTIES[duty]}\n${CHILD_RULE}` : DUTIES[duty]);

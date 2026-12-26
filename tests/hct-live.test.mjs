@@ -42,6 +42,9 @@ test('up keeps a session that an earlier hct up started and refuses unclear ones
   const refused = await hct('swap', 'coord', 'codex');
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /席ではない/);
+  const unsupported = await hct('swap', 'coord', 'agy');
+  assert.equal(unsupported.code, 2);
+  assert.match(unsupported.stderr, /agy は coord では使えない/);
   assert.equal((await rpc('terminal.get', { terminal: 'coord' })).state, 'live');
   await stop('coord');
   await fake('coord', 'claude', 'idle');

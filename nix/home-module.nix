@@ -11,13 +11,11 @@ let
     lib.attrNames cfg.settings.approvalLabels
   );
   size = lib.types.strMatching "[1-9][0-9]*[KMGT]";
-  agents = lib.types.listOf (
-    lib.types.enum [
-      "claude"
-      "codex"
-      "pi"
-    ]
-  );
+  defaultAgents = [
+    "claude"
+    "codex"
+    "pi"
+  ];
   text =
     description:
     lib.mkOption {
@@ -74,22 +72,19 @@ in
         description = "GitHub owners whose repositories are personal. Everything else is treated as a company repository.";
       };
       companyAgents = lib.mkOption {
-        type = agents;
-        default = [
-          "claude"
-          "codex"
-          "pi"
-        ];
+        type = lib.types.listOf (lib.types.enum defaultAgents);
+        default = defaultAgents;
         description = "Agents that may work in company repositories.";
       };
       personalAgents = lib.mkOption {
-        type = agents;
-        default = [
-          "claude"
-          "codex"
-          "pi"
-        ];
-        description = "Agents that may work in personal repositories.";
+        type = lib.types.listOf (lib.types.enum (defaultAgents ++ [ "agy" ]));
+        default = defaultAgents;
+        description = "Agents that may work in personal repositories, in the order in which autoSelectPersonalAgent looks for them. `agy` is Antigravity CLI. It is allowed only if you add it here.";
+      };
+      autoSelectPersonalAgent = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Whether `hct run` without `--agent` starts the first installed agent of personalAgents in a personal repository.";
       };
       approvalLabels = lib.mkOption {
         type = lib.types.attrsOf (
