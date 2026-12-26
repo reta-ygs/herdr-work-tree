@@ -131,6 +131,31 @@ command = "hct role --hook 2>/dev/null || true"
 timeout = 5
 ```
 
+### Let Codex reach herdr-core
+
+A program inside the Codex sandbox cannot connect to herdr-core, so Codex has to ask before each `hct` command.
+A rules file lets the commands that only read the board or record waits and questions run outside the sandbox without a review.
+On NixOS:
+
+```nix
+environment.etc."codex/rules/hct.rules" = {
+  mode = "0644";
+  text = ''
+    host_executable(name = "hct", paths = ["/etc/profiles/per-user/you/bin/hct"])
+
+    prefix_rule(
+        pattern = ["hct", ["ls", "why", "role", "next", "result", "wait", "ask", "answered"]],
+        decision = "allow",
+    )
+  '';
+};
+```
+
+- Set the path that `command -v hct` prints. Without `host_executable`, the rule also allows any other program named `hct`, for example one in the working folder.
+- Keep `mode`. Codex ignores a rules file that is a symbolic link, and `mode` makes it a regular file.
+- The rule applies to every Codex session on the machine. Leave out `run`, `swap`, `close` and `ok`, which start or end agents or record an approval.
+- Codex reads the rules when it starts. A command with a pipe, a redirection or a second command stays in the sandbox.
+
 ## First use
 
 Start with the sessions you already have:

@@ -105,7 +105,7 @@ The resume instruction is addressed to the session you register from (`then.targ
 A seat is a terminal that `hct run` or `hct up` made. The agent in it can be replaced while the terminal, its place in the tree, its children and its waits stay.
 If your first instruction named a `brief.md` and a `handoff.md`, you are in a seat, and these rules apply:
 
-1. Run `hct role` first and again after your conversation was summarised: it prints your place in the tree, your parent and your waits, and its output wins over your memory. If it says that hc does not answer (normal inside the Codex sandbox), go on without it. Read `brief.md` (the task) and `handoff.md` (what happened so far), and compare them with `git status` and `git log` before you change anything.
+1. Run `hct role` first and again after your conversation was summarised: it prints your place in the tree, your parent and your waits, and its output wins over your memory. In Codex, run it as a command of its own. If it says that hc does not answer (normal inside the Codex sandbox), go on without it. Read `brief.md` (the task) and `handoff.md` (what happened so far), and compare them with `git status` and `git log` before you change anything.
 2. Keep `handoff.md` good enough for a stranger to continue, because you may be cut off without warning: at a usage limit you cannot write a summary any more. Update it
    - after each commit and each decision, including the options you rejected and why,
    - after each test run that matters, and when you register a wait,
@@ -198,6 +198,8 @@ hct done --outcome cancelled --note "Replaced by TSK-720"
 This section applies only to the session started by `hct up` (slug `coord`), or when the user tells you to coordinate.
 You split work, hand it to other agents, and collect results. You do not edit repositories yourself.
 A long conversation gets compacted and loses this section. Text starting with `hct role:` arrives after that: read this section again before you continue. Run `hct role` whenever you are unsure what you are.
+
+In Codex, the sandbox cannot reach herdr-core. If the user installed the Codex rules for `hct`, then `hct ls`, `why`, `role`, `next`, `result`, `wait`, `ask` and `answered` run outside the sandbox without a review, but only as a command of their own: with a pipe, a redirection, a variable or another command on the same line they stay in the sandbox. Run the other `hct` commands that need herdr-core, such as `run`, `swap` and `close`, with a request to leave the sandbox. If `hct` says 「hc に接続できない」, run it again this way before you conclude that herdr-core is down.
 
 1. Start from `hct ls`, not from memory. Handle, in this order: finished children, waits that can resume, stopped children, then new work.
    Leave rows marked 「閉じてよさそう」 or 「完了を報告済み」 alone: that session has already finished, and a message to it starts a new turn, which cancels its report. Tell the user that `hct view` lists the first kind for closing. For the second, `hct why <slug>` says what is left over; take that to the user, or handle it yourself if it is yours (an unread result, a wait).
