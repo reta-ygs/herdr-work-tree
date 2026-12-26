@@ -15,7 +15,7 @@ import { withLock } from './lock.mjs';
 import { linkFacts } from './lookup.mjs';
 import { conversationOf, earlierPlaces, readRecord, samePlace, sharedDirectory } from './nodes.mjs';
 import { describeNodes, observe } from './observe.mjs';
-import { picksAgent } from './policy.mjs';
+import { readConfig } from './policy.mjs';
 import { markRead, next, ownSession, readResult, report, why } from './report.mjs';
 import { identify, quote, resolveTarget } from './resume.mjs';
 import { currentRole, hookRole } from './role.mjs';
@@ -664,7 +664,8 @@ async function startSeat(args) {
     { agent: string, model: string, cwd: string, brief: string, subject: string, parent: string, force: flag, ...labelOptions },
     ['slug'],
   );
-  for (const name of [...(picksAgent() ? [] : ['agent']), 'cwd', 'brief']) if (!options[name]) throw usageError(`--${name} は必須`);
+  const needsAgent = !options.agent && !readConfig().autoSelectPersonalAgent;
+  for (const name of [...(needsAgent ? ['agent'] : []), 'cwd', 'brief']) if (!options[name]) throw usageError(`--${name} は必須`);
   const own = options.parent === undefined ? await ownSession() : null;
   const { record, started, reason, sharing } = await run(slug, {
     ...options,

@@ -246,6 +246,12 @@ test('no agent starts beyond the thresholds unless it is forced', async () => {
     assert.equal(blind.code, 1);
     assert.match(blind.stderr, /hct の設定を読めない/);
   }
+  const unnamed = await hctWith({ HCT_CONFIG: path.join(work, 'missing.json') }, 'run', 'tight', '--cwd', repo, '--brief', brief);
+  assert.equal(unnamed.code, 1);
+  assert.match(unnamed.stderr, /hct の設定を読めない/);
+  const omitted = await hct('run', 'tight', '--cwd', repo, '--brief', brief);
+  assert.equal(omitted.code, 2);
+  assert.match(omitted.stderr, /--agent は必須/);
   assert.equal(starts().length, begun);
   fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG, 'utf8')), companyAgents: ['claude'] }));
   assert.match((await hctWith({ HCT_CONFIG: config }, ...args)).stderr, /このリポジトリでは使えない/);
