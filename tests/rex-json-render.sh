@@ -181,6 +181,45 @@ MEASURES="$WORK/measures" NODE_ENV=development NODE_OPTIONS="--import=$WORK/meas
   write_entries d x
   wait_screen '❯ entry x'
 
+  cat >"$WORK/reload/press.mjs" <<'EOF'
+const write = process.stdout.write;
+process.stdout.write = function (text, ...rest) {
+  const written = write.call(this, text, ...rest);
+  if (String(text).includes(process.env.PRESS_AFTER)) {
+    process.stdout.write = write;
+    process.stdin.push(`\u001b[${process.env.PRESS_CODE}`);
+    for (const end = performance.now() + 50; performance.now() < end;);
+  }
+  return written;
+};
+EOF
+  press_during() {
+    hc run --bg --no-parent --name "$1" env PRESS_AFTER="$2" PRESS_CODE="$3" NODE_OPTIONS="--import=$WORK/reload/press.mjs" \
+      "$rex_json_render/bin/rex-json-render" --no-chrome --watch "$WORK/reload/spec.json" \
+      --state-out "$WORK/reload/pressed.json" >/dev/null
+  }
+  write_entries a b c d
+  press_during pressed-list 'entry new' B
+  wait_keyed '❯ entry b' pressed-list
+  write_entries b new c d
+  wait_keyed '❯ entry new' pressed-list
+  write_spec /picked red a b c
+  press_during pressed-select 'row new' B
+  wait_keyed '❯ row a' pressed-select
+  write_spec /picked red new a b c
+  wait_keyed '❯ row b' pressed-select
+  write_tabs() {
+    jq -n '{root: "tabs", state: {tab: "b"}, elements: {tabs: {
+      type: "Tabs", props: {value: {"$bindState": "/tab"}, tabs: ($ARGS.positional | map({label: "tab \(.)", value: .}))}, children: []
+    }}}' --args "$@" >"$WORK/reload/next.json"
+    mv "$WORK/reload/next.json" "$WORK/reload/spec.json"
+  }
+  write_tabs a b c
+  press_during pressed-tabs 'tab new' C
+  wait_keyed ' tab a  [tab b]  tab c' pressed-tabs
+  write_tabs a b new c
+  wait_keyed ' tab a   tab b  [tab new]  tab c' pressed-tabs
+
   for change in '.height = 3.5' '.height = -2.5' '.spacing = 1000000000' '.spacing = 1.5'; do
     write_entries a b c d
     jq ".elements.list.props |= ($change | .sections += [{entries: [{value: \"z\", lines: [[{text: \"entry z\"}]]}]}])" "$WORK/reload/spec.json" >"$WORK/reload/odd.json"
