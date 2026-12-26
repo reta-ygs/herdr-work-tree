@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { agentName } from './agents.mjs';
 import { RPC_TIMEOUT_MS, coreIsRunning, readSession, readSessions, rpc } from './hc.mjs';
 import { dueOf, kindOf, questionIn } from './kinds.mjs';
 import { hadPlace, readRecord, successorOf } from './nodes.mjs';
@@ -17,8 +18,6 @@ const START_LIMIT_MS = 60_000;
 export const MIN_DELIVERY_MS = 2 * RPC_TIMEOUT_MS + 2 * STORE_LIMIT_MS + MIN_SEND_MS;
 const SHELLS = new Set(['bash', 'zsh', 'sh', 'fish', 'dash', 'ksh', 'nu', 'elvish', 'pwsh']);
 const SCRIPT_RUNNERS = new Set(['node', 'bun', 'deno']);
-const AGENT_NAMES = [['claude', 'claude-code'], ['antigravity', 'agy']];
-const AGENTS = new Set(['claude', 'claude-code', 'codex', 'pi', 'agy', 'antigravity']);
 const FINISHED_TURN = ['idle', 'done'];
 const REFUSALS = new Map([
   ['status_mismatch', '送信前にエージェントの状態が変わった'],
@@ -113,8 +112,8 @@ function programOf([program = '', ...rest]) {
 export function runsAgent(app, programs) {
   const agent = String(app ?? '').toLowerCase();
   if (!agent || SHELLS.has(agent)) return false;
-  const names = AGENT_NAMES.find(known => known.includes(agent)) ?? [agent];
-  return programs.some(argv => names.includes(programOf(argv)));
+  const canonical = name => agentName(name) ?? name;
+  return programs.some(argv => canonical(agent) === canonical(programOf(argv)));
 }
 
 function readExecutable(pid) {
@@ -176,7 +175,7 @@ export function ownsTerminal(root, from = process.ppid) {
   let agentFound = false;
   let agentEnded = false;
   for (let current = readProcess(from); current; current = readProcess(current.parent)) {
-    const isAgent = AGENTS.has(programOf(readArguments(current.pid)));
+    const isAgent = Boolean(agentName(programOf(readArguments(current.pid))));
     if (isAgent && (agentEnded || current.terminal !== terminal)) return false;
     agentEnded = agentFound && !isAgent;
     agentFound ||= isAgent;

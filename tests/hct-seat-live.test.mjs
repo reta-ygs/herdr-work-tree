@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { before, test } from 'node:test';
+import { CHILD_RULE } from '../src/duties.mjs';
 import { rpc } from '../src/hc.mjs';
 import { fake, hct, hctWith, list, screen, succeed, until, work } from './hct-live-support.mjs';
 import {
-  brief, dutyOf, handoff, lastStart, members, nodeDirectory, order, readRecord, readSeat, ready, repo, roleIn, run, sharedFile, sliceOf, starts, terminal,
+  brief, dutyOf, handoff, lastStart, members, nodeDirectory, order, programs, readRecord, readSeat, ready, repo, roleIn, run, sharedFile, sliceOf, starts, terminal,
 } from './hct-seat-support.mjs';
 
 const steps = async (...args) => {
@@ -40,7 +42,8 @@ test('run starts an agent in its own slice with a brief and nothing from hc that
   assert.equal(fs.readFileSync(sharedFile('lead-1', 'brief.md'), 'utf8'), fs.readFileSync(brief, 'utf8'));
   assert.equal((await run('lead-1')).code, 1);
   assert.equal((await run('coord')).code, 2);
-  assert.equal((await run('other', 'agy')).code, 2);
+  assert.match((await run('other', 'agy')).stderr, /会社または所有者不明/);
+  assert.equal((await run('other', 'unknown')).code, 2);
   assert.equal((await run('other', 'claude', '--parent', 'nobody')).code, 3);
 });
 
@@ -52,7 +55,10 @@ test('a session in a seat learns its role from inside, nested agents do not', as
   assert.equal(await roleIn('lead-1', 'nested'), '');
   assert.equal((await run('worker-1', 'pi', '--parent', 'lead-1')).code, 0);
   await ready('worker-1', 'pi');
-  for (const app of ['claude', 'pi']) assert.match(dutyOf(app), /hct が起動した、作業ツリー[^]*hct role/);
+  for (const app of ['claude', 'pi']) {
+    assert.match(dutyOf(app), /hct が起動した、作業ツリー[^]*hct role/);
+    assert.doesNotMatch(dutyOf(app), /--agent/);
+  }
   assert.match(await roleIn('worker-1'), /ワーカー worker-1[^]*親: lead-1[^]*hct report/);
   await ready('worker-1', 'pi');
   await steps('close', 'worker-1');
@@ -144,7 +150,7 @@ test('a start that fails or waits for an answer is reported and can be repeated'
   assert.equal(failed.code, 1);
   assert.match(failed.stderr, /終了コード 7[^]*その後 hct swap lead-1 pi で確かめる/);
   assert.match((await hct('why', 'lead-1')).stdout, /差し替えの途中。続き: hct swap lead-1 pi\n/);
-  assert.match((await hct('swap', 'pi')).stderr, /引数は <slug> <claude\|codex\|pi>/);
+  assert.match((await hct('swap', 'pi')).stderr, /引数は <slug> <claude\|codex\|pi\|agy>/);
   fs.rmSync(path.join(work, 'refuse.pi'));
   fs.writeFileSync(path.join(work, 'ask.pi'), '');
   const asked = await hct('swap', 'lead-1', 'pi');
@@ -243,4 +249,94 @@ test('no agent starts beyond the thresholds unless it is forced', async () => {
   assert.equal(starts().length, begun);
   fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG, 'utf8')), companyAgents: ['claude'] }));
   assert.match((await hctWith({ HCT_CONFIG: config }, ...args)).stderr, /このリポジトリでは使えない/);
+});
+
+test('only opted-in personal child seats choose Antigravity and hand over without guessing a session', async () => {
+  const config = path.join(work, 'personal.json');
+  const cwd = path.join(work, 'personal');
+  execFileSync('git', ['init', '-q', cwd]);
+  const args = ['run', 'auto', '--cwd', cwd, '--brief', brief, '--parent', 'coord'];
+  const env = { HCT_CONFIG: config };
+  const options = { ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG, 'utf8')), personalOwners: ['me'], autoSelectPersonalAgent: true };
+  const allow = personalAgents => fs.writeFileSync(config, JSON.stringify({ ...options, personalAgents }));
+  allow(['agy', 'codex']);
+  const count = starts().length;
+  assert.equal((await hctWith(env, ...args)).code, 2);
+  assert.match((await hctWith(env, ...args, '--agent', 'agy', '--force')).stderr, /会社または所有者不明/);
+  execFileSync('git', ['-C', cwd, 'remote', 'add', 'origin', 'git@github.com:me/tool.git']);
+  assert.equal((await hct(...args)).code, 2);
+  const bin = path.join(work, 'untrusted');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(cwd, 'agy'), '#!/bin/sh\nexit 7\n', { mode: 0o755 });
+  fs.symlinkSync(path.join(cwd, 'agy'), path.join(bin, 'agy'));
+  for (const directory of [cwd, bin]) {
+    const unsafe = await hctWith({ ...env, PATH: `${directory}:${process.env.PATH}` }, ...args, '--force');
+    assert.match(unsafe.stderr, /書き込めるフォルダー/);
+  }
+  assert.equal(starts().length, count);
+  const result = await hctWith(env, ...args, '--model', 'm1');
+  assert.equal(result.code, 0, result.stderr);
+  const seat = await ready('auto', 'antigravity');
+  const start = lastStart('agy');
+  assert.equal(seat.labels['agent.name'], 'agy');
+  assert.deepEqual(readRecord('auto').sessions, {});
+  assert.deepEqual(start.args, ['--no-server', '--add-dir', path.dirname(sharedFile('auto', 'brief.md')), '--model', 'm1', '-i', start.prompt]);
+  assert.match(start.prompt, /hct role[^]*brief\.md/);
+  assert.ok(start.prompt.includes(CHILD_RULE));
+  assert.match(await roleIn('auto'), /リード auto[^]*--agent を省いて[^]*hct report|リード auto[^]*hct report[^]*--agent を省いて/);
+  assert.match((await hctWith(env, 'swap', 'auto', 'agy', '--resume')).stderr, /再開できる agy の会話がない/);
+  assert.equal(readSeat('auto').agent, start.pid);
+  assert.deepEqual(starts().slice(count), ['agy']);
+  await rpc('terminal.kill', { terminal: seat.address });
+  await rpc('terminal.wait', { terminal: seat.address });
+  allow(['codex', 'agy']);
+  const restored = await hctWith(env, 'up', '--restore', 'auto');
+  assert.match(restored.stdout, /新しい会話/);
+  await ready('auto', 'antigravity');
+  assert.match(lastStart('agy').prompt, /引き継いでください/);
+  assert.deepEqual(readRecord('auto').sessions, {});
+  await steps('close', 'auto');
+  allow(['agy', 'codex']);
+  const explicit = await hctWith(env, ...args, '--agent', 'codex');
+  assert.equal(explicit.code, 0, explicit.stderr);
+  await ready('auto', 'codex');
+  assert.equal((await hctWith(env, 'swap', 'auto', 'agy')).code, 0);
+  await ready('auto', 'antigravity');
+  assert.match(lastStart('agy').prompt, /引き継いでください/);
+  await steps('close', 'auto');
+  const only = path.join(work, 'only-codex');
+  fs.mkdirSync(only);
+  fs.copyFileSync(path.join(programs, 'codex'), path.join(only, 'codex'));
+  const withoutAgy = { ...env, PATH: [only, ...process.env.PATH.split(':').filter(dir => !fs.existsSync(path.join(dir, 'agy')))].join(':') };
+  assert.match((await hctWith(withoutAgy, ...args, '--agent', 'agy')).stderr, /agy が見つからない/);
+  const fallback = await hctWith(withoutAgy, ...args);
+  assert.equal(fallback.code, 0, fallback.stderr);
+  await ready('auto', 'codex');
+  await steps('close', 'auto');
+});
+
+test('a seat of an older hct keeps its agent when it cannot start the new one', async () => {
+  const config = path.join(work, 'older.json');
+  const cwd = path.join(work, 'older');
+  const library = path.join(path.dirname(process.env.HCT_TEST_BIN), '..', 'libexec', 'hct');
+  const former = path.join(work, 'former');
+  fs.mkdirSync(former);
+  fs.copyFileSync(path.join(library, 'hct-seat'), path.join(former, 'hct-seat'));
+  fs.writeFileSync(path.join(former, 'agents.mjs'), 'export const isSession = () => true;\n');
+  execFileSync('git', ['init', '-q', cwd]);
+  execFileSync('git', ['-C', cwd, 'remote', 'add', 'origin', 'git@github.com:me/tool.git']);
+  fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG, 'utf8')), personalOwners: ['me'], personalAgents: ['claude', 'pi', 'agy'] }));
+  const env = { HCT_CONFIG: config };
+  execFileSync(process.execPath, [path.join(library, 'hct.mjs'), 'run', 'older', '--agent', 'claude', '--cwd', cwd, '--brief', brief, '--parent', 'coord'], {
+    env: { ...process.env, ...env, HCT_SEAT: path.join(former, 'hct-seat') },
+  });
+  await ready('older', 'claude');
+  const { agent } = readSeat('older');
+  const refused = await hctWith(env, 'swap', 'older', 'agy');
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /agy に対応しているか確認できない[^]*hct close older/);
+  assert.equal(readSeat('older').agent, agent);
+  assert.equal((await hctWith(env, 'swap', 'older', 'pi')).code, 0);
+  await ready('older', 'pi');
+  await steps('close', 'older');
 });

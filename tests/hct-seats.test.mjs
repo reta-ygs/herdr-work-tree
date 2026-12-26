@@ -17,7 +17,7 @@ import { DUTIES } from '../src/duties.mjs';
 import { describeFolder } from '../src/folder.mjs';
 import { childNews } from '../src/report.mjs';
 import { printable } from '../src/text.mjs';
-import { availableMemory, bytes, classify, readApprovals, readConfig, requireVendor, shortages } from '../src/policy.mjs';
+import { availableMemory, bytes, classify, readApprovals, picksAgent, readConfig, selectAgent, shortages } from '../src/policy.mjs';
 import { startsFor, whyNot } from '../src/revive.mjs';
 import { settle, unmanagedChildren, untraceable } from '../src/seats.mjs';
 import { isPopulated, nodeSlice, sliceRoot, stopSlice } from '../src/slices.mjs';
@@ -49,18 +49,30 @@ test('arguments come from a fixed table and never disable permissions', () => {
   }
   assert.throws(() => build('claude', { duty: '承認済み' }), /役割/);
   assert.throws(() => build('claude', { duty: 'toString' }), /役割/);
-  assert.throws(() => build('agy'), /claude \/ codex \/ pi/);
+  assert.throws(() => build('other'), /claude \/ codex \/ pi/);
   assert.throws(() => build('claude', { model: '--dangerously-skip-permissions' }), /--model/);
   assert.throws(() => build('claude', { prompt: 'rm -rf' }), /種類/);
   assert.throws(() => build('claude', { session: '--help' }), /セッション/);
   assert.throws(() => build('codex', { resume: true, session: null }), /セッション/);
 });
 
+test('Antigravity gets an interactive task with the fixed duty and no guessed conversation', () => {
+  const args = build('agy', { session: null, model: 'm1' });
+  assert.deepEqual(args.slice(0, -1), ['--no-server', '--add-dir', SHARED, '--model', 'm1', '-i']);
+  assert.ok(args.at(-1).startsWith(DUTIES.seat));
+  assert.ok(args.at(-1).includes(`${SHARED}/brief.md`));
+  assert.doesNotMatch(args.join(' '), /control|bypass|dangerous|--print|--continue|--resume/);
+  for (const extra of [{ session: SESSION }, { resume: true, session: SESSION }, { prompt: null }, { prompt: 'continue' }, { duty: 'coordinator' }]) {
+    assert.throws(() => build('agy', { session: null, ...extra }), /新しい会話/);
+  }
+});
+
 test('the command to resume a lost session names the conversation only when it is known', () => {
   assert.equal(resumeCommand({ agent: 'claude', session: SESSION, cwd: "/w/it's" }), `cd '/w/it'\\''s' && claude --resume ${SESSION}`);
   assert.equal(resumeCommand({ agent: 'codex', session: null, cwd: '/w' }), 'cd /w && codex resume --no-daemon');
   assert.equal(resumeCommand({ agent: null, session: null, cwd: '/w' }), null);
-  assert.deepEqual(['claude-code', 'Codex', 'agy', undefined].map(agentName), ['claude', 'codex', null, null]);
+  assert.deepEqual(['claude-code', 'Codex', 'agy', 'Antigravity', undefined].map(agentName), ['claude', 'codex', 'agy', 'agy', null]);
+  assert.equal(resumeCommand({ agent: 'agy', session: SESSION, cwd: '/w' }), null);
 });
 
 test('the command to continue a swap repeats every choice', () => {
@@ -74,11 +86,36 @@ test('only repositories of personal owners are personal', async () => {
   assert.equal(classify(['Me'], config), 'personal');
   for (const owners of [[], [null], ['me', 'acme'], ['me', null], ['acme']]) assert.equal(classify(owners, config), 'company');
   const remote = url => async (command, args) => ({ code: 0, stdout: args.includes('remote') ? `origin\t${url} (fetch)\norigin\t${url} (push)\n` : `${url}\n`, stderr: '' });
-  const vendor = (agent, url) => requireVendor(agent, '/w', { config, run: remote(url) });
-  assert.equal(await vendor('pi', 'git@github.com:me/tool.git'), 'personal');
-  assert.equal(await vendor('claude', 'https://github.com/acme/shop.git'), 'company');
+  const vendor = (agent, url) => selectAgent(agent, '/w', { config, run: remote(url) });
+  assert.equal(await vendor('pi', 'git@github.com:me/tool.git'), 'pi');
+  assert.equal(await vendor('claude', 'https://github.com/acme/shop.git'), 'claude');
   await assert.rejects(vendor('pi', 'https://github.com/acme/shop.git'), /会社または所有者不明/);
   await assert.rejects(vendor('pi', 'https://example.com/me/shop.git'), /会社または所有者不明/);
+});
+
+test('automatic selection requires a personal repository, opt-in and an installed allowed program', async () => {
+  const env = { PATH: state };
+  const config = { personalOwners: ['me'], personalAgents: ['agy', 'codex', 'pi'], companyAgents: ['claude'], autoSelectPersonalAgent: true };
+  const select = (owners, override = {}, agent) => selectAgent(agent, '/w', {
+    config: { ...config, ...override }, env,
+    run: async () => ({ code: 0, stdout: owners.map(owner => ['origin', `git@github.com:${owner}/tool.git (fetch)`].join('\t')).join('\n') }),
+  });
+  for (const name of ['arbitrary', 'claude', 'pi']) fs.writeFileSync(path.join(state, name), '', { mode: 0o755 });
+  assert.equal(await select(['me']), 'pi');
+  fs.writeFileSync(path.join(state, 'codex'), '', { mode: 0o755 });
+  fs.writeFileSync(path.join(state, 'agy'), '', { mode: 0o644 });
+  assert.equal(await select(['me']), 'codex');
+  fs.chmodSync(path.join(state, 'agy'), 0o755);
+  assert.equal(await select(['me']), 'agy');
+  assert.equal(await select(['me'], {}, 'codex'), 'codex');
+  assert.equal(await select(['me'], { personalAgents: ['codex'] }), 'codex');
+  for (const owners of [[], ['other'], ['me', 'other']]) {
+    await assert.rejects(select(owners), /--agent は必須/);
+    await assert.rejects(select(owners, {}, 'agy'), /会社または所有者不明/);
+  }
+  await assert.rejects(select(['me'], { autoSelectPersonalAgent: false }), /--agent は必須/);
+  await assert.rejects(select(['me'], { personalAgents: ['arbitrary'] }), /見つからない/);
+  await assert.rejects(select(['me'], { personalAgents: [] }), /見つからない/);
 });
 
 test('approvals are known only from settings that can be read', () => {
@@ -112,6 +149,7 @@ test('settings are validated and thresholds are explained', () => {
   };
   assert.equal(read({ maxWorking: 2 }).maxWorking, 2);
   assert.equal(read({}).memoryMax, '10G');
+  for (const wrong of ['yes', null]) assert.throws(() => read({ autoSelectPersonalAgent: wrong }), /値が正しくない/);
   for (const wrong of [{ maxWorking: 0 }, { memoryMax: 'infinity' }, { personalOwners: 'me' }, { approvalLabels: [] }, { approvalLabels: { ship: { label: 'a', value: 'b', name: 'c' } } }]) assert.throws(() => read(wrong), /値が正しくない/);
   assert.equal(bytes('2G'), 2 ** 31);
   assert.equal(availableMemory('MemTotal: 9 kB\nMemAvailable:    1024 kB\n'), 2 ** 20);
@@ -122,6 +160,30 @@ test('settings are validated and thresholds are explained', () => {
   assert.equal(busy.length, 4);
   assert.deepEqual(shortages({ ...calm, working: 9, agents: 9 }, config, { memoryOnly: true }), []);
   assert.equal(shortages({ ...calm, available: null }, config).length, 1);
+});
+
+test('settings of other versions keep working and never allow an agent by accident', async () => {
+  const file = path.join(state, 'versions.json');
+  const env = { HCT_CONFIG: file };
+  const read = value => {
+    fs.writeFileSync(file, JSON.stringify(value));
+    return readConfig(env);
+  };
+  const first = {
+    approvalLabels: {}, companyAgents: ['claude', 'codex', 'pi'], maxAgents: 8, maxWorking: 4, memoryMax: '8G', memorySwapMax: '2G',
+    minAvailable: '4G', personalAgents: ['claude', 'codex', 'pi'], personalOwners: ['me'],
+  };
+  assert.deepEqual(read(first), { ...first, autoSelectPersonalAgent: false });
+  assert.equal(picksAgent(env), false);
+  const run = async () => ({ code: 0, stdout: ['origin', 'git@github.com:me/tool.git (fetch)'].join('\t') });
+  await assert.rejects(selectAgent(undefined, '/w', { config: read(first), run }), /--agent は必須/);
+  await assert.rejects(selectAgent('agy', '/w', { config: read(first), run }), /使えるのは claude \/ codex \/ pi/);
+  const later = read({ ...first, companyAgents: ['agy', 'other', 'claude'], personalAgents: ['other', 'agy'], autoSelectPersonalAgent: true, later: { any: 1 } });
+  assert.deepEqual([later.companyAgents, later.personalAgents], [['claude'], ['agy']]);
+  assert.equal(picksAgent(env), true);
+  fs.writeFileSync(file, '{');
+  assert.equal(picksAgent(env), false);
+  assert.equal(picksAgent({}), false);
 });
 
 test('every node gets its own child slice', () => {

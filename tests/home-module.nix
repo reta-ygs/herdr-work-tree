@@ -80,6 +80,32 @@ let
         settings.approvalLabels.question = approval;
       };
     });
+    personal = summarize (evaluate {
+      programs.hct = {
+        enable = true;
+        settings = {
+          personalOwners = [ "alice" ];
+          personalAgents = [
+            "agy"
+            "codex"
+          ];
+          autoSelectPersonalAgent = true;
+        };
+      };
+    });
+    agentLists =
+      map
+        (
+          settings:
+          (builtins.tryEval (
+            builtins.toJSON (evaluate { programs.hct = { inherit settings; }; }).programs.hct.settings
+          )).success
+        )
+        [
+          { personalAgents = [ "agy" ]; }
+          { companyAgents = [ "agy" ]; }
+          { personalAgents = [ "other" ]; }
+        ];
     configPaths =
       map
         (
@@ -116,6 +142,8 @@ runCommand "check-home-module"
         and .slices.hct.Unit."X-SwitchMethod" == "keep-old"
         and .settings.personalOwners == [] and .settings.approvalLabels == {}
         and .settings.companyAgents == ["claude", "codex", "pi"]
+        and .settings.personalAgents == ["claude", "codex", "pi"]
+        and .settings.autoSelectPersonalAgent == false
         and (.services."hct-check".Service
           | .Type == "oneshot" and (.ExecStart | test("/bin/hct check --scheduled$"))
           and .TimeoutStartSec == 240 and .MemoryMax == "512M" and (has("EnvironmentFile") | not))
@@ -130,6 +158,8 @@ runCommand "check-home-module"
         and (.services | has("agent-wait-graph-surrealdb") | not))
       and .approvals.failed == [] and .approvals.settings.approvalLabels.deploy.label == "deploy.request"
       and (.reserved.failed | length) == 1
+      and .personal.settings.personalAgents == ["agy", "codex"] and .personal.settings.autoSelectPersonalAgent
+      and .agentLists == [true, false, false]
       and .configPaths == [true, false, false]
     ' "$jsonPath" >/dev/null
     grep -Fq "HCT_DEFAULT_CONFIG='${enabled.programs.hct.configPath}'" ${hctOf enabled}/bin/hct

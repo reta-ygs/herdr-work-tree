@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
 import { buildBoard } from '../src/board.mjs';
-import { DUTIES, HANDOFF_RULE } from '../src/duties.mjs';
+import { CHILD_RULE, DUTIES, HANDOFF_RULE, dutyFor } from '../src/duties.mjs';
 import { appendShared, createNode, sharedFile, UNWRITTEN, writeShared } from '../src/nodes.mjs';
 import { currentRole, describeRole, hookCaller, quoteData, withoutPredecessors } from '../src/role.mjs';
 import { HANDOFF } from '../src/seats.mjs';
@@ -137,10 +137,24 @@ test('outside hc there is no role', async () => {
 
 test('the lasting prompt names the role and where to look it up', () => {
   assert.match(DUTIES.coordinator, /コーディネーターである/);
+  assert.match(CHILD_RULE, /hct run.*--agent を省いて/);
+  for (const duty of Object.keys(DUTIES)) {
+    assert.equal(dutyFor(duty), DUTIES[duty]);
+    assert.ok(!DUTIES[duty].includes('--agent'));
+    assert.equal(dutyFor(duty, { picksAgent: true }), `${DUTIES[duty]}\n${CHILD_RULE}`);
+  }
   assert.doesNotMatch(DUTIES.seat, /コーディネーター/);
   assert.match(DUTIES.coordinator, /利用者と何かを決めたらすぐに[^]*ターンを終える前に[^]*handoff\.md/);
   assert.ok(!DUTIES.seat.includes(HANDOFF_RULE));
   for (const text of Object.values(DUTIES)) assert.match(text, /要約[^]*hct role/);
+});
+
+test('a session learns to omit --agent only where the settings choose the agent', () => {
+  const board = () => buildBoard({ terminals: [node('t1', 'coord'), node('t2', 'web', 'coord')], waits: [] });
+  for (const address of ['t1', 't2']) {
+    assert.doesNotMatch(describeRole(board(), address), /--agent/);
+    assert.ok(describeRole(board(), address, { picksAgent: true }).split('\n').includes(CHILD_RULE), address);
+  }
 });
 
 test('a seat returns its result with hct report and an adopted session with hc send', () => {

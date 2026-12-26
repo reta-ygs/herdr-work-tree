@@ -2,14 +2,13 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assertAgent, locate, requireProgram, resumeCommand } from './agents.mjs';
+import { DEFAULT_AGENTS, assertAgent, locate, requireProgram, resumeCommand } from './agents.mjs';
 import { HctError, usageError } from './errors.mjs';
 import { attachCommand, listTerminals, readAllSessions } from './hc.mjs';
 import { findTranscript } from './limits.mjs';
 import { withLock } from './lock.mjs';
 import { hasRequest, readRecord, readSeat, recoverNode, withNode } from './nodes.mjs';
 import { describeLost, findLost, isAutomatic, observe, parentsFirst } from './observe.mjs';
-import { AGENTS } from './policy.mjs';
 import { describeShown, showInsteadOfAttaching } from './rex.mjs';
 import { createSeat, howToCheck, replaceAgent, restoreSeat } from './seats.mjs';
 import { clean } from './text.mjs';
@@ -31,12 +30,12 @@ function defaultFolder() {
 
 function chooseAgent(agent) {
   if (agent !== undefined) {
-    if (!AGENTS.includes(agent)) throw usageError(`--agent は ${AGENTS.join(' / ')} のどれか: ${clean(agent)}`);
+    if (!DEFAULT_AGENTS.includes(agent)) throw usageError(`--agent は ${DEFAULT_AGENTS.join(' / ')} のどれか: ${clean(agent)}`);
     requireProgram(assertAgent(agent));
     return agent;
   }
-  const found = AGENTS.find(name => locate(name));
-  if (!found) throw new HctError(`${AGENTS.join(' / ')} が見つからない`);
+  const found = DEFAULT_AGENTS.find(name => locate(name));
+  if (!found) throw new HctError(`${DEFAULT_AGENTS.join(' / ')} が見つからない`);
   return found;
 }
 
@@ -154,7 +153,11 @@ export async function restore(slugs, { force }) {
   const seats = parentsFirst(lost.filter(({ kind }) => kind === 'seat'));
   const unknown = slugs.filter(slug => !seats.some(entry => entry.slug === slug));
   const [empty] = unknown.map(slug => [slug, isSlug(slug) ? readRecord(slug) : null]).filter(([slug, record]) => record?.kind === 'seat' && record.phase !== 'closed' && readSeat(slug)?.alive);
-  if (empty) throw new HctError(`${empty[0]} の席は残っている。エージェントがいないなら hct swap ${empty[0]} ${empty[1].agent} --resume で会話を続ける`);
+  if (empty) {
+    const [slug, { agent, sessions }] = empty;
+    const action = findTranscript(agent, sessions[agent]) ? ' --resume で会話を続ける' : ' で新しい会話を始める';
+    throw new HctError(`${slug} の席は残っている。エージェントがいないなら hct swap ${slug} ${agent}${action}`);
+  }
   if (unknown.length > 0) throw new HctError(`作り直せる席がない: ${unknown.map(clean).join(', ')}。hct up --no-attach で確認する`, 3);
   const wanted = slugs.length > 0 ? seats.filter(({ slug }) => slugs.includes(slug)) : seats.filter(isAutomatic);
   if (slugs.length === 0) setApart(lost).forEach(write);
