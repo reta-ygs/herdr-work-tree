@@ -179,7 +179,7 @@ test('an adopted coordinator becomes a seat with the same conversation after a r
   execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'git@github.com:alice/shop.git']);
   const config = process.env.HCT_CONFIG;
   fs.writeFileSync(config, JSON.stringify({
-    ...JSON.parse(fs.readFileSync(config)), personalOwners: ['alice'], personalAgents: ['agy', 'claude', 'codex'],
+    ...JSON.parse(fs.readFileSync(config)), personalOwners: ['alice'], personalAgents: ['agy', 'claude', 'codex'], companyAgents: ['claude'],
   }));
   const open = async (...args) => {
     await start('old', [path.join(programs, 'claude'), ...args], { cwd: repo, env: { HOME: process.env.HOME } });
@@ -195,7 +195,8 @@ test('an adopted coordinator becomes a seat with the same conversation after a r
   await ready('coord', 'claude');
   assert.equal(readRecord('coord').personal, false);
   const pid = readSeat('coord').agent;
-  assert.match((await hct('swap', 'coord', 'agy', '--force')).stderr, /引き継ぎ元/);
+  assert.match((await hct('swap', 'coord', 'agy', '--force')).stderr, /coord では使えない/);
+  assert.match((await hct('swap', 'coord', 'codex', '--force')).stderr, /引き継ぎ元/);
   assert.equal(readSeat('coord').agent, pid);
   process.kill(pid, 0);
   await succeed('close', 'coord');

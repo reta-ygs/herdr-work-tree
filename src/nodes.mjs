@@ -259,7 +259,7 @@ export function readSeat(slug) {
     pid,
     alive: processStart(pid) === found.start,
     phase: found.phase,
-    supportsAgy: found.agy === '1',
+    checksPolicy: found.policy === '1' || found.agy === '1',
     request: found.request || null,
     agent: number('agent') || null,
     exit: number('exit'),

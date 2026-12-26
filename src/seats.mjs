@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertAgent, assertModel, buildArguments, choosesSession, holdersOf, isSession, locate, requireProgram, sessionOf, swapCommand } from './agents.mjs';
+import { DEFAULT_AGENTS, assertAgent, assertModel, buildArguments, choosesSession, detectsSession, holdersOf, isSession, requireProgram, sessionOf, swapCommand } from './agents.mjs';
 import { HctError, notFound, usageError } from './errors.mjs';
 import { describeFolder } from './folder.mjs';
 import { attachCommand, readAllSessions, readSession, rpc, setLabels } from './hc.mjs';
@@ -9,10 +9,10 @@ import { findTranscript, hasConversation } from './limits.mjs';
 import { withLock } from './lock.mjs';
 import {
   appendHistory, appendShared, archiveNode, createNode, dropRequest, fitsShared, hasRequest, isLive, keptLabels, listRecords, newId, newRecord, nodeDirectory, ownerOf, passesThrough,
-  placeOf, readRecord, readSeat, readShared, readText, requireOutsideState, requireShared, resultState, samePlace, setAside, sharedDirectory, sharedFile, sliceOf, stateDirectory, takeRequest,
-  readSupervisorConfig, UNWRITTEN, withNode, writeRecord, writeRequest, writeShared, writeSupervisorConfig,
+  placeOf, readRecord, readSeat, readShared, readSupervisorConfig, readText, requireOutsideState, requireShared, resultState, samePlace, setAside, sharedDirectory, sharedFile, sliceOf, stateDirectory, takeRequest,
+  UNWRITTEN, withNode, writeRecord, writeRequest, writeShared, writeSupervisorConfig,
 } from './nodes.mjs';
-import { availableMemory, capacity, configFile, readConfig, repositoryKind, requireVendor } from './policy.mjs';
+import { availableMemory, capacity, configFile, picksAgent, readConfig, selectForSeat } from './policy.mjs';
 import { recordRefusal } from './refusals.mjs';
 import { foregroundPids } from './resume.mjs';
 import { requireLimit, sliceIsEmpty, stopSlice } from './slices.mjs';
@@ -309,7 +309,7 @@ export async function confirmStart(record, { needsTurn, limit = CONFIRM_MS } = {
 
 async function finishStart(record, event) {
   let session = record.sessions[record.agent] ?? null;
-  for (const deadline = Date.now() + SESSION_MS; record.agent === 'codex' && !session && Date.now() < deadline;) {
+  for (const deadline = Date.now() + SESSION_MS; !session && detectsSession(record.agent) && Date.now() < deadline;) {
     const seat = readSeat(record.slug);
     session = seat?.agent ? sessionOf(record.agent, [seat.agent]) : null;
     if (!session) await pause(POLL_MS);
@@ -343,15 +343,38 @@ function readNotes(slug) {
   }
 }
 
+function assertSeatAgent(slug, agent) {
+  assertAgent(agent);
+  if (slug === 'coord' && !DEFAULT_AGENTS.includes(agent)) throw usageError(`${agent} は coord では使えない`);
+}
+
+async function requireKnown(agent, slug, { pid }) {
+  if (DEFAULT_AGENTS.includes(agent)) return;
+  let known = [];
+  try {
+    const supervisor = fs.readlinkSync(`/proc/${pid}/exe`);
+    known = (await import(path.join(path.dirname(supervisor), 'agents.mjs'))).AGENTS ?? [];
+  } catch {
+    known = [];
+  }
+  if (!known.includes(agent)) {
+    throw new HctError(`${slug} の席を動かしている hct が ${agent} に対応しているか確認できないため、差し替えない。hct close ${slug} の後、hct run で新しい席を作る`);
+  }
+}
+
 async function requireAllowed(agent, { cwd, origins = [], personal }, config = readConfig()) {
   let allPersonal = personal === true;
   for (const place of new Set([cwd, ...origins])) {
-    if (await requireVendor(agent, place, { config }) !== 'personal') allPersonal = false;
+    if (!(await selectForSeat(agent, place, { config })).personal) allPersonal = false;
   }
-  if (!allPersonal && !config.companyAgents.includes(agent)) {
+  requireHistory(agent, allPersonal, config);
+  return allPersonal;
+}
+
+function requireHistory(agent, personal, config) {
+  if (!personal && !config.companyAgents.includes(agent)) {
     throw new HctError(`${agent} は引き継ぎ元がすべて個人の席と確認できないため使えない`);
   }
-  return allPersonal;
 }
 
 async function checkPlan(agent, record, config) {
@@ -376,8 +399,7 @@ async function passOn(record, before, { text, time, problem, refusal }, folder) 
   return `前任の handoff.md を引き継いだ。以前のフォルダー: ${folder}`;
 }
 
-export async function createSeat({ slug, agent, model, cwd, brief, prompt, labels, force, fresh = false, adopted = null, automatic = false }) {
-  const program = requireProgram(agent);
+export async function createSeat({ slug, agent: requested, model, cwd, brief, prompt, labels, force, fresh = false, adopted = null }) {
   assertModel(model);
   const { record, all, handover } = await withStart(async () => {
     const sessions = await readAllSessions();
@@ -391,12 +413,13 @@ export async function createSeat({ slug, agent, model, cwd, brief, prompt, label
     }
     if (existing) refuseChildren(sessions, existing);
     requireOutsideState(cwd);
-    requireSafeProgram(program, { slug, cwd });
+    const config = readConfig();
+    const { agent, personal } = await selectForSeat(requested, cwd, { config });
+    assertSeatAgent(slug, agent);
+    if (adopted) requireHistory(agent, false, config);
+    const program = requireSafeProgram(requireProgram(agent), { slug, cwd });
     requireSupervisor();
     if (adopted) refuseOpenConversation(sessions, slug, agent, adopted.session);
-    const config = readConfig();
-    const personal = await requireAllowed(agent, { cwd, personal: !adopted }, config);
-    if (automatic && (!config.autoSelectPersonalAgent || !personal)) throw usageError('--agent は必須');
     await requireCapacity(sessions, slug, { force });
     await requireOwnProcesses(slug, existing && settle(existing, sessions), sessions);
     await stopSlice(sliceOf(slug));
@@ -413,7 +436,7 @@ export async function createSeat({ slug, agent, model, cwd, brief, prompt, label
       agent, model: model ?? null, cwd, labels: keptLabels(labels),
       sessions: adopted ? { [agent]: adopted.session } : sessionFor(agent),
       previous: adopted ? [adopted.terminal] : [], origins,
-      personal: personal && (!origins.length || notes.personal),
+      personal: !adopted && personal && (!origins.length || notes.personal),
     });
     const passed = notes ? await passOn(created, existing, notes, folder) : '';
     return { all: sessions, handover: passed, record: await launch(created, sessions, { program, resume: Boolean(adopted), prompt }) };
@@ -423,14 +446,6 @@ export async function createSeat({ slug, agent, model, cwd, brief, prompt, label
   return { record, all, handover, ...result };
 }
 
-async function chooseChild(cwd) {
-  const config = readConfig();
-  if (!config.autoSelectPersonalAgent || await repositoryKind(cwd, config) !== 'personal') throw usageError('--agent は必須');
-  const found = config.personalAgents.find(name => locate(name));
-  if (!found) throw new HctError('personalAgents に起動できるエージェントがない');
-  return found;
-}
-
 export async function run(slug, { agent, model, cwd, brief, subject, parent, links = {}, force }) {
   assertSlug(slug);
   if (slug === 'coord') throw usageError('coord は hct up で起動する');
@@ -438,16 +453,15 @@ export async function run(slug, { agent, model, cwd, brief, subject, parent, lin
   const folder = path.resolve(cwd);
   if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw usageError(`--cwd のフォルダーがない: ${clean(folder)}`);
   requireOutsideState(folder);
-  const real = fs.realpathSync(folder);
-  const chosen = agent ?? await chooseChild(real);
   const text = readText(brief, '指示');
   return withNode(slug, async () => {
     const { terminals } = await readAllSessions();
     if (parent === slug) throw new HctError('自分自身を親にできない');
     if (parent && !live(terminals).some(terminal => slugOf(terminal) === parent)) throw notFound(`親が見つからない: ${clean(parent)}`);
+    const real = fs.realpathSync(folder);
     const shared = live(terminals).filter(terminal => slugOf(terminal) && terminal.cwd === real);
     const { record, started, reason } = await createSeat({
-      slug, agent: chosen, automatic: agent === undefined, model, cwd: real, brief: text, prompt: 'brief', force,
+      slug, agent, model, cwd: real, brief: text, prompt: 'brief', force,
       labels: {
         'tree.slug': slug,
         'tree.parent': parent || '',
@@ -530,7 +544,7 @@ function hasWorked(record, seat, terminal, session) {
 }
 
 export async function replaceAgent(slug, agent, { resume = false, model, force = false, onStep = async () => {} } = {}) {
-  assertAgent(agent);
+  assertSeatAgent(slug, agent);
   const wanted = { agent, model: assertModel(model), resume };
   const isWanted = known => Boolean(known) && ['agent', 'model', 'resume'].every(name => known[name] === wanted[name]);
   return withNode(slug, async () => {
@@ -540,7 +554,6 @@ export async function replaceAgent(slug, agent, { resume = false, model, force =
     const { terminal } = found;
     refuseSelf(slug, terminal.address);
     const seat = await pickedUp(slug, record);
-    if (agent === 'agy' && !seat?.supportsAgy) throw new HctError('この席の監督プロセスは agy に対応していないため差し替えない');
     const pending = record.swap ?? null;
     const isSame = isWanted(pending);
     const { swapped, ...known } = record;
@@ -551,8 +564,9 @@ export async function replaceAgent(slug, agent, { resume = false, model, force =
 
     if (!isSame || !pending.switched || !isRunning(record, seat)) {
       record = await withStart(async () => {
+        await requireKnown(agent, slug, seat);
         const personal = await requireAllowed(agent, record);
-        if (seat.supportsAgy) {
+        if (seat.checksPolicy) {
           const config = readConfig({ HCT_CONFIG: readSupervisorConfig(record) });
           await checkPlan(agent, { ...record, personal }, config);
         }
@@ -625,6 +639,7 @@ export async function restoreSeat(slug, { force = false, unattended = null } = {
       const { agent } = before;
       if (!fs.statSync(before.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new HctError(`${slug} のフォルダーがない: ${before.cwd}`);
       requireOutsideState(before.cwd);
+      assertSeatAgent(slug, agent);
       const personal = await requireAllowed(agent, before);
       const program = requireSafeProgram(requireProgram(agent), before);
       requireSupervisor();
@@ -741,7 +756,7 @@ export async function plan(directory) {
   const isExpected = request.slug === slug && id === record.request && record.phase === 'starting' && agent === record.agent
     && typeof resume === 'boolean' && (session === null || isSession(session));
   if (!isExpected) throw new HctError('起動の指示が記録と一致しない');
-  assertAgent(agent);
+  assertSeatAgent(slug, agent);
   writeSupervisorConfig(record, configFile());
   await checkPlan(agent, record, readConfig());
   if (typeof program !== 'string' || !path.isAbsolute(program) || path.basename(program) !== agent) throw new HctError('エージェントの場所が正しくない');
@@ -749,7 +764,7 @@ export async function plan(directory) {
   requireOutsideState(record.cwd);
   await requireLimit(stateDirectory());
   if (!await sliceIsEmpty(sliceOf(slug))) throw new HctError('前のエージェントのプロセスが残っている');
-  const argv = buildArguments({ agent, resume, session, model, prompt, shared: sharedDirectory(slug), duty: slug === 'coord' ? 'coordinator' : 'seat' });
+  const argv = buildArguments({ agent, resume, session, model, prompt, shared: sharedDirectory(slug), duty: slug === 'coord' ? 'coordinator' : 'seat', picksAgent: picksAgent() });
   const words = [id, sliceOf(slug), record.cwd, program, ...argv];
   if (words.some(word => word.includes('\0'))) throw new HctError('起動指定に使えない文字がある');
   return `${words.join('\0')}\0`;

@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { AGENTS, DEFAULT_AGENTS } from './agents.mjs';
 import { buildBoard, filterBoard, serializeLimit, serializeLost, serializeNode, serializeWait, settleClosable } from './board.mjs';
 import { check, inspectBeforeWait } from './check.mjs';
 import { judgeNow, known as knownFacts, markOf } from './closing.mjs';
@@ -14,7 +15,7 @@ import { withLock } from './lock.mjs';
 import { linkFacts } from './lookup.mjs';
 import { conversationOf, earlierPlaces, readRecord, samePlace, sharedDirectory } from './nodes.mjs';
 import { describeNodes, observe } from './observe.mjs';
-import { AGENTS, readConfig } from './policy.mjs';
+import { readConfig } from './policy.mjs';
 import { weeklyRefusals } from './refusals.mjs';
 import { markRead, next, ownSession, readResult, report, why } from './report.mjs';
 import { identify, quote, resolveTarget } from './resume.mjs';
@@ -43,32 +44,28 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       端末では PR や Issue の表示がリンクになる。HCT_HYPERLINKS=0 で止める
       リンクを指定すると、該当するセッションとその祖先だけを表示する
       同じ種類を複数指定するとどれか、違う種類を指定するとすべてに該当するものを選ぶ
-  hct up [--agent <claude|codex|pi|agy>] [--cwd <フォルダー>] [--new] [--no-attach] [--force]
+  hct up [--agent <${DEFAULT_AGENTS.join('|')}>] [--cwd <フォルダー>] [--new] [--no-attach] [--force]
       コーディネーター（coord）の席に接続する。いなければ起動し、席かエージェントが失われていれば同じ会話で作り直す。Ctrl+\\ かペインを閉じて離れる
       Rex のペインで実行し、Rex への自動表示が動いていれば、そのペインでは接続せずに coord のタブへ移動する
       既定は claude・codex・pi のうち最初に見つかったものと ~/workspace（なければ --cwd が必須）。hc のターミナル内では接続せず、ID だけを表示する
       --new は以前の会話を再開せずに始める。再起動などで失われた席とセッションがあれば、作り直すコマンドを表示する
   hct up --restore [<slug>...] [--force]
-      失われた席を、同じ slug・親・リンクで親から順に作り直し、確認できた会話を再開する
-      agy は引き継ぎから新しい会話を始める
-      基準を超える分は起動しない
+      同じ slug・親・リンクで親から順に作り直し、会話を再開できないときは引き継ぎで新しく始める。基準を超える分は起動しない
       slug を省くと、再起動などで失われた席をすべて作り直す。hc kill や終了で止まった席と、最後の起動の結果が分からない席は slug で指定する
-  hct run <slug> [--agent <claude|codex|pi|agy>] --cwd <フォルダー> --brief <ファイル>
+  hct run <slug> [--agent <${AGENTS.join('|')}>] --cwd <フォルダー> --brief <ファイル>
           [--title <題名>] [--model <モデル>] [--parent <slug>] [--subject <参照>] [--force] [リンク]
       席を作り、指示（brief）を渡してエージェントを起動する。親の既定は実行したセッション
+      個人用の自動選択が有効な個人リポジトリだけ --agent を省略でき、許可順に最初に見つかったものを使う
       稼働数か空きメモリが基準を外れていると起動しない。--force で承知のうえ起動する
-      autoSelectPersonalAgent が有効で個人所有を確認できたときだけ --agent を省略できる
-      personalAgents の順に実行ファイルを探す
-      agy は個人用に明示的に許可した場合だけ使える
       limitAgents を false にすると総席数の上限だけを外す
   hct memory-refusals [--weeks <週数>] [--json]
       recordMemoryRefusals で記録したメモリ不足による起動拒否を月曜始まりで集計する（今週を含む 8 週が既定）
-  hct swap <slug> <claude|codex|pi|agy> [--resume] [--model <モデル>] [--force]
+  hct swap <slug> <${AGENTS.join('|')}> [--resume] [--model <モデル>] [--force]
       席の中のエージェントを差し替える。旧エージェントの停止を確かめてから起動し、子・待ち・ターミナルは残す
-      監督プロセスの設定で交代先を許可していないときは、停止前に中止する
       既定では handoff.md を渡して新しい会話を始める。--resume は、その席で使った同じエージェントの会話を続ける
+      交代先を監督プロセスの設定が拒否するときは、旧エージェントを止める前に中止する
+      agy は子の席の新しい会話だけで使え、--resume は使えない
       途中で止まったときは、同じコマンドをもう一度実行する
-      agy は会話を再開できないため、引き継ぎから新しく始める
   hct report <ファイル> [--slug <slug>]
       結果を保存してから、親のエージェントへ知らせる
   hct result <slug>
@@ -672,7 +669,8 @@ async function startSeat(args) {
     { agent: string, model: string, cwd: string, brief: string, subject: string, parent: string, force: flag, ...labelOptions },
     ['slug'],
   );
-  for (const name of ['cwd', 'brief']) if (!options[name]) throw usageError(`--${name} は必須`);
+  const needsAgent = !options.agent && !readConfig().autoSelectPersonalAgent;
+  for (const name of [...(needsAgent ? ['agent'] : []), 'cwd', 'brief']) if (!options[name]) throw usageError(`--${name} は必須`);
   const own = options.parent === undefined ? await ownSession() : null;
   const { record, started, reason, sharing } = await run(slug, {
     ...options,

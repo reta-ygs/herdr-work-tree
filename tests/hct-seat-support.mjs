@@ -29,7 +29,9 @@ fs.writeFileSync(path.join(work, 'nested', 'codex'), `"${process.env.HCT_TEST_BI
 for (const app of ['claude', 'codex', 'pi', 'agy']) {
   fs.writeFileSync(path.join(programs, app), `#!/usr/bin/env bash
 app=${app}
-report() { printf '\\033]7501;state=%s:app=%s%s\\033\\\\' "$1" "$app" "\${2:+:kind=$2}"; }
+status_app=$app
+[ "$app" != agy ] || status_app=antigravity
+report() { printf '\\033]7501;state=%s:app=%s%s\\033\\\\' "$1" "$status_app" "\${2:+:kind=$2}"; }
 now() { date -u +%Y-%m-%dT%H:%M:%S.000Z; }
 all=("$@") id='' resumed='' prompt=''
 case "$app $*" in
@@ -38,17 +40,17 @@ esac
 while [ $# -gt 0 ]; do
   case "$1" in
     --session-id) id=$2; shift ;;
-    --prompt-interactive) prompt=$2; shift ;;
     --resume) id=$2; resumed=1; shift ;;
     resume) resumed=1 ;;
     --model|--settings|--add-dir|-s|-c|--append-system-prompt) shift ;;
-    --no-daemon|--) ;;
+    --no-daemon|--no-server|--) ;;
+    -i) prompt=$2; shift ;;
     *) if [ "$app" = codex ] && [ -n "$resumed" ] && [ -z "$id" ]; then id=$1; else prompt=$1; fi ;;
   esac
   shift
 done
 case "$app" in
-  agy) transcript="${work}/agy" ;;
+  agy) transcript="${work}/agy.log" ;;
   claude)
     mkdir -p "$HOME/.claude/sessions" "$HOME/.claude/projects/p"
     transcript="$HOME/.claude/projects/p/$id.jsonl"

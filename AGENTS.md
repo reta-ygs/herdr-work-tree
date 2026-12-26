@@ -54,15 +54,48 @@ Seats, waits and timers outlive an update. An old hct may read what a new one wr
 - Do not restart seats, herdr-core or the database when the configuration is applied. Keep `X-SwitchMethod = "keep-old"`.
 - Take users, owners, hosts and approval labels from the settings. The code must have no value of one installation.
 
+## Rules inside hct
+
+State and settings:
+
+- herdr-core is the source for what runs, and agent-wait-graph for waits. hct keeps no copy of either and no daemon of its own. The exception is `control/` under `~/.local/state/hct/nodes/<slug>/`: launch, conversation IDs, and parent and link labels, because a seat cannot be made again without them. For what runs now, herdr-core wins.
+- When settings cannot be read, do not fall back to defaults: refuse to start agents, show approvals as unknown and suggest no session for closing.
+- A new category also goes into `src/categories.json`, so that no approval label can take its name.
+- Agents for a repository come from `companyAgents` and `personalAgents`. An unknown owner counts as a company. A new agent stays out of the defaults until the user allows it.
+- `agents.mjs` holds the fixed table of start commands. Never derive a command from a label, a status report or a template.
+- The Codex rules in the README may allow only commands that read the board or record waits and questions, never one that starts or ends an agent or records an approval.
+
+Seats:
+
+- The supervisor `seat.c` starts the agent from `control/`, in a child slice of `hct.slice`. Do not replace an agent until its slice is known to be empty.
+- Never swap an agent because of a usage limit without being asked. `hct up` without `--restore` starts only `coord`.
+- Restoring for a wait uses the same checks as `hct up --restore`. Count the start before you make it, and keep the limit on starts. Do not restore a seat that was stopped, whose agent had ended before the restart, or whose conversation has changed.
+
+Waits and links:
+
+- `hct check` makes one pass and exits. Store times in UTC, handle them before GitHub and whatever GitHub answers, and never early.
+- Keep the destination in `then.target` and its state at registration in `baseline`. Show a wait whose destination cannot be resolved; do not guess.
+- A question to the user is a wait of the kind `question`. `hct answered` sends nothing to any session.
+- Compute dependencies from waits and links each time and do not store them.
+- The `link.*` labels are the source for links. `~/.cache/hct` holds only what can be fetched again. Query GitHub apart from drawing the screen.
+- Print terminal links only for URLs that `hyperlinks.mjs` accepts, and do not guess a Linear workspace.
+- Store no credentials or Slack text in waits, and no pull request text in the cache.
+
+Closing:
+
+- Suggest a session for closing only with proof that it finished (all pull requests ended, or a report) and when nothing is left. If something cannot be checked, name it instead. Never close because of the suggestion.
+- `hct view` closes a seat through the same code as `hct close`. For another session it first writes the resume command to `~/.local/state/hct/ended.jsonl`. No command, agent or timer may end a session that is not a seat.
+- Just before the end, check the terminal, conversation, state, remaining work, children and processes again. Stop on any difference, and do not repeat when the result is unknown. When a pull request is the proof, check it again on GitHub.
+- Only a single `y` confirms: not Enter, a held key or pasted text.
+- Offer no closing for `coord`, for an agent that works or waits for an answer, for a shell, or when it is unclear whether the session is a seat.
+- Show processes by name or PID, never with arguments. For a seat, list all processes of its slice. If they cannot be read, say so.
+
 ## Limits of what hct may do
 
 - Never answer a permission prompt or a question of an agent, and never pass an option that skips permission prompts.
 - Never write to GitHub.
 - End sessions only through `hct swap`, `hct close` and the confirmation screen of `hct view`.
 - When something cannot be checked, show that. Do not treat it as empty, finished or allowed.
-- Only use the configured personal agent order for new `hct run` seats with verified personal Git remotes. Never infer ownership from board links or pass a handover to an agent forbidden at its source.
-- Keep `agy` opt-in and personal only. Never guess its conversation ID. Check supervisor support before stopping a running agent.
-- Keep memory refusal records optional and limited to time and reason. Turning off the total seat limit must leave working and memory limits intact.
 - `hct check` moves a wait only to "ready to resume". It types only for waits with `--resume`, once, and does not repeat when the result is unknown.
 - `hct check` makes a lost seat again only for a wait with `--resume` that it ended, and only with the conversation that registered the wait.
 - Put no text from elsewhere into the system prompt of a seat. `duties.mjs` holds the fixed text.

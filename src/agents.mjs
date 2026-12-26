@@ -1,9 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DUTIES } from './duties.mjs';
+import { DUTIES, dutyFor } from './duties.mjs';
 import { HctError, usageError } from './errors.mjs';
-import { AGENTS } from './policy.mjs';
 import { clean } from './text.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -66,18 +65,26 @@ export const PROMPTS = {
   ],
 };
 
-const BUILDERS = {
-  claude({ resume, session, model, prompt, shared, duty }) {
-    return [
+const CONTRACTS = {
+  claude: {
+    alias: 'claude-code',
+    assignsSession: true,
+    detect: claudeSession,
+    holders: session => claudePids().filter(pid => claudeSession(pid) === session),
+    resume: session => ['claude', '--resume', ...(session ? [session] : [])],
+    build: ({ resume, session, model, prompt, shared, duty }) => [
       ...(prompt ? [prompt] : []),
       resume ? '--resume' : '--session-id', session,
       '--append-system-prompt', duty,
       ...(model ? ['--model', model] : []),
       '--settings', JSON.stringify({ permissions: { allow: [`Read(/${shared}/**)`, `Edit(/${shared}/**)`] } }),
-    ];
+    ],
   },
-  codex({ resume, session, model, prompt, shared, duty }) {
-    return [
+  codex: {
+    detect: codexSession,
+    holders: session => allPids().filter(pid => openRollouts(pid).some(link => ROLLOUT.exec(link)[1] === session)),
+    resume: session => ['codex', 'resume', ...(session ? [session] : []), '--no-daemon'],
+    build: ({ resume, session, model, prompt, shared, duty }) => [
       ...(resume ? ['resume'] : []),
       '--no-daemon', '-s', 'workspace-write',
       ...(resume ? ['-c', `sandbox_workspace_write.writable_roots=${JSON.stringify([shared])}`] : ['--add-dir', shared]),
@@ -85,27 +92,42 @@ const BUILDERS = {
       ...(model ? ['--model', model] : []),
       ...(resume ? [session] : []),
       ...(prompt ? [prompt] : []),
-    ];
+    ],
   },
-  agy({ resume, model, prompt, shared, duty }) {
-    if (resume) throw new HctError('agy の会話 ID を確認できないため再開しない');
-    return ['--add-dir', shared, ...(model ? ['--model', model] : []), '--prompt-interactive', [duty, prompt].filter(Boolean).join('\n')];
+  pi: {
+    assignsSession: true,
+    detect: piSession,
+    holders: session => allPids().filter(pid => piSession(pid) === session),
+    resume: session => (session ? ['pi', '--session-id', session] : ['pi', '--resume']),
+    build: ({ session, model, prompt, duty }) => [
+      '--session-id', session, '--append-system-prompt', duty, ...(model ? ['--model', model] : []), ...(prompt ? ['--', prompt] : []),
+    ],
   },
-  pi({ session, model, prompt, duty }) {
-    return ['--session-id', session, '--append-system-prompt', duty, ...(model ? ['--model', model] : []), ...(prompt ? ['--', prompt] : [])];
+  agy: {
+    alias: 'antigravity',
+    build: ({ model, prompt, shared, duty }) => [
+      '--no-server', '--add-dir', shared, ...(model ? ['--model', model] : []), '-i', `${duty}\n\n${prompt}`,
+    ],
   },
 };
 
-export const choosesSession = agent => agent === 'claude' || agent === 'pi';
+export const AGENTS = Object.keys(CONTRACTS);
+export const DEFAULT_AGENTS = ['claude', 'codex', 'pi'];
+const contract = agent => AGENTS.includes(agent) ? CONTRACTS[agent] : null;
+export const choosesSession = agent => Boolean(contract(agent)?.assignsSession);
+export const detectsSession = agent => Boolean(contract(agent)?.detect);
 
-export function buildArguments({ agent, resume, session, model, prompt, shared, duty }) {
+export function buildArguments({ agent, resume, session, model, prompt, shared, duty, picksAgent }) {
   assertAgent(agent);
   assertModel(model);
   if (prompt !== null && !Object.hasOwn(PROMPTS, prompt)) throw new HctError('起動の指示の種類が正しくない');
   if (!Object.hasOwn(DUTIES, duty)) throw new HctError('役割の種類が正しくない');
   if ((resume || choosesSession(agent)) && !isSession(session)) throw new HctError('セッション ID が正しくない');
   if (!path.isAbsolute(shared)) throw new HctError('共有フォルダーが正しくない');
-  return BUILDERS[agent]({ resume, session, model, prompt: prompt && PROMPTS[prompt](shared).join(' '), shared, duty: DUTIES[duty] });
+  if (!detectsSession(agent) && (resume || session != null || !['brief', 'handoff'].includes(prompt) || duty !== 'seat')) {
+    throw new HctError(`${agent} は子の席の新しい会話でのみ使える`);
+  }
+  return CONTRACTS[agent].build({ resume, session, model, prompt: prompt && PROMPTS[prompt](shared).join(' '), shared, duty: dutyFor(duty, { picksAgent }) });
 }
 
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
@@ -118,15 +140,9 @@ export function quote(text) {
   return `'${text.replaceAll("'", "'\\''")}'`;
 }
 
-const RESUMES = {
-  claude: session => ['claude', '--resume', ...(session ? [session] : [])],
-  codex: session => ['codex', 'resume', ...(session ? [session] : []), '--no-daemon'],
-  pi: session => (session ? ['pi', '--session-id', session] : ['pi', '--resume']),
-};
-
 export function resumeCommand({ agent, session, cwd }) {
-  if (!Object.hasOwn(RESUMES, agent ?? '')) return null;
-  return `cd ${quote(cwd)} && ${RESUMES[agent](session).map(quote).join(' ')}`;
+  const words = contract(agent)?.resume?.(session);
+  return words ? `cd ${quote(cwd)} && ${words.map(quote).join(' ')}` : null;
 }
 
 export const swapCommand = (slug, { agent, model, resume, force }) => [
@@ -197,11 +213,10 @@ function piSession(pid) {
   }
 }
 
-const DETECTORS = { claude: claudeSession, codex: codexSession, pi: piSession };
-
 export function sessionOf(agent, pids) {
-  if (!Object.hasOwn(DETECTORS, agent ?? '')) return null;
-  const found = new Set(pids.map(pid => DETECTORS[agent](pid)).filter(Boolean));
+  const detect = contract(agent)?.detect;
+  if (!detect) return null;
+  const found = new Set(pids.map(pid => detect(pid)).filter(Boolean));
   return found.size === 1 ? [...found][0] : null;
 }
 
@@ -215,17 +230,9 @@ function claudePids() {
   }
 }
 
-const HOLDERS = {
-  claude: session => claudePids().filter(pid => claudeSession(pid) === session),
-  codex: session => allPids().filter(pid => openRollouts(pid).some(link => ROLLOUT.exec(link)[1] === session)),
-  pi: session => allPids().filter(pid => piSession(pid) === session),
-};
-
-export const holdersOf = (agent, session) => (Object.hasOwn(HOLDERS, agent ?? '') && isSession(session) ? HOLDERS[agent](session) : []);
+export const holdersOf = (agent, session) => isSession(session) ? contract(agent)?.holders?.(session) ?? [] : [];
 
 export function agentName(app) {
   const name = String(app ?? '').toLowerCase();
-  if (name === 'antigravity') return 'agy';
-  if (name === 'claude-code') return 'claude';
-  return AGENTS.includes(name) ? name : null;
+  return AGENTS.find(agent => agent === name || CONTRACTS[agent].alias === name) ?? null;
 }
