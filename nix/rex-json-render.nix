@@ -24,6 +24,13 @@ buildNpmPackage {
   npmDeps = importNpmLock { npmRoot = root; };
   inherit (importNpmLock) npmConfigHook;
 
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    npm run typecheck
+    runHook postCheck
+  '';
+
   makeWrapperArgs = [
     "--set"
     "NODE_ENV"
