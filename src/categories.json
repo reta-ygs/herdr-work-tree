@@ -1,0 +1,19 @@
+[
+  "approval",
+  "closable",
+  "empty",
+  "error",
+  "human",
+  "lifted",
+  "limited",
+  "other",
+  "planned",
+  "question",
+  "requested",
+  "result",
+  "resumable",
+  "starting",
+  "stopped",
+  "unusable",
+  "watch"
+]

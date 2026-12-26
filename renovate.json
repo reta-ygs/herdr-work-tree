@@ -1,0 +1,25 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "nix": {
+    "enabled": true
+  },
+  "lockFileMaintenance": {
+    "enabled": true
+  },
+  "packageRules": [
+    {
+      "matchDatasources": ["npm"],
+      "minimumReleaseAge": "2 days"
+    },
+    {
+      "description": "@json-render/ink requires ink ^6.0.0 as a peer",
+      "matchFileNames": ["rex-json-render/package.json"],
+      "matchPackageNames": ["ink"],
+      "allowedVersions": "<7.0.0"
+    }
+  ]
+}

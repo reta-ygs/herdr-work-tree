@@ -1,0 +1,5 @@
+{
+  "name": "hct-role",
+  "version": "1.0.0",
+  "description": "Remind a work tree session of its role when it starts, resumes, is cleared or is compacted"
+}

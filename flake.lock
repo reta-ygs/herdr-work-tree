@@ -1,0 +1,65 @@
+{
+  "nodes": {
+    "agent-wait-graph": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798171050,
+        "narHash": "sha256-8Tbnwbcp/flNsH5Og6JCQACgdkaLLUdmEKzG3WHGcN4=",
+        "owner": "reta-ygs",
+        "repo": "agent-wait-graph",
+        "rev": "2f39021320a42ece9653ed9bfa7584b1b4530fe7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "reta-ygs",
+        "repo": "agent-wait-graph",
+        "type": "github"
+      }
+    },
+    "nix-packages": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798244239,
+        "narHash": "sha256-suLTmHoKmLnYEtwT/NK05MPCVGs8314AnRm2VdECGiM=",
+        "owner": "reta-ygs",
+        "repo": "nix-packages",
+        "rev": "71b55e8b0cbe517997762b2560440ce355054f00",
+        "type": "github"
+      },
+      "original": {
+        "owner": "reta-ygs",
+        "repo": "nix-packages",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1798117420,
+        "narHash": "sha256-3JbMOm22c9+edqJPdHHyrNy2zn7h1H2W5NJuYBT8C/M=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c6886d43ba48ee635b6fdd0959ce725b4d72efd2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "agent-wait-graph": "agent-wait-graph",
+        "nix-packages": "nix-packages",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

@@ -1,0 +1,91 @@
+import fs from 'node:fs';
+import CATEGORIES from './categories.json' with { type: 'json' };
+import { HctError } from './errors.mjs';
+import { remoteOwners, runCommand } from './lookup.mjs';
+import { clean } from './text.mjs';
+
+export const AGENTS = ['claude', 'codex', 'pi'];
+
+const DEFAULTS = {
+  personalOwners: [],
+  companyAgents: AGENTS,
+  personalAgents: AGENTS,
+  memoryMax: '10G',
+  memorySwapMax: '2G',
+  maxWorking: 4,
+  maxAgents: 8,
+  minAvailable: '4G',
+};
+const UNITS = { K: 2 ** 10, M: 2 ** 20, G: 2 ** 30, T: 2 ** 40 };
+const HEADROOM = 2 ** 30;
+
+export function bytes(text) {
+  const match = /^([0-9]+)([KMGT]?)$/.exec(String(text));
+  return match ? Number(match[1]) * (UNITS[match[2]] ?? 1) : NaN;
+}
+
+const names = value => Array.isArray(value) && value.every(name => typeof name === 'string');
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isApproval = ([id, value]) => !CATEGORIES.includes(id) && isRecord(value) && ['label', 'value', 'name', 'action'].every(name => typeof value[name] === 'string' && clean(value[name]) !== '');
+
+export function readConfig(env = process.env) {
+  const file = env.HCT_CONFIG || env.HCT_DEFAULT_CONFIG;
+  if (!file) return { ...DEFAULTS, approvalLabels: {} };
+  let found;
+  try {
+    found = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    throw new HctError(`hct の設定を読めない: ${error.message}`);
+  }
+  if (!isRecord(found)) throw new HctError(`hct の設定の形式が正しくない: ${file}`);
+  found = { ...DEFAULTS, ...found };
+  const valid = ['personalOwners', 'companyAgents', 'personalAgents'].every(name => names(found[name]))
+    && ['memoryMax', 'memorySwapMax', 'minAvailable'].every(name => Number.isFinite(bytes(found[name])))
+    && ['maxWorking', 'maxAgents'].every(name => Number.isInteger(found[name]) && found[name] > 0)
+    && (found.approvalLabels === undefined || (isRecord(found.approvalLabels) && Object.entries(found.approvalLabels).every(isApproval)));
+  if (!valid) throw new HctError(`hct の設定の値が正しくない: ${file}`);
+  return found;
+}
+
+export function readApprovals(env = process.env) {
+  try {
+    const { approvalLabels } = readConfig(env);
+    if (!approvalLabels) throw new HctError('hct の設定に approvalLabels がない');
+    return { labels: Object.entries(approvalLabels).map(([id, { label, value, name, action }]) => ({ id, label, value, name: clean(name), action: clean(action) })), problem: '' };
+  } catch (error) {
+    return { labels: null, problem: clean(error.message) };
+  }
+}
+
+export function classify(owners, { personalOwners }) {
+  const personal = new Set(personalOwners.map(name => name.toLowerCase()));
+  return owners.length > 0 && owners.every(name => name !== null && personal.has(name.toLowerCase())) ? 'personal' : 'company';
+}
+
+export async function requireVendor(agent, cwd, { config = readConfig(), run = runCommand } = {}) {
+  const kind = classify(await remoteOwners(cwd, run), config);
+  const allowed = kind === 'personal' ? config.personalAgents : config.companyAgents;
+  if (!allowed.includes(agent)) {
+    throw new HctError(`${agent} はこのリポジトリでは使えない（${kind === 'personal' ? '個人' : '会社または所有者不明'}の扱い。使えるのは ${allowed.join(' / ')}）`);
+  }
+  return kind;
+}
+
+export function availableMemory(text = fs.readFileSync('/proc/meminfo', 'utf8')) {
+  const match = /^MemAvailable:\s+(\d+) kB$/m.exec(text);
+  return match ? Number(match[1]) * 1024 : null;
+}
+
+const gigabytes = value => `${(value / UNITS.G).toFixed(1)}G`;
+
+export function shortages({ working, agents, available, slice }, config, { memoryOnly = false } = {}) {
+  const found = [];
+  if (!memoryOnly && working >= config.maxWorking) found.push(`稼働中のエージェントが ${working} 件（上限 ${config.maxWorking} 件）`);
+  if (!memoryOnly && agents >= config.maxAgents) found.push(`席のエージェントが ${agents} 件（上限 ${config.maxAgents} 件）`);
+  if (available === null) found.push('空きメモリを確認できない');
+  else if (available < bytes(config.minAvailable)) found.push(`空きメモリが ${gigabytes(available)}（下限 ${config.minAvailable}）`);
+  if (slice.current !== null && slice.max - slice.current < HEADROOM) {
+    found.push(`エージェント全体の使用量が ${gigabytes(slice.current)}（上限 ${gigabytes(slice.max)}、残り 1G 未満）`);
+  }
+  return found;
+}

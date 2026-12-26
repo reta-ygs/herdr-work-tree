@@ -1,0 +1,55 @@
+{
+  lib,
+  writeText,
+  bash,
+  coreutils,
+  findutils,
+  gawk,
+  git,
+  gnugrep,
+  gnused,
+  jq,
+  nodejs,
+  procps,
+  python3,
+  util-linux,
+  agent-wait-graph-surreal,
+  agent-wait-graph-surrealdb-start,
+  hct,
+  herdr-core,
+  rex-json-render,
+}:
+let
+  tools = lib.makeBinPath [
+    bash
+    coreutils
+    findutils
+    gawk
+    git
+    gnugrep
+    gnused
+    jq
+    procps
+    util-linux
+  ];
+  variables = {
+    AGENT_WAIT_GRAPH_TEST_CLI = lib.getExe agent-wait-graph-surreal;
+    AGENT_WAIT_GRAPH_TEST_PYTHON = lib.getExe python3;
+    AGENT_WAIT_GRAPH_TEST_START = lib.getExe agent-wait-graph-surrealdb-start;
+    HCT_CATALOG = hct.catalog;
+    HCT_TEST_NODE = "${nodejs}";
+    HCT_TEST_PACKAGE = "${hct}";
+    HCT_TEST_RECORDER = lib.getExe' util-linux "script";
+    HCT_TEST_RUNTIME_PATH = hct.runtimePath;
+    HCT_TEST_SETSID = lib.getExe' util-linux "setsid";
+    HCT_TEST_SURREAL_START = lib.getExe agent-wait-graph-surrealdb-start;
+    REX_JSON_RENDER_TEST_HC = lib.getExe herdr-core;
+    REX_JSON_RENDER_TEST_PACKAGE = "${rex-json-render}";
+    REX_JSON_RENDER_TEST_RECORDER = lib.getExe' util-linux "script";
+  };
+in
+writeText "hct-test-environment" ''
+  ${lib.toShellVars variables}
+  export ${lib.concatStringsSep " " (lib.attrNames variables)}
+  export PATH=${lib.escapeShellArg tools}:"$PATH"
+''
