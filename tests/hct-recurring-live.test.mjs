@@ -4,6 +4,8 @@ import { check } from '../src/check.mjs';
 import { rpc } from '../src/hc.mjs';
 import { deliver } from '../src/resume.mjs';
 import { dueOf } from '../src/kinds.mjs';
+import { readChecks, writeChecks } from '../src/status.mjs';
+import { claimDelivery } from '../src/waits.mjs';
 import {
   fake, hct, list, register, sql, succeed, until,
 } from './hct-live-support.mjs';
@@ -54,6 +56,8 @@ test('a recurring schedule calculates next due, never fires early, deduplicates 
   assert.equal(rearmed.state, 'waiting');
   assert.equal(rearmed.ext.run_count, 1);
   assert.equal(rearmed.ext.resume.state, 'pending');
+  const waitingDone = await hct('ok', id, '--done');
+  assert.deepEqual([waitingDone.code, /再開できる状態の待ちだけを完了にできる/.test(waitingDone.stderr)], [1, true]);
   const secondDue = dueOf(rearmed);
   assert.ok(secondDue > Date.now(), `expected future due, got ${secondDue}`);
 
@@ -154,4 +158,45 @@ test('external recurring watches without hct schedule stay untouched by hct chec
   assert.deepEqual([refused.code, /継続監視/.test(refused.stderr)], [1, true]);
   assert.equal((await itemOf(externalId)).category, 'watch');
   await succeed('cancel', externalId);
+});
+
+test('finish refuses while sending, caps triggered_by while preserving events, avoids duplicate re-registration and ignores unknown schedule formats', async () => {
+  const due = inSeconds(3_600);
+  const id = await register('time', due.toISOString(), '--every', '1h', '--slug', 'quiet', '--resume', '--then', '競合と再登録の確認');
+  const clock = due.getTime() + 1_000;
+  await check({ now: () => clock, send: async () => [] });
+  assert.equal(stored(id).state, 'triggered');
+
+  const dup = await succeed('wait', 'time', inSeconds(7_200).toISOString(), '--every', '1h', '--slug', 'quiet', '--resume', '--then', '競合と再登録の確認');
+  assert.match(dup, new RegExp(`同じ待ちが登録済み: ${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+
+  const token = await claimDelivery(id, { now: new Date() });
+  assert.ok(token);
+  const whileSending = await hct('ok', id, '--done');
+  assert.deepEqual([whileSending.code, /自動通知を送信中/.test(whileSending.stderr)], [1, true]);
+
+  const history = Array.from({ length: 55 }, (_, index) => `hct-test/evt-old-${index}`);
+  sql(`UPDATE wait SET ext.resume.state = "sent", triggered_by = ${JSON.stringify(history)} WHERE wait_id = "${id}"`);
+  await succeed('ok', id, '--done');
+  assert.equal(stored(id).triggered_by.length, 50);
+
+  writeChecks({
+    ...readChecks(),
+    resumes: { [id]: { reason: '古い失敗', failures: 2, next: Date.now() + 600_000, key: `${id}@${due.toISOString()}` } },
+  });
+  await check({ now: () => due.getTime() + 10_000, send: async () => [] });
+  assert.equal(readChecks().resumes[id], undefined);
+  await succeed('cancel', id);
+
+  const futureId = 'hct-test/lead/time-fut00001';
+  sql(`CREATE wait:fut00001 CONTENT { wait_id: "${futureId}", owner: "hct-test", title: "未知形式の定期予定", subject: "work:lead", actor: "agent", state: "triggered", recurring: true, visibility: "private", waiting_for: { any: [{ event: "time.reached", ref: "time:2020-01-01T00:00:00.000Z", actor: "external" }] }, then: { mode: "propose", instruction: "送らない", target: "session:lead" }, baseline: { observed_at: d"2020-01-01T00:00:00Z" }, triggered_by: [], created_at: d"2020-01-01T00:00:00Z", updated_at: d"2020-01-01T00:00:00Z", ext: { tool: "hct", kind: "time", schedule: { kind: "cron", expr: "0 9 * * *" }, resume: { state: "pending" } } }`);
+  let sendCalls = 0;
+  const checked = await check({
+    send: async waits => {
+      sendCalls += waits.length;
+      return [];
+    },
+  });
+  assert.deepEqual([checked.resumed.length, sendCalls, stored(futureId).ext.resume.state], [0, 0, 'pending']);
+  await succeed('cancel', futureId);
 });

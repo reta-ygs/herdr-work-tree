@@ -4,7 +4,7 @@ import {
 import { createGitHub } from './github.mjs';
 import { dueOf, endingsOf, githubTarget } from './kinds.mjs';
 import { MIN_DELIVERY_MS, SEND_LIMIT_MS, deliver } from './resume.mjs';
-import { revive } from './revive.mjs';
+import { revivalKey, revive } from './revive.mjs';
 import { readChecks, writeChecks } from './status.mjs';
 import { clean } from './text.mjs';
 import { describeArrival } from './time.mjs';
@@ -248,7 +248,10 @@ export async function check({ scheduled = false, run, now = Date.now, send = del
   const checks = {
     ...before,
     waits: Object.fromEntries(watched.flatMap(({ wait }) => (before.waits[wait.wait_id] ? [[wait.wait_id, before.waits[wait.wait_id]]] : []))),
-    resumes: Object.fromEntries(pending.flatMap(({ wait_id: id }) => (before.resumes[id] ? [[id, before.resumes[id]]] : []))),
+    resumes: Object.fromEntries(pending.filter(isUnsent).flatMap(wait => {
+      const entry = before.resumes[wait.wait_id];
+      return entry && (!entry.key || entry.key === revivalKey(wait)) ? [[wait.wait_id, entry]] : [];
+    })),
   };
 
   report.triggered.push(...await triggerDue(pending, now));
@@ -271,7 +274,7 @@ export async function check({ scheduled = false, run, now = Date.now, send = del
   const revived = await restore(undelivered, {
     now, startBy: startedAt + RESTORE_START_MS, confirmBy: lastStart, previous: before.resumes, isPatient: scheduled,
   });
-  const retries = new Map(revived.results.map(({ id, failures, next }) => [id, { failures, next }]));
+  const retries = new Map(revived.results.map(({ id, failures, next, key }) => [id, { failures, next, ...(key ? { key } : {}) }]));
   const replace = results => {
     report.resumed = [...report.resumed.filter(({ id }) => !results.some(other => other.id === id)), ...results];
   };
@@ -282,7 +285,11 @@ export async function check({ scheduled = false, run, now = Date.now, send = del
     replace(await deliverAll(ready, lastStart));
   }
   if (report.resumed.length > 0) {
-    checks.resumes = Object.fromEntries(report.resumed.filter(({ state }) => state === 'pending').map(({ id, reason }) => [id, { reason, ...retries.get(id) }]));
+    const byId = new Map(pending.map(wait => [wait.wait_id, wait]));
+    checks.resumes = Object.fromEntries(report.resumed.filter(({ state }) => state === 'pending').map(({ id, reason }) => {
+      const wait = byId.get(id);
+      return [id, { reason, ...(wait ? { key: revivalKey(wait) } : {}), ...retries.get(id) }];
+    }));
     save();
   }
   return report;

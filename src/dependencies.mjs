@@ -1,12 +1,12 @@
 import { clean } from './text.mjs';
 import { issueUrl } from './hyperlinks.mjs';
-import { issueInRef } from './kinds.mjs';
+import { isRecurringTime, issueInRef } from './kinds.mjs';
 import { readLink, sameLink } from './links.mjs';
 
 const UNSETTLED = ['unchecked', 'pending', 'unknown'];
 
 const isActive = wait => ['waiting', 'triggered'].includes(wait.state);
-const isBlocked = wait => wait.state === 'waiting' && wait.recurring !== true;
+const isBlocked = wait => wait.state === 'waiting' && (wait.recurring !== true || isRecurringTime(wait));
 const isDirect = link => link.source !== 'inherited' && !link.candidate;
 
 export const slugInRef = ref => /^work:(.+)$/.exec(ref)?.[1] ?? null;

@@ -75,7 +75,7 @@ export function describeWait(wait, now = Date.now(), me = owner(), checks = null
     label: recurringTime && !resumable ? '定期' : kind && !resumable && !watch ? KINDS[kind].label : LABELS[category],
     waiting: recurringTime ? '定期予定待ち' : kind ? KINDS[kind].waiting : human ? '確認待ち' : '外部待ち',
     recurring: recurringTime,
-    schedule: schedule ? describeSchedule(schedule) : '',
+    schedule: schedule ? describeSchedule(schedule, now) : '',
     title: !isNamed && due !== null ? formatWhen(due) : given || clean(conditions[0]?.note) || clean(conditions[0]?.event) || clean(wait.subject),
     ref,
     url: /^https?:\/\//.test(url) ? url : '',

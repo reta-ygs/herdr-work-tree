@@ -11,6 +11,9 @@ import { formatWhen, nextOccurrence } from './time.mjs';
 
 export const MAX_TEXT = 4_000;
 const MAX_REPORTS = 500;
+const MAX_TRIGGERED_BY = 50;
+const SENDING_MS = 5 * 60_000;
+const SCHEDULE_KINDS = ['interval', 'daily', 'weekdays', 'weekly'];
 
 export const owner = () => process.env.HCT_OWNER || os.userInfo().username;
 
@@ -103,18 +106,18 @@ export async function register(wait, { finishedRef = null, earlier = [] } = {}) 
   const { kind, destination, conversation, schedule } = wait.ext;
   const { instruction, target, mode } = wait.then;
   const places = earlier.map(({ core, address: terminal, created_ms: created }) => ({ core, terminal, created_ms: created }));
-  const identity = createHash('sha256').update(JSON.stringify([
-    wait.owner, target, kind, wait.waiting_for, instruction, mode, destination,
-    ...(wait.recurring ? [true, schedule ?? null] : []),
-  ])).digest('hex');
-  const recurringFilter = wait.recurring
+  const identity = createHash('sha256').update(JSON.stringify(wait.recurring
+    ? [wait.owner, target, kind, instruction, mode, destination, true, schedule ?? null]
+    : [wait.owner, target, kind, wait.waiting_for, instruction, mode, destination])).digest('hex');
+  const matcher = wait.recurring
     ? surql` AND recurring = true AND ext.schedule = ${schedule ?? null}`
-    : ' AND recurring != true';
+    : surql` AND waiting_for = ${wait.waiting_for} AND recurring != true`;
+  const sameFilter = wait.recurring ? 'state IN ["waiting", "triggered"]' : 'state = "waiting"';
   const { id, report } = await transaction([
     `LET $known = (SELECT wait_id, state FROM wait WHERE ${surql`then.target = ${target}
-      AND owner = ${wait.owner} AND ext.kind = ${kind} AND waiting_for = ${wait.waiting_for}
-      AND then.instruction = ${instruction} AND then.mode = ${mode} AND (ext.destination = ${destination} OR ext.destination IN ${places})`}${recurringFilter} ORDER BY wait_id)`,
-    'LET $same = $known[WHERE state = "waiting"].wait_id',
+      AND owner = ${wait.owner} AND ext.kind = ${kind}
+      AND then.instruction = ${instruction} AND then.mode = ${mode} AND (ext.destination = ${destination} OR ext.destination IN ${places})`}${matcher} ORDER BY wait_id)`,
+    `LET $same = $known[WHERE ${sameFilter}].wait_id`,
     `LET $reports = ${finishedRef ? surql`(SELECT time, payload.outcome AS outcome, payload.note AS note FROM event
       WHERE source = ${doneSource()} AND ` + reportsOf(finishedRef) + ' ORDER BY time DESC LIMIT 1)' : '[]'}`,
     `IF array::len($same) = 0 AND array::len($reports) = 0 {
@@ -190,8 +193,8 @@ function chooseEvent(wait, outcome) {
 const change = (id, from, assignments, condition = '') => `(UPDATE wait SET ${assignments}
   WHERE ${surql`wait_id = ${id} AND state IN ${from}`} ${condition} RETURN AFTER)`;
 
-async function move(id, from, assignments) {
-  const [wait] = await transaction([`LET $changed = ${change(id, from, assignments)}`], '$changed');
+async function move(id, from, assignments, condition = '') {
+  const [wait] = await transaction([`LET $changed = ${change(id, from, assignments, condition)}`], '$changed');
   if (wait) announce();
   return wait;
 }
@@ -280,10 +283,11 @@ export async function isWaiting(id) {
   return state === 'waiting';
 }
 
-const MINE = () => surql`owner = ${owner()} AND ext.tool = "hct" AND (recurring != true OR (recurring = true AND ext.kind = "time" AND ext.schedule != NONE))`;
+const MINE = () => surql`owner = ${owner()} AND ext.tool = "hct" AND (recurring != true OR (recurring = true AND ext.kind = "time" AND ext.schedule.kind IN ${SCHEDULE_KINDS}))`;
 
-export const listPending = () => query(`SELECT * OMIT id FROM wait
-  WHERE (state = "waiting" OR (state = "triggered" AND ext.resume.state = "pending")) AND ${MINE()} ORDER BY created_at ASC`);
+export const listPending = async () => (await query(`SELECT * OMIT id FROM wait
+  WHERE (state = "waiting" OR (state = "triggered" AND ext.resume.state = "pending")) AND ${MINE()} ORDER BY created_at ASC`))
+  .filter(wait => wait.recurring !== true || isRecurringTime(wait));
 
 const delivery = (id, from, token, assignments) => transaction([
   `LET $changed = (UPDATE wait SET ${assignments} WHERE ${surql`wait_id = ${id} AND state = "triggered"
@@ -427,18 +431,35 @@ export async function finish(id, { now = new Date() } = {}) {
   const wait = await find(id);
   refuseWatch(wait);
   if (isRecurringTime(wait)) {
+    if (wait.state === 'cancelled') {
+      throw new HctError(`取り消し済みの定期予定は次回へ進められない: ${clean(wait.wait_id)}`);
+    }
+    if (wait.state !== 'triggered') {
+      throw new HctError(`再開できる状態の待ちだけを完了にできる（現在: ${clean(wait.state)}）: ${clean(wait.wait_id)}`);
+    }
     const nextDue = nextOccurrence(scheduleOf(wait), now.getTime(), dueOf(wait));
     const nextWaitingFor = {
       any: [{ event: KINDS.time.outcomes.reached, ref: `time:${new Date(nextDue).toISOString()}`, actor: KINDS.time.actor }],
     };
     const nextResume = wait.then?.mode === 'propose' ? { state: 'pending' } : undefined;
-    const changed = await move(wait.wait_id, ['triggered'], surql`state = "waiting",
-      waiting_for = ${nextWaitingFor}, baseline.observed_at = ${now}, updated_at = ${now},
-      ext.outcome = NONE, ext.note = NONE, ext.ended_by = NONE, ext.reply = NONE,
-      ext.last_done_at = ${now}, ext.run_count = (ext.run_count ?? 0) + 1, ext.resume = ${nextResume}`);
+    const staleBefore = new Date(now.getTime() - SENDING_MS);
+    const keep = MAX_TRIGGERED_BY;
+    const changed = await move(
+      wait.wait_id,
+      ['triggered'],
+      `${surql`state = "waiting",
+        waiting_for = ${nextWaitingFor}, baseline.observed_at = ${now}, updated_at = ${now},
+        ext.outcome = NONE, ext.note = NONE, ext.ended_by = NONE, ext.reply = NONE,
+        ext.last_done_at = ${now}, ext.run_count = (ext.run_count ?? 0) + 1, ext.resume = ${nextResume}`},
+        triggered_by = (IF array::len(triggered_by ?? []) > ${keep} { array::slice(triggered_by, array::len(triggered_by) - ${keep}) } ELSE { triggered_by ?? [] })`,
+      surql`AND (ext.resume.state != "sending" OR ext.resume.claimed_at <= ${staleBefore})`,
+    );
     if (changed) return { wait: changed, changed: true, recurring: true };
     const current = await find(wait.wait_id);
-    if (current.state === 'waiting' && current.ext?.last_done_at) {
+    if (current.state === 'triggered' && current.ext?.resume?.state === 'sending') {
+      throw new HctError(`自動通知を送信中のため、まだ次回へ進められない。送信が終わってからもう一度実行する: ${clean(current.wait_id)}`);
+    }
+    if (current.state === 'waiting' && (current.ext?.run_count ?? 0) > (wait.ext?.run_count ?? 0)) {
       return { wait: current, changed: false, recurring: true };
     }
     if (current.state === 'cancelled') {

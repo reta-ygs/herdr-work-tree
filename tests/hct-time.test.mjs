@@ -258,34 +258,58 @@ test('recurring schedules parse, compute next occurrences across DST and coalesc
   const fridayNoon = at('2026-12-25T12:00:00+09:00');
   const weekday = parseSchedule('9:00', 'weekdays', fridayNoon);
   assert.equal(new Date(weekday.due).toISOString(), '2026-12-28T00:00:00.000Z');
-  assert.equal(describeSchedule(weekday.schedule), '平日 9:00');
+  assert.equal(describeSchedule(weekday.schedule, fridayNoon), '平日 9:00');
   assert.throws(() => parseSchedule('2026-12-26 9:00', 'weekdays', fridayNoon), error => error.exitCode === 2 && /土日/.test(error.message));
 
   const fixed = parseSchedule('2026-12-28T09:00+09:00', 'daily', fridayNoon);
+  const tokyoLocal = parseSchedule('9:00', 'daily', fridayNoon);
   process.env.TZ = 'America/New_York';
   assert.equal(new Date(nextOccurrence(fixed.schedule, fixed.due)).toISOString(), '2026-12-29T00:00:00.000Z');
+  assert.equal(describeSchedule(fixed.schedule, fixed.due), '毎日 9:00 UTC+09:00');
+  assert.equal(describeSchedule(tokyoLocal.schedule, fridayNoon), '毎日 9:00 Asia/Tokyo');
 
   const spring = parseSchedule('2027-03-13 2:30', 'daily', at('2027-03-12T12:00:00-05:00'));
   const springGap = nextOccurrence(spring.schedule, spring.due);
-  assert.equal(new Date(springGap).toISOString(), '2027-03-14T07:30:00.000Z');
+  assert.equal(new Date(springGap).toISOString(), '2027-03-14T07:00:00.000Z');
   assert.equal(new Date(nextOccurrence(spring.schedule, springGap)).toISOString(), '2027-03-15T06:30:00.000Z');
+
+  const bareSpringDaily = parseSchedule('2:30', 'daily', at('2027-03-13T12:00:00-05:00'));
+  assert.equal(new Date(bareSpringDaily.due).toISOString(), '2027-03-14T07:00:00.000Z');
+  const bareSpringWeekly = parseSchedule('2:30', 'weekly', at('2027-03-13T12:00:00-05:00'));
+  assert.equal(new Date(bareSpringWeekly.due).toISOString(), '2027-03-14T07:00:00.000Z');
+  assert.equal(bareSpringWeekly.schedule.weekday, 0);
 
   const autumn = parseSchedule('2026-10-31 1:30', 'daily', at('2026-10-30T12:00:00-04:00'));
   const autumnFirst = nextOccurrence(autumn.schedule, autumn.due);
   assert.equal(new Date(autumnFirst).toISOString(), '2026-11-01T05:30:00.000Z');
   assert.equal(new Date(nextOccurrence(autumn.schedule, autumnFirst)).toISOString(), '2026-11-02T06:30:00.000Z');
 
+  const bareAutumnDaily = parseSchedule('1:30', 'daily', at('2026-10-31T12:00:00-04:00'));
+  assert.equal(new Date(bareAutumnDaily.due).toISOString(), '2026-11-01T05:30:00.000Z');
+
+  const backwardDaily = nextOccurrence(fixed.schedule, fixed.due - 10 * 60_000, fixed.due);
+  assert.equal(new Date(backwardDaily).toISOString(), '2026-12-29T00:00:00.000Z');
+
   const interval = parseSchedule('30m', '30m', fridayNoon);
-  assert.equal(describeSchedule(interval.schedule), '30分ごと');
+  assert.equal(describeSchedule(interval.schedule, fridayNoon), '30分ごと');
   assert.equal(nextOccurrence(interval.schedule, interval.due + 100 * 60_000, interval.due), interval.due + 120 * 60_000);
+  assert.equal(nextOccurrence(interval.schedule, interval.due - 10 * 60_000, interval.due), interval.due + 30 * 60_000);
 });
 
-test('a recurring time wait shows its schedule, keeps non-approval wording and scopes revivals per run', () => {
+test('a recurring time wait shows its schedule, joins dependency view, keeps non-approval wording and scopes revivals per run even with @ in owner', () => {
   const record = wait('time', '明日 9:00', 'batch', { options: { every: 'daily', title: '夜間バッチの確認' } });
+  const peer = wait('time', '明日 9:00', 'other', { options: { every: 'daily', title: '夜間バッチの確認' } });
   assert.equal(record.recurring, true);
   assert.equal(scheduleOf(record).kind, 'daily');
   assert.equal(dueOf(record), at('2026-12-26T09:00:00+09:00'));
   assert.throws(() => buildWait({ kind: 'pr', reference: 'acme/shop#1', instruction: 'x', slug: 'batch', every: 'daily' }), error => error.exitCode === 2 && /--every/.test(error.message));
+
+  const shared = layoutRows(board([session('t1', 'batch'), session('t2', 'other')], [record, peer]), { cols: 80, now: NOW }).map(row => row.label).join('\n');
+  assert.match(shared, /── 依存 ──\n定期 明日 9:00（毎日 9:00） {2}2件が待つ/);
+  const externalWatch = { ...record, ext: { tool: 'hct', kind: 'time' } };
+  const externalPeer = { ...peer, ext: { tool: 'hct', kind: 'time' } };
+  const watchLabels = layoutRows(board([session('t1', 'batch'), session('t2', 'other')], [externalWatch, externalPeer]), { cols: 80, now: NOW }).map(row => row.label).join('\n');
+  assert.doesNotMatch(watchLabels, /── 依存 ──/);
 
   const waiting = board([session('t1', 'batch')], [record]);
   assert.deepEqual([waiting.items[0].category, waiting.items[0].label], ['planned', '定期']);
@@ -304,8 +328,16 @@ test('a recurring time wait shows its schedule, keeps non-approval wording and s
   assert.equal(ready.items[0].category, 'resumable');
   assert.match(detail(ready.items[0]), /次回へ進める/);
 
-  const firstKey = revivalKey(triggered);
-  assert.ok(firstKey.startsWith(`${record.wait_id}@2026-12-26T00:00:00.000Z`));
-  const counted = countStarts({ revivals: { [firstKey]: 2 } }, [], [record], NOW);
-  assert.deepEqual(counted, {});
+  const atOwnerRecurring = { ...triggered, wait_id: 'alice@example.com/batch/time-w99' };
+  const atOwnerWaiting = { ...record, wait_id: 'alice@example.com/batch/time-w99' };
+  const atOwnerOneShot = { ...wait('time', '明日 9:00', 'batch'), wait_id: 'alice@example.com/batch/time-w98', state: 'triggered', updated_at: new Date(NOW) };
+  const firstKey = revivalKey(atOwnerRecurring);
+  assert.equal(firstKey, 'alice@example.com/batch/time-w99@2026-12-26T00:00:00.000Z');
+  const counted = countStarts(
+    { revivals: { [firstKey]: 2, [atOwnerOneShot.wait_id]: 1 } },
+    [],
+    [atOwnerWaiting, atOwnerOneShot],
+    NOW,
+  );
+  assert.deepEqual(counted, { [atOwnerOneShot.wait_id]: 1 });
 });
