@@ -109,11 +109,20 @@ export function inspectFileReport(slug, record, terminal = null) {
     generation: parsed.generation,
     resultId: resultFile.id,
     markerId: markerFile.id,
+    markerTime: markerFile.mtimeMs,
   };
 }
 
+export function hasUnrecordedDone(slug, record, terminal = null) {
+  if (!record || record.kind !== 'seat' || record.slug === 'coord' || !record.generation || record.generationRevoked) return false;
+  if (['pending', 'recording'].includes(record.fileReport?.done)) return true;
+  const marker = inspectFileReport(slug, record, terminal);
+  return marker.state === 'ready' && marker.status === 'done'
+    && !(record.fileReport?.markerId === marker.markerId && ['done', 'skipped'].includes(record.fileReport?.done));
+}
+
 export function isEligibleSeat(record, terminal, { core, seat, limit, conversation }) {
-  if (record?.kind !== 'seat' || record.slug === 'coord' || record.phase !== 'running' || record.swap || !record.generation) return false;
+  if (record?.kind !== 'seat' || record.slug === 'coord' || record.phase !== 'running' || record.swap || !record.generation || record.generationRevoked) return false;
   if (!terminal || terminal.state !== 'live' || slugOf(terminal) !== record.slug) return false;
   if (!record.launch || terminal.labels?.['seat.launch'] !== record.launch) return false;
   if (!samePlace(record.terminal, placeOf(core, terminal))) return false;
@@ -121,7 +130,7 @@ export function isEligibleSeat(record, terminal, { core, seat, limit, conversati
   if (!terminal.status || terminal.status.app === 'seat' || agentName(terminal.status.app) !== record.agent) return false;
   if (!['idle', 'done'].includes(terminal.status.state)) return false;
   if (limit && !limit.lifted) return false;
-  const expected = record.sessions?.[record.agent] ?? null;
+  const expected = record.generationSession ?? record.sessions?.[record.agent] ?? null;
   if (detectsSession(record.agent) && expected && conversation?.session !== expected) return false;
   return true;
 }
@@ -157,11 +166,16 @@ export async function sendParentNotice(parent, slug, { now = Date.now, deadline 
   }
 }
 
-const hasMarkerOrPending = (slug, record) => Boolean(
-  fs.lstatSync(sharedFile(slug, MARKER_FILE), { throwIfNoEntry: false })
-  || ['pending', 'recording'].includes(record.fileReport?.done)
-  || ['pending', 'sending'].includes(record.fileReport?.notified),
-);
+function hasMarkerOrPending(slug, record) {
+  if (['pending', 'recording'].includes(record.fileReport?.done) || ['pending', 'sending'].includes(record.fileReport?.notified)) {
+    return true;
+  }
+  try {
+    return Boolean(fs.lstatSync(sharedFile(slug, MARKER_FILE), { throwIfNoEntry: false }));
+  } catch {
+    return true;
+  }
+}
 
 const isStillQuiet = (terminal, session) => Boolean(session) && terminal.address === session.address
   && terminal.created_ms === session.created_ms && Number.isInteger(terminal.turn) && terminal.turn <= session.turn;
@@ -255,12 +269,15 @@ export async function collectFileReports({
         }
 
         const session = markOf(latest);
+        const acceptedAt = now();
+        const eventAt = Number.isFinite(inspected.markerTime) ? Math.min(inspected.markerTime, acceptedAt) : acceptedAt;
         current = {
           resultId: inspected.resultId,
           markerId: inspected.markerId,
           generation: inspected.generation,
           status: inspected.status,
-          acceptedAt: now(),
+          acceptedAt,
+          eventAt,
           session,
           done: inspected.status === 'done' ? 'pending' : 'none',
           notified: baseRecord.labels['tree.parent'] ? (baseRecord.read === inspected.resultId ? 'skipped' : 'pending') : 'skipped',
@@ -288,19 +305,39 @@ export async function collectFileReports({
       let notifyReason = prepared.abandonedUnknown ? '前回の通知処理が中断された' : '';
       let acted = Boolean(prepared.abandonedUnknown);
 
+      const recheckQuiet = async (current, targetSession) => {
+        let fresh;
+        try {
+          fresh = await readOne(targetSession.address);
+        } catch {
+          return { ok: false, skip: false };
+        }
+        const { core, terminal: nowTerminal } = fresh;
+        if (!isStillQuiet(nowTerminal, targetSession) || current.generationRevoked) return { ok: false, skip: true };
+        const seat = seatOf(slug);
+        const node = seen.nodes.get(nowTerminal.address);
+        const conversation = conversationFor(current);
+        if (!isEligibleSeat(current, nowTerminal, { core, seat, limit: node?.limit, conversation })) {
+          return { ok: false, skip: false };
+        }
+        return { ok: true, terminal: nowTerminal };
+      };
+
       if (fileReport.done === 'pending') {
-        const claimedDone = await withNode(slug, () => {
+        const claimedDone = await withNode(slug, async () => {
           const current = readRecord(slug);
           if (!current || current.phase !== 'running' || current.generation !== fileReport.generation) return null;
           if (current.fileReport?.markerId !== fileReport.markerId) return null;
-          if (!isStillQuiet(latest, current.fileReport.session)) {
+          if (current.fileReport.done !== 'pending') return null;
+          const fresh = await recheckQuiet(current, current.fileReport.session);
+          if (fresh.skip) {
             writeRecord({ ...current, fileReport: { ...current.fileReport, done: 'skipped' } });
             return { skipped: true };
           }
-          if (current.fileReport.done !== 'pending') return null;
+          if (!fresh.ok) return null;
           const doneClaim = newId();
           writeRecord({ ...current, fileReport: { ...current.fileReport, done: 'recording', doneClaim, doneClaimedAt: now() } });
-          return { doneClaim };
+          return { doneClaim, terminal: fresh.terminal };
         }, { limit: 2_000 });
 
         if (claimedDone?.skipped) {
@@ -308,7 +345,8 @@ export async function collectFileReports({
         } else if (claimedDone?.doneClaim) {
           acted = true;
           try {
-            const result = await complete(`work:${slug}`, { outcome: 'done', terminal: latest.address, session: fileReport.session });
+            const eventTime = new Date(Number.isFinite(fileReport.eventAt) ? Math.min(fileReport.eventAt, now()) : (fileReport.acceptedAt ?? now()));
+            const result = await complete(`work:${slug}`, { outcome: 'done', terminal: claimedDone.terminal.address, session: fileReport.session, now: eventTime });
             if (Array.isArray(result?.moved)) moved.push(...result.moved);
             await withNode(slug, () => {
               const current = readRecord(slug);
@@ -351,15 +389,21 @@ export async function collectFileReports({
           notifyReason = '親のセッションがない';
         } else {
           const [parent] = parents;
-          const claimed = await withNode(slug, () => {
+          const claimed = await withNode(slug, async () => {
             const current = readRecord(slug);
             if (!current || current.phase !== 'running' || current.generation !== fileReport.generation) return null;
             if (current.fileReport?.markerId !== fileReport.markerId) return null;
-            if (!isStillQuiet(latest, current.fileReport.session) || current.read === fileReport.resultId) {
+            if (current.fileReport.notified !== 'pending') return null;
+            if (current.read === fileReport.resultId) {
               writeRecord({ ...current, fileReport: { ...current.fileReport, notified: 'skipped' } });
               return { skipped: true };
             }
-            if (current.fileReport.notified !== 'pending') return null;
+            const fresh = await recheckQuiet(current, current.fileReport.session);
+            if (fresh.skip) {
+              writeRecord({ ...current, fileReport: { ...current.fileReport, notified: 'skipped' } });
+              return { skipped: true };
+            }
+            if (!fresh.ok) return null;
             const claim = newId();
             writeRecord({ ...current, fileReport: { ...current.fileReport, notified: 'sending', claim, claimedAt: now() } });
             return { claim };

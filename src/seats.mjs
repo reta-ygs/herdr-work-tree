@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_AGENTS, assertAgent, assertModel, buildArguments, choosesSession, detectsSession, holdersOf, isSession, requireProgram, sessionOf, swapCommand } from './agents.mjs';
 import { HctError, notFound, usageError } from './errors.mjs';
+import { hasUnrecordedDone } from './file-report.mjs';
 import { describeFolder } from './folder.mjs';
 import { attachCommand, readAllSessions, readSession, rpc, setLabels } from './hc.mjs';
 import { findTranscript, hasConversation } from './limits.mjs';
@@ -442,12 +443,18 @@ export async function createSeat({ slug, agent: requested, model, cwd, brief, pr
     createNode(slug);
     writeShared(slug, 'brief.md', brief);
     writeShared(slug, 'handoff.md', HANDOFF, { time: UNWRITTEN });
+    const initialSessions = adopted ? { [agent]: adopted.session } : sessionFor(agent);
     const created = newRecord(slug, {
       agent, model: model ?? null, cwd, labels: keptLabels(labels),
-      sessions: adopted ? { [agent]: adopted.session } : sessionFor(agent),
+      sessions: initialSessions,
       previous: adopted ? [adopted.terminal] : [], origins,
       personal: !adopted && personal && (!origins.length || notes.personal),
-      ...(slug !== 'coord' ? { generation: newId(), generationResult: null } : {}),
+      ...(slug !== 'coord' ? {
+        generation: newId(),
+        generationResult: null,
+        generationSession: initialSessions[agent] ?? null,
+        generationRevoked: false,
+      } : {}),
     });
     const passed = notes ? await passOn(created, existing, notes, folder) : '';
     return { all: sessions, handover: passed, record: await launch(created, sessions, { program, resume: Boolean(adopted), prompt }, { config }) };
@@ -606,10 +613,18 @@ export async function replaceAgent(slug, agent, { resume = false, model, force =
         ]);
         await onStep('handoff');
         const { turn = 0 } = after.terminals.find(({ address }) => address === terminal.address) ?? {};
+        const nextSessions = resume ? sessions : { ...withoutSession(sessions, agent), ...sessionFor(agent) };
         next = writeRecord({
           ...next, swap: { ...next.swap, switched: true }, agent, model: wanted.model, phase: 'starting', request: newId(), requested_ms: Date.now(), turn,
-          sessions: resume ? sessions : { ...withoutSession(sessions, agent), ...sessionFor(agent) },
-          ...(slug !== 'coord' ? { generation: newId(), generationResult: currentResultId(slug), fileReport: undefined, observed: undefined } : {}),
+          sessions: nextSessions,
+          ...(slug !== 'coord' ? {
+            generation: newId(),
+            generationResult: currentResultId(slug),
+            generationSession: nextSessions[agent] ?? null,
+            generationRevoked: false,
+            fileReport: undefined,
+            observed: undefined,
+          } : {}),
         });
         await onStep('recorded');
         writeRequest(slug, requestFor(next, { program, resume, prompt: resume ? 'continue' : slug === 'coord' ? 'coordinator' : 'handoff' }));
@@ -671,15 +686,18 @@ export async function restoreSeat(slug, { force = false, unattended = null } = {
         ...describeInterrupted(before),
       ], { isQuiet: isUnattended });
       const { swap: ignored, swapped, terminal, ...rest } = before;
+      const nextSessions = resume ? before.sessions : { ...withoutSession(before.sessions, agent), ...sessionFor(agent) };
       const next = {
         ...rest,
         personal,
         terminal: null,
         previous: [...before.previous, ...(terminal ? [terminal] : [])].slice(-MAX_PREVIOUS),
-        sessions: resume ? before.sessions : { ...withoutSession(before.sessions, agent), ...sessionFor(agent) },
+        sessions: nextSessions,
         ...(slug !== 'coord' ? {
           generation: resume ? before.generation : newId(),
           generationResult: currentResultId(slug),
+          generationSession: resume ? (before.generationSession ?? before.sessions?.[agent] ?? null) : (nextSessions[agent] ?? null),
+          generationRevoked: resume ? Boolean(before.generationRevoked) : false,
           fileReport: undefined,
           observed: undefined,
         } : {}),
@@ -735,6 +753,9 @@ export async function close(slug, { force = false, guard = async () => {} } = {}
     const seat = readSeat(slug);
     if (!force && terminal && record.phase !== 'closing' && seat?.phase !== 'empty' && !['idle', 'done'].includes(terminal.status?.state)) {
       throw new HctError(`${slug} のエージェントは作業を終えていない（${UNFINISHED[terminal.status?.state] ?? '状態不明'}）。打ち切って閉じるなら hct close ${slug} --force`);
+    }
+    if (!force && hasUnrecordedDone(slug, record, terminal)) {
+      throw new HctError(`${slug} の完了報告がまだ記録されていない。hct check を実行してから閉じる`);
     }
     let waits;
     try {

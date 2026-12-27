@@ -136,7 +136,9 @@ function introduction(node, address, { isSeat, listens, childRule, generation })
     '- 外部の出来事を待つときは、ターンを終える前に hct wait で登録する。手順は work-tree スキルにある。',
     ...childRule,
     ...QUESTION_RULES,
-    '- 担当した作業が終わり、ほかが待ち得るときは hct done を実行する。',
+    isSeat && generation
+      ? '- 自分の作業が終わり、ほかが待ち得るときは、report.json に "status":"done" を書く（Issue 全体の完了や監視なし環境では hct done を使う）。'
+      : '- 担当した作業が終わり、ほかが待ち得るときは hct done を実行する。',
     '- マージ・リリース・外部への投稿・削除の前に、その操作について利用者の承認を得る。',
   ];
 }
@@ -227,7 +229,7 @@ export async function currentRole({ isHook = false } = {}) {
   if (isSeat && slug !== 'coord') {
     try {
       const record = readRecord(slug);
-      if (record?.kind === 'seat' && record.phase !== 'closed' && record.launch === terminal.labels['seat.launch'] && samePlace(record.terminal, placeOf(sessions.core, terminal))) {
+      if (record?.kind === 'seat' && record.phase !== 'closed' && !record.generationRevoked && record.launch === terminal.labels['seat.launch'] && samePlace(record.terminal, placeOf(sessions.core, terminal))) {
         generation = record.generation ?? null;
       }
     } catch {

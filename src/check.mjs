@@ -264,7 +264,12 @@ export async function check({ scheduled = false, run, now = Date.now, send = del
   const afterGitHub = async () => {
     await checkGitHub({ began, before, checks, watched, pending, report, scheduled, run, now });
     save();
-    const collected = await collect({ now, deadline: Math.min(now() + DELIVERY_LIMIT_MS, lastStart) });
+    let collected = { entries: [], moved: [] };
+    try {
+      collected = await collect({ now, deadline: Math.min(now() + DELIVERY_LIMIT_MS, lastStart) });
+    } catch {
+      collected = { entries: [], moved: [] };
+    }
     const entries = collected.entries ?? [];
     if (entries.length > 0) report.reports = entries;
     for (const wait of collected.moved ?? []) {

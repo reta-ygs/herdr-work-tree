@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import { buildArguments } from '../src/agents.mjs';
 import { buildBoard } from '../src/board.mjs';
 import {
-  collectFileReports, DONE_CLAIM_STALE_MS, inspectFileReport, isEligibleSeat, MARKER_FILE, MAX_MARKER_BYTES, parentNotice, parseMarker, SEND_CLAIM_STALE_MS, turnFloor,
+  collectFileReports, DONE_CLAIM_STALE_MS, hasUnrecordedDone, inspectFileReport, isEligibleSeat, MARKER_FILE, MAX_MARKER_BYTES, parentNotice, parseMarker, SEND_CLAIM_STALE_MS, turnFloor,
 } from '../src/file-report.mjs';
 import { createNode, newRecord, readRecord, reportOf, sharedFile, writeRecord, writeShared } from '../src/nodes.mjs';
 import { describeRole } from '../src/role.mjs';
@@ -489,6 +489,233 @@ test('buildArguments and describeRole include generation marker guidance for sea
   });
   const seatRole = describeRole(board, 't2', { isSeat: true, generation: GEN });
   assert.match(seatRole, new RegExp(`report\\.json[^\\n]*"generation":"${GEN}"`));
+  assert.match(seatRole, /report\.json に "status":"done" を書く/);
+  assert.doesNotMatch(seatRole, /担当した作業が終わり、ほかが待ち得るときは hct done を実行する/);
+  const legacySeatRole = describeRole(board, 't2', { isSeat: true });
+  assert.match(legacySeatRole, /担当した作業が終わり、ほかが待ち得るときは hct done を実行する/);
   const coordRole = describeRole(board, 't1', { isSeat: true, generation: GEN });
   assert.doesNotMatch(coordRole, /report\.json/);
+});
+
+test('conversation change revokes generation eligibility even after sessions map updates', async () => {
+  const slug = 'revoked-conv';
+  createNode(slug);
+  const t1 = new Date(BASE_MS + 1_000);
+  const t2 = new Date(BASE_MS + 2_000);
+  const record = makeRecord(slug, {
+    agent: 'claude',
+    sessions: { claude: 'sess-new' },
+    generationSession: 'sess-old',
+    terminal: { core: 'core-1', address: 't30', created_ms: BASE_MS },
+  });
+  writeRecord(record);
+  writeShared(slug, 'result.md', '旧会話の結果\n', { time: t1 });
+  writeShared(slug, MARKER_FILE, JSON.stringify({ version: 1, status: 'done', generation: GEN }), { time: t2 });
+
+  const terminal = makeTerminal(slug, { address: 't30', pid: 6000, status: { app: 'claude', state: 'idle' } });
+  const parent = makeParent();
+  assert.equal(isEligibleSeat(record, terminal, { core: 'core-1', seat: makeSeat({ pid: 6000 }), conversation: { session: 'sess-new' } }), false);
+  assert.equal(isEligibleSeat({ ...record, generationRevoked: true }, terminal, { core: 'core-1', seat: makeSeat({ pid: 6000 }), conversation: { session: 'sess-old' } }), false);
+
+  let completed = 0;
+  let sent = 0;
+  await collectFileReports({
+    isRunning: async () => true,
+    readAll: async () => ({ core: 'core-1', terminals: [parent, terminal] }),
+    readOne: async address => ({ core: 'core-1', terminal: [parent, terminal].find(t => t.address === address) }),
+    seatOf: () => makeSeat({ pid: 6000 }),
+    conversationFor: () => ({ session: 'sess-new' }),
+    complete: async () => { completed += 1; return { moved: [], refused: [] }; },
+    send: async () => { sent += 1; return { state: 'sent', reason: '' }; },
+  });
+  assert.deepEqual([completed, sent], [0, 0]);
+});
+
+test('collectFileReports passes marker timestamp to completeWork across retries', async () => {
+  const slug = 'marker-time';
+  createNode(slug);
+  const markerMs = BASE_MS + 2_000;
+  writeRecord(makeRecord(slug, {
+    agent: 'agy',
+    sessions: {},
+    terminal: { core: 'core-1', address: 't31', created_ms: BASE_MS },
+  }));
+  writeShared(slug, 'result.md', '時刻固定テスト\n', { time: new Date(BASE_MS + 1_000) });
+  writeShared(slug, MARKER_FILE, JSON.stringify({ version: 1, status: 'done', generation: GEN }), { time: new Date(markerMs) });
+
+  const parent = makeParent();
+  const terminal = makeTerminal(slug, { address: 't31', pid: 6100, status: { app: 'antigravity', state: 'idle' } });
+  const seenTimes = [];
+  let failOnce = true;
+  const runAt = at => collectFileReports({
+    now: () => at,
+    isRunning: async () => true,
+    readAll: async () => ({ core: 'core-1', terminals: [parent, terminal] }),
+    readOne: async address => ({ core: 'core-1', terminal: [parent, terminal].find(t => t.address === address) }),
+    seatOf: () => makeSeat({ pid: 6100 }),
+    conversationFor: () => null,
+    complete: async (_ref, opts) => {
+      seenTimes.push(opts.now.getTime());
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('store unavailable');
+      }
+      return { moved: [], refused: [] };
+    },
+    send: async () => ({ state: 'sent', reason: '' }),
+  });
+
+  await runAt(markerMs + 60_000);
+  assert.equal(readRecord(slug).fileReport.done, 'pending');
+  assert.equal(readRecord(slug).fileReport.eventAt, markerMs);
+  await runAt(markerMs + 180_000);
+  assert.equal(readRecord(slug).fileReport.done, 'done');
+  assert.deepEqual(seenTimes, [markerMs, markerMs]);
+});
+
+test('unreadable shared directory on one seat does not block other seats', async () => {
+  const brokenSlug = 'broken-perm';
+  const goodSlug = 'good-peer';
+  createNode(brokenSlug);
+  createNode(goodSlug);
+  const t1 = new Date(BASE_MS + 1_000);
+  const t2 = new Date(BASE_MS + 2_000);
+  writeRecord(makeRecord(brokenSlug, {
+    agent: 'agy',
+    sessions: {},
+    terminal: { core: 'core-1', address: 't32', created_ms: BASE_MS },
+  }));
+  writeRecord(makeRecord(goodSlug, {
+    agent: 'agy',
+    sessions: {},
+    terminal: { core: 'core-1', address: 't33', created_ms: BASE_MS },
+  }));
+  writeShared(goodSlug, 'result.md', '正常席の結果\n', { time: t1 });
+  writeShared(goodSlug, MARKER_FILE, JSON.stringify({ version: 1, status: 'report', generation: GEN }), { time: t2 });
+
+  const parent = makeParent();
+  const brokenTerminal = makeTerminal(brokenSlug, { address: 't32', pid: 6200, status: { app: 'antigravity', state: 'idle' } });
+  const goodTerminal = makeTerminal(goodSlug, { address: 't33', pid: 6300, status: { app: 'antigravity', state: 'idle' } });
+  const brokenDir = path.dirname(sharedFile(brokenSlug, MARKER_FILE));
+  fs.chmodSync(brokenDir, 0o000);
+  try {
+    const sentTo = [];
+    const collected = await collectFileReports({
+      isRunning: async () => true,
+      readAll: async () => ({ core: 'core-1', terminals: [parent, brokenTerminal, goodTerminal] }),
+      readOne: async address => ({ core: 'core-1', terminal: [parent, brokenTerminal, goodTerminal].find(t => t.address === address) }),
+      seatOf: slug => makeSeat({ pid: slug === brokenSlug ? 6200 : 6300 }),
+      conversationFor: () => null,
+      complete: async () => ({ moved: [], refused: [] }),
+      send: async (_parent, slug) => { sentTo.push(slug); return { state: 'sent', reason: '' }; },
+    });
+    assert.deepEqual(sentTo, [goodSlug]);
+    assert.ok(collected.entries.some(entry => entry.slug === goodSlug && entry.notified === 'sent'));
+  } finally {
+    fs.chmodSync(brokenDir, 0o700);
+  }
+});
+
+test('rechecks live child state before claiming done and before sending parent notice', async () => {
+  const doneSlug = 'recheck-done';
+  const notifySlug = 'recheck-notify';
+  createNode(doneSlug);
+  createNode(notifySlug);
+  const t1 = new Date(BASE_MS + 1_000);
+  const t2 = new Date(BASE_MS + 2_000);
+  writeRecord(makeRecord(doneSlug, {
+    agent: 'agy',
+    sessions: {},
+    terminal: { core: 'core-1', address: 't34', created_ms: BASE_MS },
+  }));
+  writeShared(doneSlug, 'result.md', '完了直前変化\n', { time: t1 });
+  writeShared(doneSlug, MARKER_FILE, JSON.stringify({ version: 1, status: 'done', generation: GEN }), { time: t2 });
+
+  const parent = makeParent();
+  const doneIdle = makeTerminal(doneSlug, { address: 't34', pid: 6400, turn: 1, status: { app: 'antigravity', state: 'idle' } });
+  const doneMoved = makeTerminal(doneSlug, { address: 't34', pid: 6400, turn: 2, status: { app: 'antigravity', state: 'idle' } });
+
+  let doneReads = 0;
+  let doneCompleted = 0;
+  let doneSent = 0;
+  await collectFileReports({
+    isRunning: async () => true,
+    readAll: async () => ({ core: 'core-1', terminals: [parent, doneIdle] }),
+    readOne: async address => {
+      if (address === 't34') {
+        doneReads += 1;
+        return { core: 'core-1', terminal: doneReads === 1 ? doneIdle : doneMoved };
+      }
+      return { core: 'core-1', terminal: parent };
+    },
+    seatOf: () => makeSeat({ pid: 6400 }),
+    conversationFor: () => null,
+    complete: async () => { doneCompleted += 1; return { moved: [], refused: [] }; },
+    send: async () => { doneSent += 1; return { state: 'sent', reason: '' }; },
+  });
+  assert.deepEqual([doneCompleted, doneSent], [0, 0]);
+  assert.equal(readRecord(doneSlug).fileReport.done, 'skipped');
+  assert.equal(readRecord(doneSlug).fileReport.notified, 'skipped');
+
+  writeRecord(makeRecord(notifySlug, {
+    agent: 'agy',
+    sessions: {},
+    terminal: { core: 'core-1', address: 't35', created_ms: BASE_MS },
+  }));
+  writeShared(notifySlug, 'result.md', '通知直前変化\n', { time: t1 });
+  writeShared(notifySlug, MARKER_FILE, JSON.stringify({ version: 1, status: 'done', generation: GEN }), { time: t2 });
+
+  const notifyIdle = makeTerminal(notifySlug, { address: 't35', pid: 6450, turn: 1, status: { app: 'antigravity', state: 'idle' } });
+  const notifyMoved = makeTerminal(notifySlug, { address: 't35', pid: 6450, turn: 2, status: { app: 'antigravity', state: 'idle' } });
+
+  let notifyReads = 0;
+  let notifyCompleted = 0;
+  let notifySent = 0;
+  await collectFileReports({
+    isRunning: async () => true,
+    readAll: async () => ({ core: 'core-1', terminals: [parent, notifyIdle] }),
+    readOne: async address => {
+      if (address === 't35') {
+        notifyReads += 1;
+        return { core: 'core-1', terminal: notifyReads <= 2 ? notifyIdle : notifyMoved };
+      }
+      return { core: 'core-1', terminal: parent };
+    },
+    seatOf: () => makeSeat({ pid: 6450 }),
+    conversationFor: () => null,
+    complete: async () => { notifyCompleted += 1; return { moved: [], refused: [] }; },
+    send: async () => { notifySent += 1; return { state: 'sent', reason: '' }; },
+  });
+  assert.equal(notifyCompleted, 1);
+  assert.equal(notifySent, 0);
+  assert.equal(readRecord(notifySlug).fileReport.done, 'done');
+  assert.equal(readRecord(notifySlug).fileReport.notified, 'skipped');
+});
+
+test('hasUnrecordedDone blocks premature close after hct result until hct check records done', () => {
+  const slug = 'early-close';
+  createNode(slug);
+  const t1 = new Date(BASE_MS + 1_000);
+  const t2 = new Date(BASE_MS + 2_000);
+  const record = makeRecord(slug, {
+    agent: 'agy',
+    sessions: {},
+    terminal: { core: 'core-1', address: 't36', created_ms: BASE_MS },
+  });
+  writeRecord(record);
+  writeShared(slug, 'result.md', '早期クローズ防止\n', { time: t1 });
+  writeShared(slug, MARKER_FILE, JSON.stringify({ version: 1, status: 'done', generation: GEN }), { time: t2 });
+  const terminal = makeTerminal(slug, { address: 't36', pid: 6500, turn: 1, status: { app: 'antigravity', state: 'idle' } });
+  const inspected = inspectFileReport(slug, record, terminal);
+  assert.equal(inspected.state, 'ready');
+
+  const afterRead = { ...record, read: inspected.resultId };
+  assert.equal(hasUnrecordedDone(slug, afterRead, terminal), true);
+  assert.equal(hasUnrecordedDone(slug, { ...afterRead, fileReport: { markerId: inspected.markerId, done: 'pending' } }, terminal), true);
+  assert.equal(hasUnrecordedDone(slug, { ...afterRead, fileReport: { markerId: inspected.markerId, done: 'recording' } }, terminal), true);
+  assert.equal(hasUnrecordedDone(slug, { ...afterRead, fileReport: { markerId: inspected.markerId, done: 'done' } }, terminal), false);
+  assert.equal(hasUnrecordedDone(slug, { ...afterRead, generationRevoked: true }, terminal), false);
+
+  writeShared(slug, MARKER_FILE, JSON.stringify({ version: 1, status: 'report', generation: GEN }), { time: new Date(BASE_MS + 3_000) });
+  assert.equal(hasUnrecordedDone(slug, afterRead, terminal), false);
 });

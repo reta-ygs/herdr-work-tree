@@ -59,9 +59,16 @@ function refreshed(record, terminal, core) {
     const taken = swap?.switched ? { ...rest, swapped: { ...swap, request: record.request } } : record;
     const base = isStarted ? { ...taken, phase: 'running' } : record;
     const observed = nextObserved(base, terminal);
+    const generationSession = base.generation
+      ? (base.generationSession ?? session ?? null)
+      : base.generationSession;
+    const generationRevoked = Boolean(base.generationRevoked)
+      || Boolean(base.generation && base.generationSession && session && base.generationSession !== session);
     return {
       ...base,
       ...(observed !== undefined ? { observed } : {}),
+      ...(generationSession !== undefined ? { generationSession } : {}),
+      ...(generationRevoked ? { generationRevoked: true } : {}),
       labels,
       sessions: session ? { ...record.sessions, [record.agent]: session } : record.sessions,
     };
