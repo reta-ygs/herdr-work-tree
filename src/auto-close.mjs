@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import { detectsSession, holdersOf, isSession, locate } from './agents.mjs';
 import { buildBoard } from './board.mjs';
-import { findSharers, inspectNow, isClosable, isCoordinator, jobsIn, judge } from './closing.mjs';
-import { compareIdentity, compareJobs } from './end.mjs';
+import { compareIdentity, compareJobs, findSharers, inspectNow, isClosable, isCoordinator, jobsIn, judge } from './closing.mjs';
 import { HctError } from './errors.mjs';
 import { hasUnrecordedDone } from './file-report.mjs';
 import { coreIsRunning, currentFolders, readAllSessions } from './hc.mjs';

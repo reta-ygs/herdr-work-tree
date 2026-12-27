@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { autoCloseCompleted, evaluateAutoClose } from '../src/auto-close.mjs';
 import { buildBoard } from '../src/board.mjs';
+import { check } from '../src/check.mjs';
 import { withLock } from '../src/lock.mjs';
 import { newRecord, reportOf, writeRecord, writeShared } from '../src/nodes.mjs';
 import { describeNodes, findLost, isAutomatic } from '../src/observe.mjs';
@@ -610,5 +611,35 @@ test('autoCloseCompleted supports dry-run, rejects mid-flight state changes, and
     if (prevClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = prevClaude;
     process.env.PATH = prevPath;
+  }
+});
+
+test('auto-close respects closing permission import boundaries and check JSON compatibility', async () => {
+  const srcDir = path.join(import.meta.dirname, '../src');
+  const sources = fs.readdirSync(srcDir).filter(name => name.endsWith('.mjs')).map(name => [name, fs.readFileSync(path.join(srcDir, name), 'utf8')]);
+  const having = pattern => sources.filter(([, text]) => pattern.test(text)).map(([name]) => name);
+  assert.deepEqual(having(/from '\.\/end\.mjs'|import\('\.\/end\.mjs'\)/), ['view.mjs']);
+  assert.deepEqual(having(/terminal\.kill/), ['end.mjs', 'seats.mjs']);
+
+  const stateDir = path.join(work, 'state-check-json');
+  const prevState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = stateDir;
+  try {
+    const baseOpts = {
+      now: () => NOW,
+      list: async () => [],
+      send: async () => [],
+      restore: async () => ({ results: [], ready: null, restored: null }),
+      collect: async () => ({ entries: [], moved: [] }),
+    };
+    const none = await check({ ...baseOpts, autoClose: async () => ({ enabled: false, released: [] }) });
+    assert.deepEqual(none, { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], error: null });
+    assert.equal(Object.hasOwn(none, 'released'), false);
+
+    const some = await check({ ...baseOpts, autoClose: async () => ({ enabled: true, released: [{ slug: 'shop-api' }] }) });
+    assert.deepEqual(some, { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], released: ['shop-api'], error: null });
+  } finally {
+    if (prevState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prevState;
   }
 });

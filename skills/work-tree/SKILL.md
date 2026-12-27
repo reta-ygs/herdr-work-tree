@@ -32,14 +32,14 @@ It has no Linear access, so it cannot know the project, or an issue the branch d
 If you have a Linear connector, look the issue up when you start and record what you found:
 
 ```sh
-hct link "$HC_TERMINAL_ID" --issue TSK-711 --project "Billing revamp"
+hct link "$HC_TERMINAL_ID" --url https://linear.app/acme/issue/TSK-711 --url https://linear.app/acme/project/billing-revamp-0123456789ab
 ```
 
 - Record only what you looked up or the user told you. Do not guess a project.
-- `--pr`, `--issue` and `--project` can repeat and accept URLs. Manual links replace the detected ones of the same kind, so add `--pr` only when detection is wrong or the PR is on another branch.
-- When you move to another issue, drop the old link: `--remove TSK-711`, or `--remove issue` for all of them.
+- `--url` can repeat and accepts `https://` URLs for PRs, Linear issues and projects, Slack channels or threads, and other pages. Each URL keeps its exact destination (including queries and anchors), is stored separately from branch auto-detection, and overrides inherited parent URLs while being removed individually.
+- When you move to another issue or drop a link, remove it with `--remove <URL>` or `--remove url` for all registered URLs (legacy saved links also accept `--remove TSK-711` or `--remove issue` / `pr` / `project`).
 - Child sessions without their own links show their parent's, so link the parent when the whole branch of the tree shares an issue.
-- `hct ls --issue TSK-711` (also `--pr`, `--project`) finds the sessions that work on something. A trailing `?` marks a guess from the branch name or the PR body, and `↑` a link inherited from the parent.
+- `hct ls --issue TSK-711` (also `--pr`, `--project`, `--url`) finds the sessions that work on something. A trailing `?` marks a guess from the branch name or the PR body, and `↑` a link inherited from the parent.
 
 ## When you ask the user something
 
@@ -132,7 +132,7 @@ You may have children of your own: start them with `hct run` as described in the
 ## Running other agents
 
 ```sh
-hct run shop-api --agent codex --cwd <worktree> --brief /tmp/brief.md --issue TSK-1234 --title "Add closing dates to the billing API"
+hct run shop-api --agent codex --cwd <worktree> --brief /tmp/brief.md --url https://linear.app/acme/issue/TSK-1234 --title "Add closing dates to the billing API"
 hct next                       # wait up to 100 seconds for news from your children
 hct why shop-api               # why it stopped, the reset time, and the commands that apply
 hct result shop-api            # read its result; this marks it as read

@@ -3,7 +3,7 @@ import { currentFolders } from './hc.mjs';
 import { responsibleFor, slugInRef } from './dependencies.mjs';
 import { issueInRef, kindOf } from './kinds.mjs';
 import { GROUPS, REPORTED, shortRef } from './entries.mjs';
-import { isTrusted, ownPullRequests, workspaceOf } from './links.mjs';
+import { isTrusted, ownIssues, ownPullRequests, workspaceOf } from './links.mjs';
 import { sliceOf } from './nodes.mjs';
 import { jobsOf } from './resume.mjs';
 import { clean } from './text.mjs';
@@ -18,10 +18,28 @@ const MAX_NAMES = 3;
 const INSPECT_LIMIT_MS = 10_000;
 const ENDED = { MERGED: 'マージ済み', CLOSED: 'クローズ済み' };
 const LOOKING = ['pending', 'unchecked'];
+const BUSY_STATES = { working: '作業中', blocked: '許可か質問への回答待ち', error: 'エラーで停止中' };
 
 export const isIdleAgent = node => Boolean(node?.agent) && ['idle', 'done'].includes(node.status);
 export const isCoordinator = node => node?.role === 'coordinator' || node?.slug === 'coord';
 export const isClosable = (node, self = process.env.HC_TERMINAL_ID) => isIdleAgent(node) && !isCoordinator(node) && node.address !== self;
+
+export function compareIdentity(before, after) {
+  const differs = (...names) => names.some(name => before[name] !== after[name]);
+  if (differs('core', 'address', 'created_ms')) return ['セッションが別のものになった'];
+  return [
+    ...(differs('agent', 'app', 'pid', 'isSeat') ? ['エージェントが入れ替わった'] : []),
+    ...(differs('session') ? ['会話が変わった'] : []),
+    ...(before.state !== after.state && BUSY_STATES[after.state] ? [`エージェントが${BUSY_STATES[after.state]}になった`] : differs('state', 'turn', 'changed') ? ['確認の画面を開いた後に、エージェントが動いた'] : []),
+    ...(differs('slug', 'cwd') ? ['名前かフォルダーが変わった'] : []),
+  ];
+}
+
+export function compareJobs(before, after) {
+  if (before && !after) return ['動いているプロセスを確認できない'];
+  const keys = jobs => (jobs ?? []).map(({ pid, start }) => `${pid}:${start}`).sort().join();
+  return keys(before) === keys(after) ? [] : ['動いているプロセスが入れ替わった'];
+}
 
 const named = list => `${list.slice(0, MAX_NAMES).join('、')}${list.length > MAX_NAMES ? `、ほか ${list.length - MAX_NAMES}件` : ''}`;
 const prName = ({ ref }) => `PR ${shortRef(`pr:${clean(ref)}`)}`;
@@ -51,7 +69,7 @@ function issueReport(node, link, reports) {
 function reportedDone(node, reports) {
   const own = node.slug && reports.find(({ ref }) => ref === `work:${node.slug}`);
   if (own && (own.time >= node.created || isHere(node, own.session))) return { done: own.outcome === 'done' ? own : null };
-  const issues = node.links.issue.filter(({ source }) => source !== 'inherited');
+  const issues = ownIssues(node);
   if (issues.length === 0 || issues.some(({ candidate }) => candidate)) return {};
   const found = issues.map(link => issueReport(node, link, reports));
   if (found.some(({ isVague }) => isVague)) return { isVague: true };

@@ -436,7 +436,7 @@ export function earlierPlaces(slug, place) {
   return found && samePlace(found.current, place) ? found.previous : [];
 }
 
-const KEPT_LABEL = /^(?:tree\.(?:slug|parent|role|title)|wait\.subject|link\.(?:pr|issue|project))$/;
+const KEPT_LABEL = /^(?:tree\.(?:slug|parent|role|title)|wait\.subject|link\.(?:pr|issue|project|url))$/;
 export const keptLabels = labels => Object.fromEntries(Object.entries(labels ?? {}).filter(([name, value]) => KEPT_LABEL.test(name) && value));
 
 export const isLive = (record, core, terminals) => terminals.some(terminal => terminal.state === 'live'

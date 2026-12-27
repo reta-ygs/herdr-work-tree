@@ -88,11 +88,10 @@ test('terminals without links, pipes and the switch get plain text', () => {
 });
 
 test('an issue linked by address keeps its workspace in a label older versions can read', () => {
-  const labels = options => editLinks({ labels: options.before ?? {} }, options)['link.issue'];
-  assert.equal(labels({ issue: ['https://linear.app/Acme/issue/tsk-711/title'] }), 'https://linear.app/acme/issue/TSK-711');
-  assert.equal(labels({ before: { 'link.issue': 'TSK-711,OPS-1' }, issue: ['https://linear.app/acme/issue/TSK-711'] }), 'https://linear.app/acme/issue/TSK-711,OPS-1');
-  assert.equal(labels({ before: { 'link.issue': 'https://linear.app/acme/issue/TSK-711' }, issue: ['TSK-711'] }), 'https://linear.app/acme/issue/TSK-711');
-  assert.equal(labels({ before: { 'link.issue': 'https://linear.app/acme/issue/TSK-711,OPS-1' }, remove: ['TSK-711'] }), 'OPS-1');
+  const labels = options => editLinks({ labels: options.before ?? {} }, options);
+  assert.equal(labels({ url: ['https://linear.app/Acme/issue/tsk-711/title'] })['link.url'], 'https://linear.app/Acme/issue/tsk-711/title');
+  assert.equal(labels({ before: { 'link.issue': 'TSK-711,OPS-1' }, url: ['https://linear.app/acme/issue/TSK-711'] })['link.url'], 'https://linear.app/acme/issue/TSK-711');
+  assert.equal(labels({ before: { 'link.issue': 'https://linear.app/acme/issue/TSK-711,OPS-1' }, remove: ['TSK-711'] })['link.issue'], 'OPS-1');
   assert.deepEqual(readLinks({ labels: { 'link.issue': 'TSK-1' } }, 'issue'), [{ ref: 'TSK-1', url: null }]);
   assert.deepEqual(parseLink('issue', 'https://linear.app/acme/issue/TSK-1/x'), { ref: 'TSK-1', url: 'https://linear.app/acme/issue/TSK-1' });
   assert.deepEqual(issuesInText('https://linear.app/Acme/issue/TSK-1 linear.app/beta/issue/OPS-2/x').workspaces, ['acme/TSK', 'beta/OPS']);
@@ -100,15 +99,15 @@ test('an issue linked by address keeps its workspace in a label older versions c
 
 test('issues with the same key in two workspaces are kept apart', () => {
   const [acme, beta] = ['acme', 'beta'].map(workspace => `https://linear.app/${workspace}/issue/TSK-7`);
-  const labels = (before, options) => editLinks({ labels: { 'link.issue': before } }, options)['link.issue'];
+  const labels = (before, options) => editLinks({ labels: { 'link.issue': before } }, options);
   const urls = value => readLinks({ labels: { 'link.issue': value } }, 'issue').map(({ url }) => url);
-  assert.equal(labels('', { issue: [acme, beta] }), `${acme},${beta}`);
-  assert.equal(labels(beta, { issue: [acme] }), `${beta},${acme}`);
+  assert.equal(labels('', { url: [acme, beta] })['link.url'], `${acme},${beta}`);
+  assert.equal(labels(beta, { url: [acme] })['link.url'], acme);
   assert.deepEqual(urls(`${acme},${beta}`), [acme, beta]);
   assert.deepEqual(urls(`TSK-7,${acme}`), [acme]);
   assert.deepEqual(urls(`TSK-7,${acme},${beta}`), [null, acme, beta]);
-  assert.equal(labels(`${acme},${beta}`, { remove: [acme] }), beta);
-  assert.equal(labels(`TSK-7,${acme},${beta}`, { remove: [acme] }), `TSK-7,${beta}`);
+  assert.equal(labels(`${acme},${beta}`, { remove: [acme] })['link.issue'], beta);
+  assert.equal(labels(`TSK-7,${acme},${beta}`, { remove: [acme] })['link.issue'], `TSK-7,${beta}`);
   assert.throws(() => labels(`${acme},${beta}`, { remove: ['TSK-7'] }), /URL で指定する/);
 });
 

@@ -4,14 +4,19 @@ import { conditionLeaves, issueInRef, issueKey, requirePullRequest } from './kin
 import { clean, fit } from './text.mjs';
 import { TITLE_LABEL, parseTitle } from './titles.mjs';
 
-export const LINK_KINDS = ['pr', 'issue', 'project'];
-export const KIND_NAMES = { pr: 'PR', issue: 'Issue', project: 'プロジェクト' };
+export const LINK_KINDS = ['pr', 'issue', 'project', 'url'];
+export const KIND_NAMES = { pr: 'PR', issue: 'Issue', project: 'プロジェクト', url: 'URL' };
 const MAX_PROJECT = 200;
+const MAX_URL = 2_000;
 const PROJECT_WIDTH = 20;
+const URL_WIDTH = 28;
 
 const PROJECT_URL = /^(?:https?:\/\/)?linear\.app\/([^/\s]+)\/project\/([^/?#\s]+)(?:[/?#].*)?$/i;
 const ISSUE_URL = /^(?:https?:\/\/)?linear\.app\/([a-z0-9][a-z0-9-]*)\/issue\/([a-z][a-z0-9]{0,6}-[1-9][0-9]{0,5})(?:[/?#].*)?$/i;
 const PROJECT_ID = /-?([0-9a-f]{12})$/;
+const RAW_CONTROL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u;
+const SECRET_PARAM = /^(?:token|access_token|id_token|refresh_token|api_?key|key|secret|password|passwd|pwd|auth|authorization|sig|signature|credential|session|cookie|jwt|bearer|x-amz-signature|x-amz-security-token|x-goog-signature)$/i;
+const SECRET_TOKEN = /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,})/;
 
 const NOT_TEAMS = new Set(`
   AES ALPHA ANSI ARM ASCII BASE BETA BUG CHANGE CLAUDE CODE COMMIT CP CVE CWE DAY DEV EC ED ERR ERROR ES EXIT FEAT FIX
@@ -79,6 +84,40 @@ function decode(text) {
   try { return decodeURIComponent(text); } catch { return text; }
 }
 
+function hasSecretFragment(hash) {
+  if (!hash || !hash.includes('=')) return false;
+  const body = hash.slice(1);
+  const query = body.indexOf('?');
+  const segments = query >= 0 ? [body.slice(0, query), body.slice(query + 1)] : [body];
+  for (const segment of segments) {
+    for (const part of segment.split('&')) {
+      const eq = part.indexOf('=');
+      if (eq <= 0) continue;
+      const key = decode(part.slice(0, eq)).trim();
+      const value = decode(part.slice(eq + 1));
+      if (SECRET_PARAM.test(key) || SECRET_TOKEN.test(value)) return true;
+    }
+  }
+  return false;
+}
+
+function parseGenericUrl(raw) {
+  const value = String(raw ?? '');
+  if (RAW_CONTROL.test(value)) throw usageError('URL に制御文字は使えない');
+  const text = value.replace(/^[ \t]+|[ \t]+$/g, '');
+  if (!text) throw usageError('URL の指定が空');
+  if (text.length > MAX_URL || !URL.canParse(text)) throw usageError(`URL の形式が不正: ${text}`);
+  const parsed = new URL(text);
+  if (parsed.href.length > MAX_URL) throw usageError(`URL は ${MAX_URL} 文字以内にする`);
+  if (parsed.protocol !== 'https:') throw usageError(`URL は https:// で指定する: ${text}`);
+  if (parsed.username || parsed.password) throw usageError('認証情報を含む URL は指定できない');
+  for (const [key, value] of parsed.searchParams) {
+    if (SECRET_PARAM.test(key) || SECRET_TOKEN.test(value)) throw usageError('秘密情報を含み得る URL は指定できない');
+  }
+  if (hasSecretFragment(parsed.hash) || SECRET_TOKEN.test(parsed.href)) throw usageError('秘密情報を含み得る URL は指定できない');
+  return { ref: parsed.href, url: parsed.href };
+}
+
 const parsers = {
   pr(text) {
     const found = requirePullRequest(text);
@@ -104,9 +143,11 @@ const parsers = {
     if (text.length > MAX_PROJECT) throw usageError(`プロジェクト名は ${MAX_PROJECT} 文字以内にする`);
     return { ref: text, url: null };
   },
+  url: parseGenericUrl,
 };
 
 export function parseLink(kind, value) {
+  if (kind === 'url') return parseGenericUrl(value);
   const text = clean(value);
   if (!text) throw usageError(`${KIND_NAMES[kind]}の指定が空`);
   return parsers[kind](text);
@@ -121,11 +162,18 @@ const words = text => folded(text).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|
 const projectId = link => PROJECT_ID.exec(link.url ?? '')?.[1] ?? link.url;
 
 export function sameLink(kind, a, b) {
+  if (kind === 'url') return a.url === b.url;
   if (kind === 'issue' && a.url && b.url) return folded(a.url) === folded(b.url);
   if (kind !== 'project') return folded(a.ref) === folded(b.ref);
   if (a.url && b.url) return projectId(a) === projectId(b);
   const comparable = a.url || b.url ? words : folded;
   return comparable(a.ref) === comparable(b.ref);
+}
+
+export function matchesKind(kind, entry, wanted) {
+  if (kind === 'url') return sameLink('url', entry, wanted);
+  const parsed = entry.url ? readLink(kind, entry.url) : null;
+  return Boolean(parsed && sameLink(kind, parsed, wanted));
 }
 
 const addressesOf = (links, { ref }) => links.filter(link => link.url && folded(link.ref) === folded(ref))
@@ -142,24 +190,33 @@ function unique(kind, given) {
   return links.filter((link, index) => links.findIndex(other => Boolean(other.url) === Boolean(link.url) && sameLink(kind, other, link)) === index);
 }
 
+const decodeUrlPart = part => part.trim().replace(/%2[cC]|%25/g, code => (code === '%25' ? '%' : ','));
+
 export function readLinks(terminal, kind) {
   const value = terminal.labels?.[`link.${kind}`];
   if (!value) return [];
   return unique(kind, String(value).split(',').flatMap(part => {
-    try { return [parseLink(kind, /^https?:/i.test(part.trim()) ? part : decode(part))]; } catch { return []; }
+    try {
+      const raw = kind === 'url' ? decodeUrlPart(part) : /^https?:/i.test(part.trim()) ? part : decode(part);
+      return [parseLink(kind, raw)];
+    } catch {
+      return [];
+    }
   }));
 }
 
 const writeLinks = (kind, links) => links
-  .map(link => (kind !== 'pr' && link.url) || link.ref.replace(/[%,]/g, encodeURIComponent))
+  .map(link => (kind === 'url' ? link.url.replace(/[%,]/g, encodeURIComponent) : (kind !== 'pr' && link.url) || link.ref.replace(/[%,]/g, encodeURIComponent)))
   .join(',');
+
+const REMOVAL_ORDER = ['url', 'pr', 'issue', 'project'];
 
 function removal(current, value) {
   const text = clean(value);
   if (LINK_KINDS.includes(text)) return { kind: text, matches: () => true };
-  for (const kind of LINK_KINDS) {
+  for (const kind of REMOVAL_ORDER) {
     let wanted;
-    try { wanted = parseLink(kind, text); } catch { continue; }
+    try { wanted = parseLink(kind, kind === 'url' ? value : text); } catch { continue; }
     if (kind === 'issue' && !wanted.url && addressesOf(current.issue, wanted).length > 1) {
       throw usageError(`${wanted.ref} は複数のワークスペースにある。URL で指定する`);
     }
@@ -179,10 +236,9 @@ export function editLinks(terminal, options) {
     current[kind] = current[kind].filter(link => !matches(link));
     touched.add(kind);
   }
-  for (const kind of LINK_KINDS) {
-    if (!options[kind]?.length) continue;
-    current[kind] = unique(kind, [...current[kind], ...options[kind].map(value => parseLink(kind, value))]);
-    touched.add(kind);
+  if (options.url?.length) {
+    current.url = unique('url', [...current.url, ...options.url.map(value => parseLink('url', value))]);
+    touched.add('url');
   }
   return {
     ...Object.fromEntries([...touched].map(kind => [`link.${kind}`, writeLinks(kind, current[kind])])),
@@ -210,7 +266,7 @@ function ownLinks(node, fact, teams) {
       ...mentioned.map(ref => ({ ref, url: null, source: 'body', candidate: true })),
     ]);
   }
-  return { pr, issue, project: tag(manual.project, 'manual') };
+  return { pr, issue, project: tag(manual.project, 'manual'), url: tag(manual.url, 'manual') };
 }
 
 function findWorkspaces(nodes, facts, waits) {
@@ -222,6 +278,7 @@ function findWorkspaces(nodes, facts, waits) {
   };
   for (const { manual } of nodes) {
     manual.issue.forEach(({ url }) => addIssue(url));
+    manual.url.forEach(({ url }) => addIssue(url));
     for (const { url } of manual.project) {
       const [, workspace] = PROJECT_URL.exec(url ?? '') ?? [];
       if (workspace) manual.issue.filter(link => !link.url).forEach(({ ref }) => add(workspace, teamOf(ref)));
@@ -248,6 +305,10 @@ export function attachLinks(roots, facts, waits = []) {
   const collect = node => {
     nodes.push(node);
     node.manual.issue.forEach(link => teams.add(teamOf(link.ref)));
+    node.manual.url.forEach(({ url }) => {
+      const issue = readLink('issue', url);
+      if (issue) teams.add(teamOf(issue.ref));
+    });
     node.children.forEach(collect);
   };
   roots.forEach(collect);
@@ -281,6 +342,16 @@ const PR_STATES = { OPEN: '開いている', MERGED: 'マージ済み', CLOSED: 
 
 export const workspaceOf = link => ISSUE_URL.exec(link.url ?? '')?.[1].toLowerCase() ?? null;
 export const ownPullRequests = node => node.links.pr.filter(link => link.source !== 'inherited' && !link.candidate);
+export function ownIssues(node) {
+  const fromIssue = node.links.issue.filter(({ source }) => source !== 'inherited');
+  const fromUrl = node.links.url
+    .filter(({ source }) => source !== 'inherited')
+    .flatMap(link => {
+      const parsed = readLink('issue', link.url);
+      return parsed ? [{ ...parsed, source: link.source, candidate: false }] : [];
+    });
+  return unique('issue', [...fromUrl, ...fromIssue]);
+}
 export const isTrusted = (node, state) => node.lookup.status === 'known' && !(state === 'MERGED' ? node.outdated : node.unconfirmed);
 
 export function endedPullRequest(node) {
@@ -307,6 +378,7 @@ export function linkLines(node, mark = plain) {
     },
     issue: link => mark(clean(link.ref), link.url),
     project: link => mark(clean(link.ref), link.url),
+    url: link => mark(clean(link.ref), link.url),
   };
   return LINK_KINDS.flatMap(kind => {
     const values = node.links[kind].map(link => {
@@ -332,6 +404,7 @@ export function compactLinks(node, kinds = LINK_KINDS, mark = plain) {
     pr: ref => ref.split('/').at(-1),
     issue: ref => ref,
     project: ref => fit(ref, PROJECT_WIDTH),
+    url: ref => fit(ref.replace(/^https:\/\//, ''), URL_WIDTH),
   };
   return [...kinds.map(kind => {
     const links = node.links[kind];
@@ -379,5 +452,11 @@ export function parseFilters(options) {
   return Object.keys(filters).length > 0 ? filters : null;
 }
 
-export const matchesFilters = (filters, links) => Object.entries(filters)
-  .every(([kind, wanted]) => links[kind].some(link => wanted.some(other => sameLink(kind, link, other))));
+export const matchesFilters = (filters, links) => Object.entries(filters).every(([kind, wanted]) => {
+  if (kind === 'url') {
+    return wanted.some(other => links.url.some(link => sameLink('url', link, other))
+      || ['pr', 'issue', 'project'].some(legacy => links[legacy].some(link => link.url && sameLink('url', { url: link.url }, other))));
+  }
+  return wanted.some(other => links[kind].some(link => sameLink(kind, link, other))
+    || links.url.some(link => matchesKind(kind, link, other)));
+});
