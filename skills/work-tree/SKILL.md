@@ -77,9 +77,11 @@ hct wait release-pr org/repo#130 --then "Verify the deployed version"
 hct wait release-tag org/repo@v1.4.0 --then "Update the consumer to v1.4.0"
 hct wait slack https://example.slack.com/archives/C0123ABC/p1700000000123456 --then "Reflect the reply in the API design"
 hct wait time "明日 9:00" --resume --then "Check the nightly batch result; if it failed, report the cause"
+hct wait time "9:00" --every weekdays --resume --then "Check open PRs and CI before standup"
 ```
 
 - When the user says "resume tomorrow at 9" or "look again in 3 hours", register a `time` wait with `--resume`. `<when>` is `"2026-12-28 10:00"`, `"2026-12-28T10:00+09:00"`, `10:00` (the next one), `"今日/明日/明後日 9:00"`, `"tomorrow 9:00"`, or `90m` / `3h` / `2d`, in the time zone of this host. Tell the user the resolved time it prints; if it is not what they meant, run the `hct cancel` it prints and register again.
+- Add `--every <period>` (`daily` / `毎日`, `weekdays` / `平日`, `weekly` / `毎週`, or `<N>m` / `<N>h` / `<N>d` up to 90 days) to make a recurring schedule on the same session without creating new sessions or waits on each run. After finishing a run, execute `hct ok <id> --done` to advance to the next occurrence; execute `hct cancel <id>` to stop it permanently. While the previous run is still triggered (or its delivery is unknown), the next occurrence does not overlap, and missed cycles coalesce into one run.
 - Use `time` only when the clock is really what you wait for. For a PR, CI or a release, wait for that instead of guessing how long it takes.
 - A `time` wait fires once, up to about two minutes late, or later if this host was down. The notice gives the planned time, the actual time and the delay. Check what changed in the meantime before you act.
 - GitHub waits (`pr`, `ci`, `release-pr`, `release-tag`) are checked about every two minutes and move to "ready to resume" by themselves.

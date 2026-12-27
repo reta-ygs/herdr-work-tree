@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HctError, notFound, usageError } from './errors.mjs';
-import { KINDS, conditionLeaves, dueOf, endingsOf, expand, issueInRef, kindOf, sameWork } from './kinds.mjs';
+import { KINDS, conditionLeaves, dueOf, endingsOf, expand, isRecurringTime, issueInRef, kindOf, sameWork, scheduleOf } from './kinds.mjs';
 import { withLock } from './lock.mjs';
 import { query, surql, transaction } from './surreal.mjs';
 import { clean } from './text.mjs';
-import { formatWhen } from './time.mjs';
+import { formatWhen, nextOccurrence } from './time.mjs';
 
 export const MAX_TEXT = 4_000;
 const MAX_REPORTS = 500;
@@ -15,7 +15,7 @@ const MAX_REPORTS = 500;
 export const owner = () => process.env.HCT_OWNER || os.userInfo().username;
 
 const refuseWatch = wait => {
-  if (wait.recurring === true) throw new HctError('継続監視（recurring）の待ちは hct ok で扱えない');
+  if (wait.recurring === true && !isRecurringTime(wait)) throw new HctError('継続監視（recurring）の待ちは hct ok で扱えない');
 };
 
 export function changeFile(env = process.env) {
@@ -48,8 +48,8 @@ function limited(name, value) {
 const sessionTarget = slug => `session:${slug}`;
 export const targetOf = ({ slug, terminal }) => (slug ? sessionTarget(slug) : `terminal:${terminal}`);
 
-export function buildWait({ kind, reference, instruction, slug, terminal, title, url, subject, resume = false, merged = false, options = [], destination, origin, now = new Date() }) {
-  const target = expand(kind, reference, { merged, now: now.getTime() });
+export function buildWait({ kind, reference, instruction, slug, terminal, title, url, subject, resume = false, merged = false, every = undefined, options = [], destination, origin, now = new Date() }) {
+  const target = expand(kind, reference, { merged, every, now: now.getTime() });
   const then = limited('--then', instruction ?? '');
   if (!then) throw usageError('--then "<再開時にすること>" は必須');
   if (!slug && !terminal) throw usageError('hc の外で登録するときは --slug でノードを指定する');
@@ -62,7 +62,7 @@ export function buildWait({ kind, reference, instruction, slug, terminal, title,
     subject: subject || `work:${place}`,
     actor: 'agent',
     state: 'waiting',
-    recurring: false,
+    recurring: Boolean(target.schedule),
     visibility: 'private',
     waiting_for: target.waitingFor,
     then: { mode: resume ? 'propose' : 'notify', instruction: then, target: targetOf({ slug, terminal }) },
@@ -77,6 +77,7 @@ export function buildWait({ kind, reference, instruction, slug, terminal, title,
       url: url ?? target.url ?? undefined,
       github: target.github,
       slack: target.slack,
+      schedule: target.schedule ?? undefined,
       resume: resume ? { state: 'pending' } : undefined,
       destination: destination ?? undefined,
       origin: origin ?? undefined,
@@ -99,16 +100,20 @@ function reportsOf(ref) {
 export const registerWork = (wait, ref, { again = false } = {}) => withWorkLock(ref, () => register(wait, { finishedRef: again ? null : ref }));
 
 export async function register(wait, { finishedRef = null, earlier = [] } = {}) {
-  const { kind, destination, conversation } = wait.ext;
+  const { kind, destination, conversation, schedule } = wait.ext;
   const { instruction, target, mode } = wait.then;
   const places = earlier.map(({ core, address: terminal, created_ms: created }) => ({ core, terminal, created_ms: created }));
   const identity = createHash('sha256').update(JSON.stringify([
     wait.owner, target, kind, wait.waiting_for, instruction, mode, destination,
+    ...(wait.recurring ? [true, schedule ?? null] : []),
   ])).digest('hex');
+  const recurringFilter = wait.recurring
+    ? surql` AND recurring = true AND ext.schedule = ${schedule ?? null}`
+    : ' AND recurring != true';
   const { id, report } = await transaction([
     `LET $known = (SELECT wait_id, state FROM wait WHERE ${surql`then.target = ${target}
       AND owner = ${wait.owner} AND ext.kind = ${kind} AND waiting_for = ${wait.waiting_for}
-      AND then.instruction = ${instruction} AND then.mode = ${mode} AND (ext.destination = ${destination} OR ext.destination IN ${places})`} ORDER BY wait_id)`,
+      AND then.instruction = ${instruction} AND then.mode = ${mode} AND (ext.destination = ${destination} OR ext.destination IN ${places})`}${recurringFilter} ORDER BY wait_id)`,
     'LET $same = $known[WHERE state = "waiting"].wait_id',
     `LET $reports = ${finishedRef ? surql`(SELECT time, payload.outcome AS outcome, payload.note AS note FROM event
       WHERE source = ${doneSource()} AND ` + reportsOf(finishedRef) + ' ORDER BY time DESC LIMIT 1)' : '[]'}`,
@@ -275,7 +280,7 @@ export async function isWaiting(id) {
   return state === 'waiting';
 }
 
-const MINE = () => surql`owner = ${owner()} AND ext.tool = "hct" AND recurring != true`;
+const MINE = () => surql`owner = ${owner()} AND ext.tool = "hct" AND (recurring != true OR (recurring = true AND ext.kind = "time" AND ext.schedule != NONE))`;
 
 export const listPending = () => query(`SELECT * OMIT id FROM wait
   WHERE (state = "waiting" OR (state = "triggered" AND ext.resume.state = "pending")) AND ${MINE()} ORDER BY created_at ASC`);
@@ -421,13 +426,33 @@ export async function closeQuestion(id, { note, terminal, now = new Date() } = {
 export async function finish(id, { now = new Date() } = {}) {
   const wait = await find(id);
   refuseWatch(wait);
+  if (isRecurringTime(wait)) {
+    const nextDue = nextOccurrence(scheduleOf(wait), now.getTime(), dueOf(wait));
+    const nextWaitingFor = {
+      any: [{ event: KINDS.time.outcomes.reached, ref: `time:${new Date(nextDue).toISOString()}`, actor: KINDS.time.actor }],
+    };
+    const nextResume = wait.then?.mode === 'propose' ? { state: 'pending' } : undefined;
+    const changed = await move(wait.wait_id, ['triggered'], surql`state = "waiting",
+      waiting_for = ${nextWaitingFor}, baseline.observed_at = ${now}, updated_at = ${now},
+      ext.outcome = NONE, ext.note = NONE, ext.ended_by = NONE, ext.reply = NONE,
+      ext.last_done_at = ${now}, ext.run_count = (ext.run_count ?? 0) + 1, ext.resume = ${nextResume}`);
+    if (changed) return { wait: changed, changed: true, recurring: true };
+    const current = await find(wait.wait_id);
+    if (current.state === 'waiting' && current.ext?.last_done_at) {
+      return { wait: current, changed: false, recurring: true };
+    }
+    if (current.state === 'cancelled') {
+      throw new HctError(`取り消し済みの定期予定は次回へ進められない: ${clean(current.wait_id)}`);
+    }
+    throw new HctError(`再開できる状態の待ちだけを完了にできる（現在: ${clean(current.state)}）: ${clean(current.wait_id)}`);
+  }
   const changed = await move(wait.wait_id, ['triggered'], surql`state = "resolved", updated_at = ${now}`);
-  if (changed) return { wait: changed, changed: true };
+  if (changed) return { wait: changed, changed: true, recurring: false };
   const current = await find(wait.wait_id);
   if (current.state !== 'resolved') {
     throw new HctError(`再開できる状態の待ちだけを完了にできる（現在: ${clean(current.state)}）: ${clean(current.wait_id)}`);
   }
-  return { wait: current, changed: false };
+  return { wait: current, changed: false, recurring: false };
 }
 
 export async function cancel(id, { now = new Date() } = {}) {

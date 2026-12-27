@@ -164,7 +164,7 @@ async function triggerDue(pending, now) {
     if (wait.state !== 'waiting' || due === null || due > at) continue;
     const [{ outcome, leaf }] = endingsOf(wait);
     const note = describeArrival(due, at);
-    const changed = await trigger(wait, { outcome, leaf, time: due, key: ['time'], note }, { now: new Date(at) });
+    const changed = await trigger(wait, { outcome, leaf, time: due, key: ['time', new Date(due).toISOString()], note }, { now: new Date(at) });
     if (!changed) continue;
     pending[index] = changed;
     reached.push({ id: wait.wait_id, outcome, note });

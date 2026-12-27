@@ -1,4 +1,4 @@
-import { KINDS, TIME_TITLE, conditionLeaves, dueOf, kindOf, questionIn } from './kinds.mjs';
+import { KINDS, TIME_TITLE, conditionLeaves, dueOf, isRecurringTime, kindOf, questionIn, scheduleOf } from './kinds.mjs';
 import { deriveDependencies, holderNotice, restrictDependencies, waitingOn } from './dependencies.mjs';
 import { referenceUrl } from './hyperlinks.mjs';
 import { limitName, limitText } from './limits.mjs';
@@ -7,7 +7,7 @@ import { readApprovals } from './policy.mjs';
 import { checkStatus, resumeStatus, watcherNotice } from './status.mjs';
 import { NO_PARENT, ancestors, parentResolver, slugOf } from './tree.mjs';
 import { clean, isoTime } from './text.mjs';
-import { formatDue, formatWhen } from './time.mjs';
+import { describeSchedule, formatDue, formatWhen } from './time.mjs';
 import { TITLE_LABEL, nameTwins, titleOf } from './titles.mjs';
 import { isMeantFor, isRegisteredBy, owner } from './waits.mjs';
 
@@ -44,7 +44,9 @@ export function describeWait(wait, now = Date.now(), me = owner(), checks = null
   const resume = foreign ? null : resumeStatus(wait, checks, now);
   const human = foreign ? false : kind ? KINDS[kind].actor === 'human' : conditions.some(leaf => leaf.actor === 'human');
   const reply = !foreign && Boolean(ext.reply);
-  const watch = wait.recurring === true;
+  const recurringTime = isRecurringTime(wait);
+  const schedule = scheduleOf(wait);
+  const watch = wait.recurring === true && !recurringTime;
   const resumable = wait.state === 'triggered' && !watch && !foreign;
   const id = clean(wait.wait_id);
   const url = clean(ext.url);
@@ -70,8 +72,10 @@ export function describeWait(wait, now = Date.now(), me = owner(), checks = null
     kind,
     category,
     tier,
-    label: kind && !resumable && !watch ? KINDS[kind].label : LABELS[category],
-    waiting: kind ? KINDS[kind].waiting : human ? '確認待ち' : '外部待ち',
+    label: recurringTime && !resumable ? '定期' : kind && !resumable && !watch ? KINDS[kind].label : LABELS[category],
+    waiting: recurringTime ? '定期予定待ち' : kind ? KINDS[kind].waiting : human ? '確認待ち' : '外部待ち',
+    recurring: recurringTime,
+    schedule: schedule ? describeSchedule(schedule) : '',
     title: !isNamed && due !== null ? formatWhen(due) : given || clean(conditions[0]?.note) || clean(conditions[0]?.event) || clean(wait.subject),
     ref,
     url: /^https?:\/\//.test(url) ? url : '',
@@ -309,7 +313,7 @@ export function buildBoard({ terminals, waits, checks = null, facts = null, now 
     add(node, wait.category, wait.tier, {
       label: isContinuing({ wait, tier: wait.tier }) ? '作業中' : wait.label,
       name,
-      text: `${wait.when ? `${wait.when}  ` : ''}${wait.stale ? '要確認 ' : ''}${wait.notice ? `${wait.notice} ` : ''}${(wait.category === 'resumable' || !wait.isNamed) && wait.instruction ? wait.instruction : wait.title}`,
+      text: `${wait.when ? `${wait.when}${wait.schedule ? `（${wait.schedule}）` : ''}  ` : ''}${wait.stale ? '要確認 ' : ''}${wait.notice ? `${wait.notice} ` : ''}${(wait.category === 'resumable' || !wait.isNamed) && wait.instruction ? wait.instruction : wait.title}`,
       since: wait.category === 'planned' ? null : wait.since,
       wait: plain,
     });

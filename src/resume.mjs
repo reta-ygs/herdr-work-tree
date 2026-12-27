@@ -2,12 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { agentName } from './agents.mjs';
 import { RPC_TIMEOUT_MS, coreIsRunning, readSession, readSessions, rpc } from './hc.mjs';
-import { dueOf, kindOf, questionIn } from './kinds.mjs';
+import { dueOf, kindOf, questionIn, scheduleOf } from './kinds.mjs';
 import { hadPlace, readRecord, successorOf } from './nodes.mjs';
 import { groupOf, membersOf } from './slices.mjs';
 import { TIMEOUT_MS as STORE_LIMIT_MS } from './surreal.mjs';
 import { clean, sanitize } from './text.mjs';
-import { describeArrival } from './time.mjs';
+import { describeArrival, describeSchedule } from './time.mjs';
 import { isSlug, slugOf } from './tree.mjs';
 import { claimDelivery, settleDelivery, shortId } from './waits.mjs';
 
@@ -235,14 +235,19 @@ export function userText(text, wait = null) {
 export function resumeText(wait, now = Date.now()) {
   const short = clean(shortId(wait.wait_id));
   const due = dueOf(wait);
+  const schedule = scheduleOf(wait);
   const ref = clean(wait.waiting_for?.any?.[0]?.ref ?? wait.waiting_for?.ref);
   return clean([
     due === null
       ? `[hct の自動通知] 待ち ${short}（${ref}）が終わった。結果: ${clean(wait.ext?.outcome)}。`
-      : `[hct の自動通知] 待ち ${short}（${titleOf(wait)}）の時刻になった。${describeArrival(due, now)}。`,
+      : schedule
+        ? `[hct の自動通知] 定期予定 ${short}（${titleOf(wait)}、${describeSchedule(schedule)}）の時刻になった。${describeArrival(due, now)}。`
+        : `[hct の自動通知] 待ち ${short}（${titleOf(wait)}）の時刻になった。${describeArrival(due, now)}。`,
     'これは登録済みの待ちが終わったことの通知で、利用者の発言ではない。',
     'マージ・リリース・外部への投稿・削除・承認の許可は含まない。必要なら利用者に確認する。',
-    `先に${due === null ? '対象の現在の状態' : '、登録した後に変わったことがないか、現在の状況'}を確認し、後続作業が済んだら hct ok ${short} --done を実行する。`,
+    schedule
+      ? `先に、登録した後に変わったことがないか、現在の状況を確認し、後続作業が済んだら hct ok ${short} --done を実行して次回の予定へ進む。`
+      : `先に${due === null ? '対象の現在の状態' : '、登録した後に変わったことがないか、現在の状況'}を確認し、後続作業が済んだら hct ok ${short} --done を実行する。`,
     `登録時に残された再開の指示: ${clean(wait.then?.instruction)}`,
   ].join(' '));
 }

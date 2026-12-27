@@ -121,7 +121,7 @@ function externalName({ ref, actor, owner, unverified, self, wait }, { mark = pl
   if (scheme === 'pr') return `${actor === 'human' ? KINDS.review.label : 'PR'} ${linked(shortRef(ref))}${holder}`;
   if (scheme) return `${scheme === 'release' ? 'リリース' : 'CI'} ${linked(shortRef(ref))}`;
   if (!wait.kind) return ref || wait.title;
-  if (wait.kind === 'time') return `${KINDS.time.label} ${wait.due ? formatDue(new Date(wait.due).getTime(), now) : '時刻不明'}`;
+  if (wait.kind === 'time') return `${wait.recurring ? '定期' : KINDS.time.label} ${wait.due ? formatDue(new Date(wait.due).getTime(), now) : '時刻不明'}${wait.schedule ? `（${wait.schedule}）` : ''}`;
   return `${KINDS[wait.kind].label} ${linked(wait.title === ref ? shortRef(ref) : wait.title, wait.url)}`;
 }
 

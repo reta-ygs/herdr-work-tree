@@ -1,5 +1,6 @@
 import { HctError } from './errors.mjs';
 import { coreIsRunning, readAllSessions } from './hc.mjs';
+import { dueOf, isRecurringTime } from './kinds.mjs';
 import { hadPlace, readRecord } from './nodes.mjs';
 import { findLost, isAutomatic } from './observe.mjs';
 import { restoreSeat } from './seats.mjs';
@@ -20,11 +21,20 @@ const mayRevive = wait => isUnsent(wait) && endedByCheck(wait) && Boolean(wait.e
 
 const isExpired = (wait, now) => !(now - new Date(wait.updated_at ?? NaN).getTime() < MAX_AGE_MS);
 
+export const revivalKey = wait => (isRecurringTime(wait) && dueOf(wait) !== null ? `${wait.wait_id}@${new Date(dueOf(wait)).toISOString()}` : wait.wait_id);
+const waitIdOf = key => key.split('@')[0];
+
 export const startsFor = (record, id) => record.revivals?.[id] ?? 0;
 
 export function countStarts(record, ids, known, now) {
-  const over = new Set(known.filter(wait => ['resolved', 'cancelled'].includes(wait.state) || isExpired(wait, now)).map(wait => wait.wait_id));
-  const kept = Object.entries(record.revivals ?? {}).filter(([id]) => !over.has(id));
+  const byId = new Map(known.map(wait => [wait.wait_id, wait]));
+  const isOver = key => {
+    const wait = byId.get(waitIdOf(key));
+    if (!wait) return false;
+    if (['resolved', 'cancelled'].includes(wait.state) || isExpired(wait, now)) return true;
+    return key.includes('@') && (wait.state !== 'triggered' || revivalKey(wait) !== key);
+  };
+  const kept = Object.entries(record.revivals ?? {}).filter(([key]) => !isOver(key));
   return { ...Object.fromEntries(kept), ...Object.fromEntries(ids.map(id => [id, startsFor(record, id) + 1])) };
 }
 
@@ -36,7 +46,7 @@ export function whyNot(wait, entry, record, now) {
   const { agent, session } = wait.ext?.conversation ?? {};
   if (!session) return `待ちを登録したときの会話を確認できていないため、席を自動では作り直さない。続けるなら ${command}`;
   if (agent !== entry.agent || session !== entry.session) return `席の会話が、待ちを登録したときとは別のため、自動では作り直さない。続けるなら ${command}`;
-  if (startsFor(record, wait.wait_id) >= MAX_STARTS) return `席を ${MAX_STARTS} 回作り直しても送れていないため、自動では続けない。続けるなら ${command}`;
+  if (startsFor(record, revivalKey(wait)) >= MAX_STARTS) return `席を ${MAX_STARTS} 回作り直しても送れていないため、自動では続けない。続けるなら ${command}`;
   if (isExpired(wait, now)) return `待ちが終わってから 24 時間を過ぎたため、席を自動では作り直さない。続けるなら ${command}`;
   return '';
 }
@@ -45,7 +55,7 @@ async function approve(wait, ids, record, all, now) {
   const [entry] = findLost(all, [{ slug: record.slug, record }]);
   const changed = !entry || !hadPlace(record, wait.ext.destination) || whyNot(wait, entry, record, now) || !isUnsent(await readWait(wait.wait_id));
   if (changed) throw new HctError('確認の間に、席か待ちの状態が変わった');
-  return countStarts(record, ids, await readWaits(Object.keys(record.revivals ?? {})), now);
+  return countStarts(record, ids, await readWaits([...new Set(Object.keys(record.revivals ?? {}).map(waitIdOf))]), now);
 }
 
 export async function revive(waits, { now = Date.now, startBy, confirmBy, previous = {}, isPatient = false } = {}) {
@@ -81,7 +91,7 @@ export async function revive(waits, { now = Date.now, startBy, confirmBy, previo
   try {
     const { started, reason } = await restoreSeat(slug, {
       unattended: {
-        approve: (record, all) => approve(chosen, together.map(({ wait_id: id }) => id), record, all, now()),
+        approve: (record, all) => approve(chosen, together.map(revivalKey), record, all, now()),
         confirmLimit: () => Math.max(MIN_CONFIRM_MS, Math.min(MAX_CONFIRM_MS, confirmBy - now())),
       },
     });

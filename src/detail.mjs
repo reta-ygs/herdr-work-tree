@@ -176,7 +176,7 @@ export function detailParts(target, { limit, now = Date.now(), links = false, pa
     if (wait.kind !== 'time') return [`待っているもの${number}`, `${wait.category === 'watch' ? wait.title : awaitedDetail(wait)}${stale}`];
     const due = new Date(wait.due ?? NaN).getTime();
     const left = due > now ? `あと ${formatLength(due - now)}` : '時刻を過ぎた';
-    return [`予定${number}`, Number.isFinite(due) ? `${formatWhen(due)}（${formatZone(due)}、${left}）` : '時刻が分からない'];
+    return [`${wait.recurring ? '定期予定' : '予定'}${number}`, Number.isFinite(due) ? `${formatWhen(due)}（${formatZone(due)}、${left}）` : '時刻が分からない'];
   };
   const deliveryLabel = wait => (wait.reply || wait.question ? '回答の送信' : '自動再開');
   const isUndelivered = ({ resume }) => Boolean(resume?.notice) && Object.hasOwn(UNDELIVERED, resume.state);
@@ -207,6 +207,7 @@ export function detailParts(target, { limit, now = Date.now(), links = false, pa
       ...question(wait),
       ...(isHuman ? optionLines(wait) : []),
       ...(isTime && isResumable ? line('予定', Number.isFinite(due) ? `${formatWhen(due)}（${formatZone(due)}）` : '時刻が分からない', 0) : []),
+      ...(wait.schedule ? line('周期', wait.schedule, 0) : []),
       ...line('結果', [isResumable && !wait.kind ? wait.outcome : '', wait.note].filter(Boolean).join(' '), 0),
       ...(isHuman && !unknown && wait.kind === 'review' ? line('次にすること', '承認するか、変更を依頼する', 9) : []),
       ...(isHuman && !unknown && wait.question ? line('次にすること', wait.options.length > 0 ? '選択肢を選ぶか、文章で答える' : '文章で答える', 9) : []),
@@ -219,8 +220,8 @@ export function detailParts(target, { limit, now = Date.now(), links = false, pa
       ...(isPreview && links && !wait.url ? [] : line('URL', page(wait.url || wait.link), isHuman ? 1.5 : 4)),
       ...line('自動確認', wait.check && (wait.check.notice || (wait.check.checked ? '終わっていない' : 'まだ確認していない')), 14),
       ...(node || !name ? [] : line('ノード', `${name}（${wait.owner ? '別の所有者の待ち' : wait.away === 'unpinned' ? '宛先のセッションが決まっていない' : '動作中のセッションなし'}）`, isAnswering ? 1.7 : 0)),
-      ...(isCancelOnly || wait.owner ? [] : line(isResumable ? '完了にする' : wait.question ? '送らずに閉じる' : '解消する', `hct ${wait.question && !isResumable ? 'answered' : 'ok'} ${wait.short}${isResumable ? ' --done' : ''}`, isFocused ? 0.9 : 8, true)),
-      ...(wait.owner ? [] : line('取り消す', `hct cancel ${wait.short}`, !isCancelOnly || waits.length < 2 ? 12 : isFocused ? 0.9 : 8, true)),
+      ...(isCancelOnly || wait.owner ? [] : line(isResumable ? (wait.recurring ? '次回へ進める' : '完了にする') : wait.question ? '送らずに閉じる' : '解消する', `hct ${wait.question && !isResumable ? 'answered' : 'ok'} ${wait.short}${isResumable ? ' --done' : ''}`, isFocused ? 0.9 : 8, true)),
+      ...(wait.owner ? [] : line(wait.recurring ? '定期予定を止める' : '取り消す', `hct cancel ${wait.short}`, !isCancelOnly || waits.length < 2 ? 12 : isFocused ? 0.9 : 8, true)),
     ];
   };
 

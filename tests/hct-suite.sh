@@ -72,7 +72,7 @@ suites=(
   'waits-live sizes-live'
   'check-live work-live'
   'release-live answer-live'
-  reply-live question-live time-live
+  reply-live question-live time-live recurring-live
   closing-live closing-changes-live closing-reports-live
 )
 if [ -S "/run/user/$(id -u)/bus" ] && [ -S "/run/user/$(id -u)/systemd/private" ]; then

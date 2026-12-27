@@ -7,7 +7,7 @@ import { responsibleFor, serializeDependencies, slugInRef } from './dependencies
 import { HctError, notFound, usageError } from './errors.mjs';
 import { coreIsRunning, listTerminals, readAllSessions, readSessions, setLabels } from './hc.mjs';
 import { supportsLinks } from './hyperlinks.mjs';
-import { KINDS, dueOf, parseOptions, workTarget } from './kinds.mjs';
+import { KINDS, dueOf, parseOptions, scheduleOf, workTarget } from './kinds.mjs';
 import { plainText } from './layout.mjs';
 import { limitName, limitText } from './limits.mjs';
 import { KIND_NAMES, LINK_KINDS, editLinks, parseFilters, readLinks, serializeLinks } from './links.mjs';
@@ -23,7 +23,7 @@ import { currentRole, hookRole } from './role.mjs';
 import { close, howToCheck, howToFixResult, plan, run, swap } from './seats.mjs';
 import { readChecks } from './status.mjs';
 import { clean, isoTime, printable, startTime } from './text.mjs';
-import { formatLength, formatWhen, formatZone } from './time.mjs';
+import { describeSchedule, formatLength, formatWhen, formatZone } from './time.mjs';
 import { TITLE_LABEL } from './titles.mjs';
 import { assertSlug, checkPlacement, findSession, planAdoption, slugOf } from './tree.mjs';
 import { restore, up } from './up.mjs';
@@ -103,13 +103,14 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       --remove には外すリンクか、種類ごと外す pr / issue / project を指定する
       --title は、何の作業かを一覧に表示する短い 1 行。--title "" で消す
       ないときは、PR の題名・プロジェクト名・待ちの題名・端末の題名・slug の順に使う
-  hct wait <種類> <対象> --then "<再開時にすること>" [--slug <slug>] [--title <題名>] [--url <URL>] [--resume] [--again] [--merged]
+  hct wait <種類> <対象> --then "<再開時にすること>" [--slug <slug>] [--title <題名>] [--url <URL>] [--resume] [--again] [--merged] [--every <周期>]
       外部待ちを登録する。--then は必須
       GitHub の対象は登録前に確認し、すでに終わっていれば登録せずに結果を表示する
       --resume を付けると、終わったときに宛先のエージェントへ再開の指示を 1 度だけ送る
       work の対象がすでに hct done で終わっていれば、登録せずに結果を表示する。これから行う別の作業を待つなら --again を付ける
       送るのは登録時に動いていたセッションと、hct が作り直したその席だけで、ほかの同名のものや別の hc のものには送らない
       time は、その時刻を過ぎた最初の自動確認で「再開できる」になる。端末が止まっていたときは、次に動いたときに進む
+      time に --every <周期> を付けると定期予定になり、hct ok <ID> --done で次回へ進み、hct cancel <ID> で止める
   hct ask "<質問>" [--option "<選択肢>"]... [--then "<回答を受けてすること>"] [--title "<短い題>"] [--url <URL>] [--slug <slug>]
       利用者への質問を 1 つ登録し、hct view の質問のタブに表示する。登録した後も作業を続けてよい
       質問は会話を見なくても分かる文にする。選択肢は 8 個まで。--then の既定は「${DEFAULT_THEN}」
@@ -120,7 +121,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
   hct ok <ID> [--outcome <結果>] [--note "<メモ>"]
       待ちの終わりを記録し、「再開できる」に進める。何度実行しても結果は同じ
   hct ok <ID> --done
-      「再開できる」待ちの後続作業が済んだことを記録し、一覧から消す
+      「再開できる」待ちの後続作業が済んだことを記録し、一覧から消す。定期予定は次回の時刻の待機へ戻す
   hct done [<slug|Issue>] [--outcome <done|cancelled>] [--note "<メモ>"]
       担当した作業が終わったことを、hct wait work で待つセッションに伝える。省略時は自分の slug
       その作業を待つ自分の登録をすべて「再開できる」に進める。待つ登録がなくても終わったことは記録する
@@ -150,6 +151,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
   slack        Slack の返信。メッセージのリンク か チャンネルID/スレッドts
   time         日時。この端末の時刻で "2026-12-28 10:00"、"10:00"（次に来る 10 時）、"明日 9:00"、"90m"、"3h"、"2d"
                今日・明日・明後日・today・tomorrow と、時差付きの 2026-12-28T10:00+09:00 も使える
+               --every には daily（毎日）・weekdays（平日）・weekly（毎週）・30m・2h・2d を指定できる
 
 --outcome に指定できる結果（省略時は先頭）:
 ${outcomes}
@@ -434,7 +436,7 @@ async function wait(args) {
   const now = new Date();
   const { options, positionals: [kind, reference] } = parse(
     args,
-    { then: string, slug: string, title: string, url: string, resume: flag, again: flag, merged: flag },
+    { then: string, slug: string, title: string, url: string, resume: flag, again: flag, merged: flag, every: string },
     ['種類', '対象'],
   );
   if (options.again && kind !== 'work') throw usageError('--again は work の待ちだけに使える');
@@ -453,6 +455,7 @@ async function wait(args) {
     subject,
     resume: options.resume,
     merged: options.merged,
+    every: options.every,
     now,
   });
   const work = kind === 'work' ? record.waiting_for.any[0].ref : null;
@@ -478,6 +481,13 @@ async function wait(args) {
   if (found.existing) process.stdout.write(`既存のタグ ${clean(found.existing)} は対象外。そのタグを待つときは名前を指定して登録する\n`);
   const due = dueOf(record);
   if (due !== null) {
+    const schedule = scheduleOf(record);
+    if (schedule) {
+      process.stdout.write(`次回: ${formatWhen(due)}（${formatZone(due)}、いまから ${formatLength(due - now.getTime())}後）\n`);
+      process.stdout.write(`周期: ${describeSchedule(schedule)}\n`);
+      process.stdout.write(`終わったら: 時刻より後の最初の自動確認（約 2 分ごと）で「再開できる」になる。後続作業が済んだら hct ok ${shortId(id)} --done で次回へ進み、止めるときは hct cancel ${shortId(id)}\n`);
+      return;
+    }
     process.stdout.write(`予定: ${formatWhen(due)}（${formatZone(due)}、いまから ${formatLength(due - now.getTime())}後）\n`);
     process.stdout.write(`終わったら: この時刻より後の最初の自動確認（約 2 分ごと）で「再開できる」になる。取り消すときは hct cancel ${shortId(id)}\n`);
     return;
@@ -507,7 +517,12 @@ async function ok(args) {
     if (options.note !== undefined || options.outcome !== undefined) {
       throw usageError('--done は --note・--outcome と同時に使えない');
     }
-    const { wait: result, changed } = await finish(id);
+    const { wait: result, changed, recurring } = await finish(id);
+    if (recurring) {
+      const nextDue = dueOf(result);
+      process.stdout.write(`${changed ? '次回の予定へ進めた' : 'すでに次回の待機に戻っている'}: ${result.wait_id}（次回: ${nextDue !== null ? formatWhen(nextDue) : '時刻不明'}）\n`);
+      return;
+    }
     process.stdout.write(`${changed ? '完了にした' : 'すでに完了している'}: ${result.wait_id}\n`);
     return;
   }

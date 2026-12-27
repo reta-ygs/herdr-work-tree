@@ -10,6 +10,9 @@ const DAYS = { 今日: 0, 明日: 1, 明後日: 2, today: 0, tomorrow: 1 };
 const DAY_NAMES = ['今日', '明日', '明後日'];
 const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
 const EXAMPLES = '"2026-12-28 10:00"、"10:00"、"明日 9:00"、"90m"、"3h"、"2d"、"2026-12-28T10:00+09:00" の形で指定する';
+const EVERY_EXAMPLES = '"daily"（毎日）・"weekdays"（平日）・"weekly"（毎週）・"30m"・"2h"・"2d" の形で指定する';
+const NAMED_EVERY = { daily: 'daily', 毎日: 'daily', weekdays: 'weekdays', 平日: 'weekdays', weekly: 'weekly', 毎週: 'weekly' };
+const WALL_KINDS = new Set(['daily', 'weekdays', 'weekly']);
 
 const RELATIVE = /^([0-9]+)([mhd])$/i;
 const CLOCK = /^(?:(今日|明日|明後日|today|tomorrow)\s*)?([0-9]{1,2}):([0-9]{2})$/i;
@@ -112,3 +115,173 @@ export function formatLength(milliseconds) {
 }
 
 export const describeArrival = (due, now) => `予定 ${formatWhen(due)}、実際 ${formatWhen(Math.floor(now / 1000) * 1000)}（遅れ ${formatLength(now - due)}）`;
+
+function validTimeZone(zone) {
+  if (typeof zone !== 'string' || !zone) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function currentTimeZone() {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return validTimeZone(zone) ? zone : null;
+  } catch {
+    return null;
+  }
+}
+
+function zonedParts(instant, zone) {
+  if (!zone) {
+    const date = new Date(instant);
+    return {
+      year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate(),
+      hour: date.getHours(), minute: date.getMinutes(), second: date.getSeconds(), weekday: date.getDay(),
+    };
+  }
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(instant)).map(({ type, value }) => [type, value]));
+  const [year, month, day, hour, minute, second] = [
+    Number(parts.year), Number(parts.month), Number(parts.day),
+    Number(parts.hour) % 24, Number(parts.minute), Number(parts.second),
+  ];
+  return { year, month, day, hour, minute, second, weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay() };
+}
+
+function zoneOffsetAt(instant, zone) {
+  if (!zone) return offsetAt(instant);
+  const { year, month, day, hour, minute, second } = zonedParts(instant, zone);
+  return Date.UTC(year, month - 1, day, hour, minute, second) - Math.floor(instant / 1000) * 1000;
+}
+
+function resolveZoned([year, month, day, hour, minute, second = 0], zone) {
+  const wall = Date.UTC(year, month - 1, day, hour, minute, second);
+  const offsets = new Set([wall - DAY, wall, wall + DAY].map(instant => zoneOffsetAt(instant, zone)));
+  const found = [...offsets].map(offset => wall - offset).filter(instant => wall - instant === zoneOffsetAt(instant, zone)).sort((a, b) => a - b);
+  return found.length > 0 ? found[0] : wall - zoneOffsetAt(wall - DAY, zone);
+}
+
+export function parseEvery(value) {
+  const text = String(value ?? '').normalize('NFKC').trim();
+  const named = NAMED_EVERY[text.toLowerCase()] ?? NAMED_EVERY[text];
+  if (named) return { kind: named };
+  const relative = RELATIVE.exec(text);
+  if (relative) {
+    const unit = relative[2].toLowerCase();
+    const length = Number(relative[1]) * UNITS[unit];
+    if (length === 0) throw usageError(`1 分以上の周期を指定する: ${text}`);
+    if (length > MAX_RELATIVE) throw usageError(`90 日以内の周期を指定する: ${text}`);
+    return { kind: 'interval', every: `${Number(relative[1])}${unit}`, ms: length };
+  }
+  throw usageError(`周期を読み取れない: ${text}\n${EVERY_EXAMPLES}`);
+}
+
+export function isSchedule(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (value.kind === 'interval') {
+    return typeof value.every === 'string' && Number.isSafeInteger(value.ms) && value.ms >= MINUTE && value.ms <= MAX_RELATIVE;
+  }
+  if (!WALL_KINDS.has(value.kind)) return false;
+  const second = value.second ?? 0;
+  if (!Number.isInteger(value.hour) || value.hour < 0 || value.hour > 23) return false;
+  if (!Number.isInteger(value.minute) || value.minute < 0 || value.minute > 59) return false;
+  if (!Number.isInteger(second) || second < 0 || second > 59) return false;
+  if (value.kind === 'weekly' && (!Number.isInteger(value.weekday) || value.weekday < 0 || value.weekday > 6)) return false;
+  if (value.offset_ms !== undefined && value.offset_ms !== null) return Number.isFinite(value.offset_ms);
+  return value.tz === undefined || value.tz === null || validTimeZone(value.tz);
+}
+
+export function nextOccurrence(schedule, afterMs, prevDue = null) {
+  if (schedule.kind === 'interval') {
+    if (Number.isFinite(prevDue)) {
+      if (prevDue > afterMs) return prevDue + schedule.ms;
+      return prevDue + (Math.floor((afterMs - prevDue) / schedule.ms) + 1) * schedule.ms;
+    }
+    return Math.ceil((afterMs + schedule.ms) / MINUTE) * MINUTE;
+  }
+  const hasOffset = Number.isFinite(schedule.offset_ms);
+  const zone = hasOffset ? null : (schedule.tz && validTimeZone(schedule.tz) ? schedule.tz : null);
+  const start = hasOffset
+    ? (() => {
+        const shifted = new Date(afterMs + schedule.offset_ms);
+        return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate() };
+      })()
+    : zonedParts(afterMs, zone);
+  for (let delta = 0; delta <= 8; delta += 1) {
+    const day = new Date(Date.UTC(start.year, start.month - 1, start.day + delta));
+    const weekday = day.getUTCDay();
+    if (schedule.kind === 'weekdays' && (weekday === 0 || weekday === 6)) continue;
+    if (schedule.kind === 'weekly' && weekday !== schedule.weekday) continue;
+    const fields = [day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), schedule.hour, schedule.minute, schedule.second ?? 0];
+    const instant = hasOffset ? Date.UTC(fields[0], fields[1] - 1, fields[2], fields[3], fields[4], fields[5]) - schedule.offset_ms : resolveZoned(fields, zone);
+    if (instant > afterMs) return instant;
+  }
+  throw usageError('次回の予定時刻を計算できない');
+}
+
+export function parseSchedule(whenText, everyText, now = Date.now()) {
+  const every = parseEvery(everyText);
+  if (every.kind === 'interval') return { due: parseWhen(whenText, now), schedule: every };
+  const text = whenText.normalize('NFKC').trim();
+  const clock = CLOCK.exec(text);
+  const dated = DATED.exec(text);
+  const hasOffset = Boolean(dated?.[9]);
+  if (clock && !clock[1] && every.kind === 'weekdays') {
+    const [hour, minute] = [Number(clock[2]), Number(clock[3])];
+    if (!isReal([2000, 1, 1, hour, minute])) throw usageError(`存在しない日時: ${text}`);
+    const tz = currentTimeZone();
+    const schedule = { kind: 'weekdays', hour, minute, second: 0, ...(tz ? { tz } : {}) };
+    return { due: nextOccurrence(schedule, now), schedule };
+  }
+  const due = parseWhen(whenText, now);
+  if (hasOffset) {
+    const offset = parseOffset(dated[9]);
+    const shifted = new Date(due + offset);
+    const weekday = shifted.getUTCDay();
+    if (every.kind === 'weekdays' && (weekday === 0 || weekday === 6)) {
+      throw usageError(`平日の予定に土日の開始時刻は指定できない: ${formatWhen(due)}`);
+    }
+    return {
+      due,
+      schedule: {
+        kind: every.kind,
+        hour: shifted.getUTCHours(),
+        minute: shifted.getUTCMinutes(),
+        second: shifted.getUTCSeconds(),
+        ...(every.kind === 'weekly' ? { weekday } : {}),
+        offset_ms: offset,
+      },
+    };
+  }
+  const tz = currentTimeZone();
+  const parts = zonedParts(due, tz);
+  if (every.kind === 'weekdays' && (parts.weekday === 0 || parts.weekday === 6)) {
+    throw usageError(`平日の予定に土日の開始時刻は指定できない: ${formatWhen(due)}`);
+  }
+  return {
+    due,
+    schedule: {
+      kind: every.kind,
+      hour: parts.hour,
+      minute: parts.minute,
+      second: parts.second,
+      ...(every.kind === 'weekly' ? { weekday: parts.weekday } : {}),
+      ...(tz ? { tz } : {}),
+    },
+  };
+}
+
+export function describeSchedule(schedule) {
+  if (!isSchedule(schedule)) return '';
+  if (schedule.kind === 'interval') return `${formatLength(schedule.ms)}ごと`;
+  const clock = `${schedule.hour}:${two(schedule.minute)}${schedule.second ? `:${two(schedule.second)}` : ''}`;
+  if (schedule.kind === 'daily') return `毎日 ${clock}`;
+  if (schedule.kind === 'weekdays') return `平日 ${clock}`;
+  return `毎週${WEEKDAYS[schedule.weekday]} ${clock}`;
+}

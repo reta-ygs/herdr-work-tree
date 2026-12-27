@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { buildBoard } from '../src/board.mjs';
-import { dueOf } from '../src/kinds.mjs';
+import { dueOf, scheduleOf } from '../src/kinds.mjs';
 import { headline, plainText } from '../src/layout.mjs';
 import { actionsFor, promptFor } from '../src/reply.mjs';
 import { resumeText } from '../src/resume.mjs';
+import { countStarts, revivalKey } from '../src/revive.mjs';
 import { detailSpec, loadCatalog, validateSpec } from '../src/spec.mjs';
 import { watcherNotice } from '../src/status.mjs';
 import { width } from '../src/text.mjs';
-import { formatDue, formatLength, formatWhen, formatZone, parseWhen } from '../src/time.mjs';
+import { describeSchedule, formatDue, formatLength, formatWhen, formatZone, nextOccurrence, parseEvery, parseSchedule, parseWhen } from '../src/time.mjs';
 import { buildWait } from '../src/waits.mjs';
 import { layoutRows } from './hct-rows.mjs';
 
@@ -243,4 +244,68 @@ test('the screen of a stopped session says what is known and offers three ways o
     assert.ok(Object.keys(lines).length + menu.props.sections[0].entries.length <= rows - 1, `${rows}`);
     assert.equal(menu.props.sections[0].entries.length, 4);
   }
+});
+
+test('recurring schedules parse, compute next occurrences across DST and coalesce missed runs', () => {
+  assert.deepEqual(parseEvery('毎日'), { kind: 'daily' });
+  assert.deepEqual(parseEvery('weekdays'), { kind: 'weekdays' });
+  assert.deepEqual(parseEvery('毎週'), { kind: 'weekly' });
+  assert.deepEqual(parseEvery('30m'), { kind: 'interval', every: '30m', ms: 30 * 60_000 });
+  for (const bad of ['0m', '91d', 'monthly', '1.5h', '']) {
+    assert.throws(() => parseEvery(bad), error => error.exitCode === 2, bad);
+  }
+
+  const fridayNoon = at('2026-12-25T12:00:00+09:00');
+  const weekday = parseSchedule('9:00', 'weekdays', fridayNoon);
+  assert.equal(new Date(weekday.due).toISOString(), '2026-12-28T00:00:00.000Z');
+  assert.equal(describeSchedule(weekday.schedule), '平日 9:00');
+  assert.throws(() => parseSchedule('2026-12-26 9:00', 'weekdays', fridayNoon), error => error.exitCode === 2 && /土日/.test(error.message));
+
+  const fixed = parseSchedule('2026-12-28T09:00+09:00', 'daily', fridayNoon);
+  process.env.TZ = 'America/New_York';
+  assert.equal(new Date(nextOccurrence(fixed.schedule, fixed.due)).toISOString(), '2026-12-29T00:00:00.000Z');
+
+  const spring = parseSchedule('2027-03-13 2:30', 'daily', at('2027-03-12T12:00:00-05:00'));
+  const springGap = nextOccurrence(spring.schedule, spring.due);
+  assert.equal(new Date(springGap).toISOString(), '2027-03-14T07:30:00.000Z');
+  assert.equal(new Date(nextOccurrence(spring.schedule, springGap)).toISOString(), '2027-03-15T06:30:00.000Z');
+
+  const autumn = parseSchedule('2026-10-31 1:30', 'daily', at('2026-10-30T12:00:00-04:00'));
+  const autumnFirst = nextOccurrence(autumn.schedule, autumn.due);
+  assert.equal(new Date(autumnFirst).toISOString(), '2026-11-01T05:30:00.000Z');
+  assert.equal(new Date(nextOccurrence(autumn.schedule, autumnFirst)).toISOString(), '2026-11-02T06:30:00.000Z');
+
+  const interval = parseSchedule('30m', '30m', fridayNoon);
+  assert.equal(describeSchedule(interval.schedule), '30分ごと');
+  assert.equal(nextOccurrence(interval.schedule, interval.due + 100 * 60_000, interval.due), interval.due + 120 * 60_000);
+});
+
+test('a recurring time wait shows its schedule, keeps non-approval wording and scopes revivals per run', () => {
+  const record = wait('time', '明日 9:00', 'batch', { options: { every: 'daily', title: '夜間バッチの確認' } });
+  assert.equal(record.recurring, true);
+  assert.equal(scheduleOf(record).kind, 'daily');
+  assert.equal(dueOf(record), at('2026-12-26T09:00:00+09:00'));
+  assert.throws(() => buildWait({ kind: 'pr', reference: 'acme/shop#1', instruction: 'x', slug: 'batch', every: 'daily' }), error => error.exitCode === 2 && /--every/.test(error.message));
+
+  const waiting = board([session('t1', 'batch')], [record]);
+  assert.deepEqual([waiting.items[0].category, waiting.items[0].label], ['planned', '定期']);
+  assert.match(waiting.items[0].text, /明日 9:00（毎日 9:00） {2}夜間バッチの確認/);
+  const waitingDetail = detail(waiting.items[0]);
+  assert.match(waitingDetail, /定期予定/);
+  assert.match(waitingDetail, /毎日 9:00/);
+  assert.match(waitingDetail, /定期予定を止める/);
+  assert.doesNotMatch(waitingDetail, /hct ok/);
+
+  const triggered = { ...record, state: 'triggered', updated_at: new Date(NOW), ext: { ...record.ext, outcome: 'reached', note: '予定 2026-12-26(土) 9:00、実際 2026-12-26(土) 9:01（遅れ 1分）' } };
+  const text = resumeText(triggered, dueOf(record) + 60_000);
+  assert.match(text, /^\[hct の自動通知\] 定期予定 time-w\d+（夜間バッチの確認、毎日 9:00）の時刻になった。/);
+  assert.match(text, /利用者の発言ではない.*許可は含まない.*hct ok time-w\d+ --done を実行して次回の予定へ進む/);
+  const ready = board([session('t1', 'batch')], [triggered]);
+  assert.equal(ready.items[0].category, 'resumable');
+  assert.match(detail(ready.items[0]), /次回へ進める/);
+
+  const firstKey = revivalKey(triggered);
+  assert.ok(firstKey.startsWith(`${record.wait_id}@2026-12-26T00:00:00.000Z`));
+  const counted = countStarts({ revivals: { [firstKey]: 2 } }, [], [record], NOW);
+  assert.deepEqual(counted, {});
 });
