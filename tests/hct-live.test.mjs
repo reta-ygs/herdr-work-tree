@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { rpc } from '../src/hc.mjs';
 import {
   agents, fake, ghCalls, ghLog, ghMode, hct, hctWith, list, moveTo, openBoard, press, processes, register,
-  report, shows, sql, start, succeed, until, work,
+  report, screen, shows, sql, start, succeed, until, work,
 } from './hct-live-support.mjs';
 
 test('unmanaged sessions already show approvals and questions', async () => {

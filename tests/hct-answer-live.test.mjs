@@ -159,7 +159,12 @@ test('a message goes to a managed session that is free, and never to one that as
   await becomes('api', 'blocked', 'permission');
   await shows('desk', /! api [^\n]*\n[^\n]*許可待ち/);
   const asking = await choose('! api', /操作選択中/);
-  assert.match(asking, /hc attach t\w+[^]*ここからは送れない。開いて答える/);
+  const detailText = asking.split('\n').map(line => {
+    const right = line.indexOf('││');
+    return right >= 0 ? line.slice(right + 2, line.lastIndexOf('│')).trimEnd() : line;
+  }).join('\n');
+  assert.match(detailText, /hc attach t\w+/);
+  assert.match(detailText.replaceAll('\n', ''), /hc attach t\w+.*ここからは送れない。開いて答える/);
   assert.doesNotMatch(asking, /メッセージを送る/);
   await press('desk', 'esc', LIST);
   assert.equal((await hct('reply', 'x')).code, 2);

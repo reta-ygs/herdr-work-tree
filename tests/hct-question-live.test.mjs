@@ -227,7 +227,7 @@ test('a small pane shows a long question and all of its options', async () => {
   await openBoard('low', 60, 15, '');
   await shows('low', /\[作業 \d+\]/);
   await press('low', 'right', /\[質問 1\][^]*❯ \? 1 番の檻[^\n]*\n│? +受付の作業/);
-  await press('low', 'enter', /質問: 1 番の檻[^]*操作選択中[^]*↓\d/);
+  await press('low', 'enter', /操作選択中[^]*質問: 1 番の檻[^]*↓\d/);
   await moveTo('low', /❯ .*8 番から直す/);
   await shows('low', /質問: 1 番の檻[^]*❯ .*8 番から直す/);
   await press('low', 'enter', EDITING);

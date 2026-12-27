@@ -925,6 +925,13 @@ fn reason_unsent_not_truncated_and_attach_wraps_at_word_boundary_and_scroll_in_b
     assert!(out100.contains("hc attach t3"));
     assert!(out100.contains("ここからは送れない。開いて答える"));
 
+    let mut gone_snap = sample_snapshot();
+    gone_snap.tabs[0].sections[0].items[0].subtitle = "セッションなし · spare".into();
+    gone_snap.tabs[0].sections[0].items[0].reason = "この確認への回答を待っている".into();
+    app.apply_backend(BackendMessage::Snapshot { snapshot: gone_snap }, now);
+    let gone100 = render_to_string(&mut app, 100, 36);
+    assert!(gone100.contains("セッションなし · spare"));
+
     let mut small_snap = sample_snapshot();
     small_snap.tabs[0].sections[0].items[0].detail.as_mut().unwrap().actions = vec![
         ActionItem {

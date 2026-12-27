@@ -624,7 +624,12 @@ fn format_list_item(
         if !reason_full.is_empty() {
             tail_needed += 2 + display_width(&reason_full);
         }
-        let tail_reserved = tail_needed.min(second_budget.saturating_sub(14));
+        let max_tail = second_budget.saturating_sub(14);
+        let tail_reserved = if tail_needed <= max_tail {
+            tail_needed
+        } else {
+            second_budget.saturating_sub(22).min(max_tail)
+        };
         let sub_max = second_budget
             .saturating_sub(tail_reserved)
             .max(12)
