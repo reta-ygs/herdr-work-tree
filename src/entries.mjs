@@ -1,5 +1,5 @@
 import { isContinuing } from './board.mjs';
-import { KINDS } from './kinds.mjs';
+import { COMMENT_FILTERS, KINDS } from './kinds.mjs';
 import { limitName, limitText } from './limits.mjs';
 import { clean } from './text.mjs';
 import { formatDue } from './time.mjs';
@@ -18,7 +18,7 @@ export const REPORTED = '完了を報告済み';
 const BY_TIER = ['user', 'resumable', 'stopped', 'waiting', 'waiting'];
 
 const ENDED = {
-  'pr.approved': 'PR が承認された', 'pr.changes_requested': 'PR に変更の依頼が来た', 'pr.merged': 'PR がマージされた', 'pr.closed': 'PR が閉じられた',
+  'pr.approved': 'PR が承認された', 'pr.changes_requested': 'PR に変更の依頼が来た', 'pr.commented': 'PR に新着コメントが来た', 'pr.merged': 'PR がマージされた', 'pr.closed': 'PR が閉じられた',
   'ci.passed': 'CI が成功した', 'ci.failed': 'CI が失敗した', 'ci.cancelled': 'CI が取り消された',
   'release.published': 'リリースが済んだ', 'release.failed': 'リリースが失敗した', 'release.cancelled': 'リリースが取り消された',
   'review.approved': '承認の回答があった', 'review.changes_requested': '変更の依頼があった', 'review.rejected': '却下の回答があった', 'question.answered': '質問への回答があった',
@@ -32,7 +32,7 @@ export const endedText = wait => ENDED[KINDS[wait.kind]?.outcomes[wait.outcome]]
 function awaitedThing(wait) {
   const ref = shortRef(wait.ref);
   switch (wait.kind) {
-    case 'pr': return `PR ${ref}`;
+    case 'pr': return wait.comments ? `PR ${ref} のコメント（${COMMENT_FILTERS[wait.comments.from]}）` : `PR ${ref}`;
     case 'work': return `${ref} の完了`;
     case 'ci': return `CI の結果（${ref}）`;
     case 'release-pr':

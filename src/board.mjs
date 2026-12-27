@@ -1,4 +1,4 @@
-import { KINDS, TIME_TITLE, conditionLeaves, dueOf, kindOf, questionIn } from './kinds.mjs';
+import { COMMENT_FILTERS, KINDS, TIME_TITLE, commentConfig, conditionLeaves, dueOf, kindOf, questionIn } from './kinds.mjs';
 import { deriveDependencies, holderNotice, restrictDependencies, waitingOn } from './dependencies.mjs';
 import { referenceUrl } from './hyperlinks.mjs';
 import { limitName, limitText } from './limits.mjs';
@@ -39,6 +39,7 @@ export function describeWait(wait, now = Date.now(), me = owner(), checks = null
   const ext = wait.ext && typeof wait.ext === 'object' ? wait.ext : {};
   const foreign = Boolean(wait.owner) && wait.owner !== me;
   const kind = kindOf(wait);
+  const comments = kind === 'pr' ? commentConfig(wait) : null;
   const conditions = conditionLeaves(wait.waiting_for);
   const check = foreign ? null : checkStatus(wait, checks);
   const resume = foreign ? null : resumeStatus(wait, checks, now);
@@ -70,8 +71,9 @@ export function describeWait(wait, now = Date.now(), me = owner(), checks = null
     kind,
     category,
     tier,
-    label: kind && !resumable && !watch ? KINDS[kind].label : LABELS[category],
-    waiting: kind ? KINDS[kind].waiting : human ? '確認待ち' : '外部待ち',
+    label: comments && !resumable && !watch ? `PRコメント（${COMMENT_FILTERS[comments.from]}）` : kind && !resumable && !watch ? KINDS[kind].label : LABELS[category],
+    waiting: comments ? `PRコメント待ち（${COMMENT_FILTERS[comments.from]}）` : kind ? KINDS[kind].waiting : human ? '確認待ち' : '外部待ち',
+    ...(comments ? { comments } : {}),
     title: !isNamed && due !== null ? formatWhen(due) : given || clean(conditions[0]?.note) || clean(conditions[0]?.event) || clean(wait.subject),
     ref,
     url: /^https?:\/\//.test(url) ? url : '',

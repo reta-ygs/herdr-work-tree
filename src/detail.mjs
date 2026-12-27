@@ -1,7 +1,7 @@
 import { GROUPS, awaitedDetail, endedText, isQuestionTarget, reasonOf } from './entries.mjs';
 import { attachCommand } from './hc.mjs';
 import { hyperlink, plain, seal } from './hyperlinks.mjs';
-import { KINDS } from './kinds.mjs';
+import { KINDS, commentSummary } from './kinds.mjs';
 import { WAITS_UNAVAILABLE, linkedTitle } from './layout.mjs';
 import { firstUrl, linkLines } from './links.mjs';
 import { MAX_QUESTION_ROWS, askedIn, isUnplanned, restoreHint, waitOrder } from './reply.mjs';
@@ -207,6 +207,7 @@ export function detailParts(target, { limit, now = Date.now(), links = false, pa
       ...question(wait),
       ...(isHuman ? optionLines(wait) : []),
       ...(isTime && isResumable ? line('予定', Number.isFinite(due) ? `${formatWhen(due)}（${formatZone(due)}）` : '時刻が分からない', 0) : []),
+      ...line('対象コメント', wait.comments && commentSummary(wait.comments), 2),
       ...line('結果', [isResumable && !wait.kind ? wait.outcome : '', wait.note].filter(Boolean).join(' '), 0),
       ...(isHuman && !unknown && wait.kind === 'review' ? line('次にすること', '承認するか、変更を依頼する', 9) : []),
       ...(isHuman && !unknown && wait.question ? line('次にすること', wait.options.length > 0 ? '選択肢を選ぶか、文章で答える' : '文章で答える', 9) : []),

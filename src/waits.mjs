@@ -48,8 +48,8 @@ function limited(name, value) {
 const sessionTarget = slug => `session:${slug}`;
 export const targetOf = ({ slug, terminal }) => (slug ? sessionTarget(slug) : `terminal:${terminal}`);
 
-export function buildWait({ kind, reference, instruction, slug, terminal, title, url, subject, resume = false, merged = false, options = [], destination, origin, now = new Date() }) {
-  const target = expand(kind, reference, { merged, now: now.getTime() });
+export function buildWait({ kind, reference, instruction, slug, terminal, title, url, subject, resume = false, merged = false, comments = null, ciActors = [], options = [], destination, origin, now = new Date() }) {
+  const target = expand(kind, reference, { merged, comments, ciActors, now: now.getTime() });
   const then = limited('--then', instruction ?? '');
   if (!then) throw usageError('--then "<再開時にすること>" は必須');
   if (!slug && !terminal) throw usageError('hc の外で登録するときは --slug でノードを指定する');
@@ -100,14 +100,16 @@ export const registerWork = (wait, ref, { again = false } = {}) => withWorkLock(
 
 export async function register(wait, { finishedRef = null, earlier = [] } = {}) {
   const { kind, destination, conversation } = wait.ext;
+  const comments = wait.ext.github?.comments ?? null;
   const { instruction, target, mode } = wait.then;
   const places = earlier.map(({ core, address: terminal, created_ms: created }) => ({ core, terminal, created_ms: created }));
   const identity = createHash('sha256').update(JSON.stringify([
-    wait.owner, target, kind, wait.waiting_for, instruction, mode, destination,
+    wait.owner, target, kind, wait.waiting_for, ...(comments ? [comments] : []), instruction, mode, destination,
   ])).digest('hex');
   const { id, report } = await transaction([
     `LET $known = (SELECT wait_id, state FROM wait WHERE ${surql`then.target = ${target}
       AND owner = ${wait.owner} AND ext.kind = ${kind} AND waiting_for = ${wait.waiting_for}
+      AND ext.github.comments = ${comments}
       AND then.instruction = ${instruction} AND then.mode = ${mode} AND (ext.destination = ${destination} OR ext.destination IN ${places})`} ORDER BY wait_id)`,
     'LET $same = $known[WHERE state = "waiting"].wait_id',
     `LET $reports = ${finishedRef ? surql`(SELECT time, payload.outcome AS outcome, payload.note AS note FROM event

@@ -1,5 +1,5 @@
 import {
-  chooseEnding, judgeCommit, judgeOwnReview, judgePullRequest, judgeRelease, judgeReleasePullRequest, judgeRun, lastReview, millis, newTags, tagCommit, tagRuns, tagTime,
+  chooseEnding, commentBaseline, judgeCommit, judgeOwnReview, judgePullRequest, judgePullRequestComments, judgeRelease, judgeReleasePullRequest, judgeRun, lastReview, millis, newTags, tagCommit, tagRuns, tagTime,
 } from './endings.mjs';
 import { collectFileReports } from './file-report.mjs';
 import { createGitHub } from './github.mjs';
@@ -31,7 +31,7 @@ const problem = reason => ({ error: { reason, everyone: false, limited: false } 
 const endedBefore = ({ outcome }) => `登録前に終わっていた（${outcome}）。hct ok か hct cancel で片付ける`;
 const later = (failures, limit) => Math.min(RETRY_MS * 2 ** Math.min(failures - 1, 10), limit);
 
-async function inspect(target, answer, { github, now, baseline, previous: { seen, looked, tags: remembered } = {}, registering }) {
+async function inspect(target, answer, { github, loadComments, now, baseline, previous: { seen, looked, tags: remembered } = {}, registering }) {
   if (target.part === 'run') {
     const { value, error } = await github.run(target);
     return error ? { error } : { ...judgeRun(value, baseline), facts: { run_attempt: value.run_attempt } };
@@ -43,6 +43,15 @@ async function inspect(target, answer, { github, now, baseline, previous: { seen
     const pr = value.pullRequest;
     if (!pr) return problem('見つからないか、権限がない');
     const facts = { pr_state: pr.state === 'OPEN' ? 'open' : undefined, review_id: lastReview(pr), head_sha: pr.headRefOid };
+    if (target.kind === 'pr' && target.comments) {
+      if (registering && pr.state !== 'OPEN') return { ...judgePullRequestComments(pr, { comments: [], reviews: [], reviewComments: [] }, viewer, baseline, target.comments), facts };
+      const fetched = await loadComments(target);
+      if (fetched.error) return fetched;
+      return {
+        ...judgePullRequestComments(pr, fetched.value, viewer, baseline, target.comments),
+        facts: { pr_state: pr.state === 'OPEN' ? 'open' : undefined, ...commentBaseline(fetched.value), head_sha: pr.headRefOid },
+      };
+    }
     if (target.kind === 'pr') return { ...judgePullRequest(pr, viewer, baseline), facts };
     if (target.kind === 'review') return { ...judgeOwnReview(pr, viewer, baseline), facts };
     if (pr.state !== 'MERGED') return { ...judgeReleasePullRequest(pr, [], { now, baseline }), facts };
@@ -126,14 +135,33 @@ async function inspect(target, answer, { github, now, baseline, previous: { seen
   return { endings, notice: notices[0] ?? '', facts, ...keep(), seen: nextSeen };
 }
 
-async function examine(entries, github, now, onResult, { registering = false } = {}) {
+const askKey = target => JSON.stringify({ ...target, kind: null, comments: null });
+const prKey = target => `${target.owner}/${target.name}#${target.pr}`;
+
+export async function examine(entries, github, now, onResult, { registering = false } = {}) {
   const asked = new Map();
-  for (const { target } of entries) if (target.part !== 'run') asked.set(JSON.stringify({ ...target, kind: null }), target);
+  const earliestSince = new Map();
+  for (const { wait, target } of entries) {
+    if (target.part !== 'run') asked.set(askKey(target), target);
+    if (target.comments) {
+      const key = prKey(target);
+      const observed = millis(wait.baseline?.observed_at);
+      if (Number.isFinite(observed)) earliestSince.set(key, Math.min(earliestSince.get(key) ?? Infinity, observed));
+    }
+  }
   const answers = await github.ask([...asked.values()]);
   const found = new Map([...asked.keys()].map((key, index) => [key, answers[index]]));
+  const commentCache = new Map();
+  const loadComments = async target => {
+    const key = prKey(target);
+    if (!commentCache.has(key)) {
+      commentCache.set(key, await github.prComments(target, { since: earliestSince.get(key) ?? NaN, registering }));
+    }
+    return commentCache.get(key);
+  };
   for (const { wait, target, previous } of entries) {
     const baseline = wait.baseline && typeof wait.baseline === 'object' ? wait.baseline : {};
-    const result = await inspect(target, found.get(JSON.stringify({ ...target, kind: null })), { github, now, baseline, previous, registering });
+    const result = await inspect(target, found.get(askKey(target)), { github, loadComments, now, baseline, previous, registering });
     await onResult(wait, result, baseline);
   }
 }
