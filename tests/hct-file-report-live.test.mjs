@@ -25,6 +25,7 @@ test('file-based report separates report-only from done, keeps read-only command
   const waitId = /: (\S+)\n/.exec(wait.stdout)[1];
   const waitState = () => sql(`SELECT * OMIT id FROM wait WHERE wait_id = "${waitId}"`)[0];
 
+  const emptyCheck = { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], error: null };
   const coordBefore = (await terminal('coord')).turn;
   const resultPath = sharedFile('worker-a', 'result.md');
   const markerPath = sharedFile('worker-a', 'report.json');
@@ -49,6 +50,7 @@ test('file-based report separates report-only from done, keeps read-only command
 
   const firstCheck = await succeed('check', '--json');
   const firstParsed = JSON.parse(firstCheck);
+  assert.ok(Array.isArray(firstParsed.reports));
   assert.ok(firstParsed.reports.some(entry => entry.slug === 'worker-a' && entry.status === 'report' && entry.notified === 'sent' && entry.done === 'none'));
   await until(async () => (await terminal('coord')).turn > coordBefore, '親への定型通知');
   assert.match(await screen('coord'), /worker-a が結果を報告した/);
@@ -57,7 +59,7 @@ test('file-based report separates report-only from done, keeps read-only command
 
   const coordAfterReport = (await terminal('coord')).turn;
   const secondCheck = JSON.parse(await succeed('check', '--json'));
-  assert.equal(secondCheck.reports.length, 0);
+  assert.deepEqual(secondCheck, emptyCheck);
   assert.equal((await terminal('coord')).turn, coordAfterReport);
 
   assert.match(await succeed('result', 'worker-a'), /途中の確認結果/);
@@ -71,13 +73,14 @@ test('file-based report separates report-only from done, keeps read-only command
   fs.utimesSync(resultPath, new Date(busyNow), new Date(busyNow));
   fs.writeFileSync(markerPath, JSON.stringify({ version: 1, status: 'done', generation: firstGen }));
   fs.utimesSync(markerPath, new Date(busyNow + 10), new Date(busyNow + 10));
-  assert.equal(JSON.parse(await succeed('check', '--json')).reports.length, 0);
+  assert.deepEqual(JSON.parse(await succeed('check', '--json')), emptyCheck);
   assert.equal(waitState().state, 'waiting');
 
   order('worker-a', 'idle');
   await ready('worker-a', 'claude');
 
   const doneCheck = JSON.parse(await succeed('check', '--json'));
+  assert.ok(Array.isArray(doneCheck.reports));
   assert.ok(doneCheck.reports.some(entry => entry.slug === 'worker-a' && entry.status === 'done' && entry.done === 'done' && entry.notified === 'sent'));
   assert.ok(doneCheck.triggered.some(entry => entry.id === waitId && entry.outcome === 'done'));
   assert.equal(waitState().state, 'triggered');
@@ -87,7 +90,7 @@ test('file-based report separates report-only from done, keeps read-only command
 
   order('worker-a', 'next-turn');
   await until(async () => (await terminal('worker-a')).turn >= 3 && ['idle', 'done'].includes((await terminal('worker-a')).status?.state), '後続ターン完了');
-  assert.equal(JSON.parse(await succeed('check', '--json')).reports.length, 0);
+  assert.deepEqual(JSON.parse(await succeed('check', '--json')), emptyCheck);
   assert.doesNotMatch(await succeed('why', 'worker-a'), /閉じてよさそう|完了を報告済み/);
 
   const scheduled = await succeed('check', '--scheduled');
@@ -101,18 +104,18 @@ test('file-based report separates report-only from done, keeps read-only command
   const staleNow = Date.now();
   fs.writeFileSync(markerPath, JSON.stringify({ version: 1, status: 'done', generation: firstGen }));
   fs.utimesSync(markerPath, new Date(staleNow), new Date(staleNow));
-  assert.equal(JSON.parse(await succeed('check', '--json')).reports.length, 0);
+  assert.deepEqual(JSON.parse(await succeed('check', '--json')), emptyCheck);
 
   fs.writeFileSync(markerPath, JSON.stringify({ version: 1, status: 'done', generation: secondGen }));
   fs.utimesSync(markerPath, new Date(staleNow + 1_000), new Date(staleNow + 1_000));
-  assert.equal(JSON.parse(await succeed('check', '--json')).reports.length, 0);
+  assert.deepEqual(JSON.parse(await succeed('check', '--json')), emptyCheck);
 
   assert.equal((await run('normal-seat', 'claude', '--parent', 'coord')).code, 0);
   await ready('normal-seat', 'claude');
   const legacyFile = sharedFile('normal-seat', 'legacy.txt');
   fs.writeFileSync(legacyFile, '従来の報告\n');
   assert.equal((await hct('report', legacyFile, '--slug', 'normal-seat')).code, 0);
-  assert.equal(JSON.parse(await succeed('check', '--json')).reports.length, 0);
+  assert.deepEqual(JSON.parse(await succeed('check', '--json')), emptyCheck);
   assert.match(await succeed('result', 'normal-seat'), /従来の報告/);
 
   assert.equal((await list()).errors.waits, null);

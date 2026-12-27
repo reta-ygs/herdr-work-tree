@@ -244,7 +244,7 @@ export async function check({ scheduled = false, run, now = Date.now, send = del
   const began = now();
   const pending = await listPending();
   const before = readChecks();
-  const report = { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], reports: [], error: null };
+  const report = { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], error: null };
   const watched = pending.filter(wait => wait.state === 'waiting').map(wait => ({ wait, target: githubTarget(wait) })).filter(({ target }) => target);
   const checks = {
     ...before,
@@ -265,7 +265,8 @@ export async function check({ scheduled = false, run, now = Date.now, send = del
     await checkGitHub({ began, before, checks, watched, pending, report, scheduled, run, now });
     save();
     const collected = await collect({ now, deadline: Math.min(now() + DELIVERY_LIMIT_MS, lastStart) });
-    report.reports.push(...(collected.entries ?? []));
+    const entries = collected.entries ?? [];
+    if (entries.length > 0) report.reports = entries;
     for (const wait of collected.moved ?? []) {
       report.triggered.push({ id: wait.wait_id, outcome: wait.ext?.outcome ?? 'done' });
       const existing = pending.findIndex(other => other.wait_id === wait.wait_id);
