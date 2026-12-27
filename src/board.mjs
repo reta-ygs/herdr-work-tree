@@ -2,7 +2,7 @@ import { KINDS, TIME_TITLE, conditionLeaves, dueOf, kindOf, questionIn } from '.
 import { deriveDependencies, holderNotice, restrictDependencies, waitingOn } from './dependencies.mjs';
 import { referenceUrl } from './hyperlinks.mjs';
 import { limitName, limitText } from './limits.mjs';
-import { LINK_KINDS, attachLinks, endedPullRequest, matchesFilters, readLinks, sameLink, serializeLinks } from './links.mjs';
+import { LINK_KINDS, attachLinks, endedPullRequest, matchesFilters, readLink, readLinks, sameLink, serializeLinks } from './links.mjs';
 import { readApprovals } from './policy.mjs';
 import { checkStatus, resumeStatus, watcherNotice } from './status.mjs';
 import { NO_PARENT, ancestors, parentResolver, slugOf } from './tree.mjs';
@@ -384,7 +384,8 @@ export function filterBoard(board, filters) {
   const matched = new Map();
   const unchecked = [];
   const mayMatch = node => (node.lookup.status === 'unknown' || node.lookup.stale) && Object.entries(filters).every(([kind, wanted]) => (
-    matchesFilters({ [kind]: wanted }, node.links) || (!['project', 'url'].includes(kind) && node.manual[kind].length === 0)));
+    matchesFilters({ [kind]: wanted }, node.links)
+    || (kind === 'url' ? wanted.some(link => readLink('pr', link.url)?.url === link.url) && node.manual.pr.length === 0 : kind !== 'project' && node.manual[kind].length === 0)));
   const prune = node => {
     const children = node.children.map(prune).filter(Boolean);
     const isMatch = matchesFilters(filters, node.links);

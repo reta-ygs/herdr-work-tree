@@ -44,6 +44,11 @@ test('generic --url keeps exact destinations without service-specific rewriting 
   for (const value of urls) {
     assert.deepEqual(parseLink('url', value), { ref: value, url: value });
   }
+  const nonAsciiSpace = 'https://docs.example.com/a\u3000b?q=x\u00a0y';
+  assert.equal(parseLink('url', nonAsciiSpace).url, 'https://docs.example.com/a%E3%80%80b?q=x%C2%A0y');
+  const savedNonAscii = editLinks({ labels: {} }, { url: [nonAsciiSpace] });
+  assert.deepEqual(readLinks({ labels: savedNonAscii }, 'url').map(link => link.url), ['https://docs.example.com/a%E3%80%80b?q=x%C2%A0y']);
+  assert.equal(editLinks({ labels: savedNonAscii }, { remove: [nonAsciiSpace] })['link.url'], '');
   const japaneseWithinLimit = `https://docs.example.com/${'あ'.repeat(100)}`;
   const encodedJapanese = parseLink('url', japaneseWithinLimit).url;
   assert.ok(encodedJapanese.length <= 2000);
@@ -71,6 +76,7 @@ test('generic --url keeps exact destinations without service-specific rewriting 
     `https://example.slack.com/archives/C0123ABC?x=${'xoxb-'}${'1'.repeat(12)}`,
     'https://example.slack.com/archives/C0123ABC\u001b[31m',
     'https://example.slack.com/archives/C0123ABC\u0007',
+    'https://example.slack.com/archives/C0123ABC\u200b',
     `https://docs.example.com/${'a'.repeat(2000)}`,
     `https://docs.example.com/${'あ'.repeat(250)}`,
   ];
@@ -156,9 +162,12 @@ test('multiple URLs keep distinct replies, PR anchors, commas and queries, dedup
   assert.deepEqual(readLinks({ labels }, 'issue'), []);
   assert.deepEqual(readLinks({ labels }, 'project'), []);
 
+  edit({ remove: ['pr'] });
+  assert.equal(labels['link.pr'], '');
+  assert.equal(readLinks({ labels }, 'url').length, 4);
+
   edit({ remove: ['url'] });
   assert.equal(labels['link.url'], '');
-  assert.equal(readLinks({ labels }, 'pr').length, 1);
 });
 
 test('explicit URLs support exact filtering, service-level ls filtering, dependencies, inheritance and create no waits', () => {
@@ -369,4 +378,24 @@ test('dependencies confirm --url PRs when lookup is unconfirmed and closing matc
   const childOfMerged = inheritedPrBoard.roots[0].children[0];
   const childJudge = judge(childOfMerged, { waits: [], reports: [], terminals: [], folder: cleanFolder, jobs: cleanJobs });
   assert.equal(childJudge.isCandidate, false);
+
+  const candidateAndManualBoard = buildBoard({
+    terminals: [
+      terminal('t20', { 'tree.slug': 'body-candidate', ...editLinks({ labels: {} }, { url: [issueUrl] }) }, { turn: 2 }),
+      terminal('t21', { 'tree.slug': 'unchecked-pr' }, { turn: 2 }),
+    ],
+    waits: [],
+    facts: new Map([
+      ['t20', { status: 'known', issue: null, teams: new Set(), prs: [{ ref: 'acme/shop#50', url: 'https://github.com/acme/shop/pull/50', state: 'OPEN', issues: { supported: ['TSK-711'], bare: [], teams: [] } }] }],
+      ['t21', { status: 'unknown', issue: null, teams: new Set(), prs: [] }],
+    ]),
+    now: NOW,
+  });
+  const bodyCandidate = candidateAndManualBoard.roots.find(node => node.slug === 'body-candidate');
+  const bodyDone = [{ ref: 'issue:TSK-711', outcome: 'done', time: NOW + 500, session: { address: 't20', created_ms: NOW, turn: 2 } }];
+  assert.equal(judge(bodyCandidate, { waits: [], reports: bodyDone, terminals: [], folder: cleanFolder, jobs: cleanJobs }).isReported, true);
+
+  assert.deepEqual(filterBoard(candidateAndManualBoard, parseFilters({ url: ['https://github.com/acme/shop/pull/77'] })).unchecked, ['t21']);
+  assert.deepEqual(filterBoard(candidateAndManualBoard, parseFilters({ url: ['https://github.com/acme/shop/pull/77#discussion_r1'] })).unchecked, []);
+  assert.deepEqual(filterBoard(candidateAndManualBoard, parseFilters({ url: ['https://example.slack.com/archives/C0123ABC'] })).unchecked, []);
 });

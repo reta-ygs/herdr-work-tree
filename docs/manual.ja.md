@@ -1022,7 +1022,7 @@ hct adopt t15 --as shop-1234 --parent coord --subject work:shop/1234
 ```sh
 hct link shop-1234 --url https://github.com/acme/shop/pull/123 --url https://linear.app/acme/issue/TSK-711 --url https://example.slack.com/archives/C0123ABC
 hct link shop-1234 --remove https://linear.app/acme/issue/TSK-711
-hct link shop-1234 --remove pr
+hct link shop-1234 --remove url
 hct link shop-1234
 hct adopt t15 --as shop-1234 --url https://linear.app/acme/issue/TSK-711
 
@@ -1039,7 +1039,8 @@ hct ls --url https://example.slack.com/archives/C0123ABC
   `--url` で付けた Linear Issue への `hct done <Issue>` は、そのセッション自身の登録に限り完了報告として認識する。
 - 以前の版で保存された URL のない Issue 番号やプロジェクト名も、勝手に URL 化せずにそのまま表示し、`--remove` で外せる。
   以前の版で保存された PR・Issue・プロジェクトの手動リンクは、同じ種類の自動検出と親からの引き継ぎより優先する。
-- `--remove` には、外す URL（旧形式で保存された参照を含む）か、種類ごと外す `pr`・`issue`・`project`・`url` を指定する。
+- `--remove` には、外す URL か、`--url` で登録したものをまとめて外す `url` を指定する。
+  以前の版で保存された手動リンクは、個別の参照（`TSK-711` 等）や種類ごと外す `pr`・`issue`・`project` で外せる。
 - `hct ls` の絞り込みでは、引き続き `--pr`・`--issue`・`--project` と `--url` を使える。
   該当するセッションとその祖先だけを表示する。
   同じ種類を複数指定するとどれか、違う種類を指定するとすべてに該当するものを選ぶ。

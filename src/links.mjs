@@ -14,7 +14,7 @@ const URL_WIDTH = 28;
 const PROJECT_URL = /^(?:https?:\/\/)?linear\.app\/([^/\s]+)\/project\/([^/?#\s]+)(?:[/?#].*)?$/i;
 const ISSUE_URL = /^(?:https?:\/\/)?linear\.app\/([a-z0-9][a-z0-9-]*)\/issue\/([a-z][a-z0-9]{0,6}-[1-9][0-9]{0,5})(?:[/?#].*)?$/i;
 const PROJECT_ID = /-?([0-9a-f]{12})$/;
-const RAW_CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
+const RAW_CONTROL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u;
 const SECRET_PARAM = /^(?:token|access_token|id_token|refresh_token|api_?key|key|secret|password|passwd|pwd|auth|authorization|sig|signature|credential|session|cookie|jwt|bearer|x-amz-signature|x-amz-security-token|x-goog-signature)$/i;
 const SECRET_TOKEN = /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,})/;
 
@@ -102,8 +102,9 @@ function hasSecretFragment(hash) {
 }
 
 function parseGenericUrl(raw) {
-  if (RAW_CONTROL.test(String(raw ?? ''))) throw usageError('URL に制御文字は使えない');
-  const text = clean(raw);
+  const value = String(raw ?? '');
+  if (RAW_CONTROL.test(value)) throw usageError('URL に制御文字は使えない');
+  const text = value.replace(/^[ \t]+|[ \t]+$/g, '');
   if (!text) throw usageError('URL の指定が空');
   if (text.length > MAX_URL || !URL.canParse(text)) throw usageError(`URL の形式が不正: ${text}`);
   const parsed = new URL(text);
@@ -215,7 +216,7 @@ function removal(current, value) {
   if (LINK_KINDS.includes(text)) return { kind: text, matches: () => true };
   for (const kind of REMOVAL_ORDER) {
     let wanted;
-    try { wanted = parseLink(kind, text); } catch { continue; }
+    try { wanted = parseLink(kind, kind === 'url' ? value : text); } catch { continue; }
     if (kind === 'issue' && !wanted.url && addressesOf(current.issue, wanted).length > 1) {
       throw usageError(`${wanted.ref} は複数のワークスペースにある。URL で指定する`);
     }
@@ -349,7 +350,7 @@ export function ownIssues(node) {
       const parsed = readLink('issue', link.url);
       return parsed ? [{ ...parsed, source: link.source, candidate: false }] : [];
     });
-  return unique('issue', [...fromIssue, ...fromUrl]);
+  return unique('issue', [...fromUrl, ...fromIssue]);
 }
 export const isTrusted = (node, state) => node.lookup.status === 'known' && !(state === 'MERGED' ? node.outdated : node.unconfirmed);
 
