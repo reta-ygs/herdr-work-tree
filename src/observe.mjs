@@ -28,6 +28,25 @@ function folderOf(terminal) {
   }
 }
 
+function nextObserved(record, terminal) {
+  if (!record.generation || !['idle', 'done'].includes(terminal.status?.state)) return record.observed;
+  if (!Number.isInteger(terminal.turn) || terminal.turn <= 0 || !Number.isFinite(terminal.status_ms) || !Number.isFinite(terminal.created_ms)) {
+    return record.observed;
+  }
+  const previous = record.observed;
+  const sameTerminal = previous && previous.address === terminal.address && previous.created_ms === terminal.created_ms && previous.generation === record.generation;
+  if (sameTerminal && terminal.turn <= previous.turn) return previous;
+  return {
+    address: terminal.address,
+    created_ms: terminal.created_ms,
+    generation: record.generation,
+    turn: terminal.turn,
+    endedAt: terminal.status_ms,
+    previousTurn: sameTerminal ? previous.turn : (record.turn ?? 0),
+    previousEndedAt: sameTerminal ? previous.endedAt : (record.requested_ms ?? null),
+  };
+}
+
 function refreshed(record, terminal, core) {
   const labels = keptLabels(terminal.labels);
   const agent = currentAgent(terminal);
@@ -38,8 +57,11 @@ function refreshed(record, terminal, core) {
       && agent === record.agent && ['idle', 'working', 'done', 'error'].includes(terminal.status.state);
     const { swap, ...rest } = record;
     const taken = swap?.switched ? { ...rest, swapped: { ...swap, request: record.request } } : record;
+    const base = isStarted ? { ...taken, phase: 'running' } : record;
+    const observed = nextObserved(base, terminal);
     return {
-      ...(isStarted ? { ...taken, phase: 'running' } : record),
+      ...base,
+      ...(observed !== undefined ? { observed } : {}),
       labels,
       sessions: session ? { ...record.sessions, [record.agent]: session } : record.sessions,
     };

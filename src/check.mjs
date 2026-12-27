@@ -242,10 +242,9 @@ async function checkGitHub({ began, before, checks, watched, pending, report, sc
 
 export async function check({ scheduled = false, run, now = Date.now, send = deliver, restore = revive, collect = collectFileReports, startedAt = now() } = {}) {
   const began = now();
-  const collected = await collect({ now, deadline: startedAt + SEND_LIMIT_MS });
   const pending = await listPending();
   const before = readChecks();
-  const report = { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], reports: collected.entries, error: null };
+  const report = { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], reports: [], error: null };
   const watched = pending.filter(wait => wait.state === 'waiting').map(wait => ({ wait, target: githubTarget(wait) })).filter(({ target }) => target);
   const checks = {
     ...before,
@@ -265,6 +264,14 @@ export async function check({ scheduled = false, run, now = Date.now, send = del
   const afterGitHub = async () => {
     await checkGitHub({ began, before, checks, watched, pending, report, scheduled, run, now });
     save();
+    const collected = await collect({ now, deadline: Math.min(now() + DELIVERY_LIMIT_MS, lastStart) });
+    report.reports.push(...(collected.entries ?? []));
+    for (const wait of collected.moved ?? []) {
+      report.triggered.push({ id: wait.wait_id, outcome: wait.ext?.outcome ?? 'done' });
+      const existing = pending.findIndex(other => other.wait_id === wait.wait_id);
+      if (existing >= 0) pending[existing] = wait;
+      else if (isUnsent(wait)) pending.push(wait);
+    }
     return deliverAll(pending.filter(wait => isUnsent(wait) && dueOf(wait) === null), Math.min(now() + DELIVERY_LIMIT_MS, lastStart), onTime);
   };
   const batches = await Promise.all([deliverAll(onTime, startedAt + DELIVERY_LIMIT_MS), afterGitHub()]);

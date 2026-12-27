@@ -609,7 +609,7 @@ export async function replaceAgent(slug, agent, { resume = false, model, force =
         next = writeRecord({
           ...next, swap: { ...next.swap, switched: true }, agent, model: wanted.model, phase: 'starting', request: newId(), requested_ms: Date.now(), turn,
           sessions: resume ? sessions : { ...withoutSession(sessions, agent), ...sessionFor(agent) },
-          ...(slug !== 'coord' ? { generation: newId(), generationResult: currentResultId(slug), fileReport: undefined } : {}),
+          ...(slug !== 'coord' ? { generation: newId(), generationResult: currentResultId(slug), fileReport: undefined, observed: undefined } : {}),
         });
         await onStep('recorded');
         writeRequest(slug, requestFor(next, { program, resume, prompt: resume ? 'continue' : slug === 'coord' ? 'coordinator' : 'handoff' }));
@@ -677,7 +677,12 @@ export async function restoreSeat(slug, { force = false, unattended = null } = {
         terminal: null,
         previous: [...before.previous, ...(terminal ? [terminal] : [])].slice(-MAX_PREVIOUS),
         sessions: resume ? before.sessions : { ...withoutSession(before.sessions, agent), ...sessionFor(agent) },
-        ...(slug !== 'coord' && !resume ? { generation: newId(), generationResult: currentResultId(slug), fileReport: undefined } : {}),
+        ...(slug !== 'coord' ? {
+          generation: resume ? before.generation : newId(),
+          generationResult: currentResultId(slug),
+          fileReport: undefined,
+          observed: undefined,
+        } : {}),
         revivals,
       };
       const prompt = isUnattended ? null : slug === 'coord' ? 'coordinator' : resume ? null : 'handoff';

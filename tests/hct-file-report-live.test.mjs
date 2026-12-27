@@ -36,11 +36,11 @@ test('file-based report separates report-only from done, keeps read-only command
   assert.equal((await terminal('coord')).turn, coordBefore);
   assert.equal(waitState().state, 'waiting');
 
-  const now = Date.now();
+  const firstNow = Date.now();
   fs.writeFileSync(resultPath, '途中の確認結果\n');
-  fs.utimesSync(resultPath, new Date(now - 2_000), new Date(now - 2_000));
+  fs.utimesSync(resultPath, new Date(firstNow), new Date(firstNow));
   fs.writeFileSync(markerPath, JSON.stringify({ version: 1, status: 'report', generation: firstGen }));
-  fs.utimesSync(markerPath, new Date(now - 1_000), new Date(now - 1_000));
+  fs.utimesSync(markerPath, new Date(firstNow + 10), new Date(firstNow + 10));
 
   assert.equal((await hct('ls')).code, 0);
   assert.equal((await hct('why', 'worker-a')).code, 0);
@@ -68,9 +68,9 @@ test('file-based report separates report-only from done, keeps read-only command
   await until(async () => (await terminal('worker-a')).status?.state === 'working', '作業中');
   const busyNow = Date.now();
   fs.writeFileSync(resultPath, '作業中の結果\n');
-  fs.utimesSync(resultPath, new Date(busyNow - 2_000), new Date(busyNow - 2_000));
+  fs.utimesSync(resultPath, new Date(busyNow), new Date(busyNow));
   fs.writeFileSync(markerPath, JSON.stringify({ version: 1, status: 'done', generation: firstGen }));
-  fs.utimesSync(markerPath, new Date(busyNow - 1_000), new Date(busyNow - 1_000));
+  fs.utimesSync(markerPath, new Date(busyNow + 10), new Date(busyNow + 10));
   assert.equal(JSON.parse(await succeed('check', '--json')).reports.length, 0);
   assert.equal(waitState().state, 'waiting');
 
@@ -79,10 +79,16 @@ test('file-based report separates report-only from done, keeps read-only command
 
   const doneCheck = JSON.parse(await succeed('check', '--json'));
   assert.ok(doneCheck.reports.some(entry => entry.slug === 'worker-a' && entry.status === 'done' && entry.done === 'done' && entry.notified === 'sent'));
+  assert.ok(doneCheck.triggered.some(entry => entry.id === waitId && entry.outcome === 'done'));
   assert.equal(waitState().state, 'triggered');
   assert.equal(waitState().ext.outcome, 'done');
   await until(async () => (await screen('peer')).includes('続きを進める'), 'work 待ちの自動再開');
   assert.match(await succeed('result', 'worker-a'), /作業中の結果/);
+
+  order('worker-a', 'next-turn');
+  await until(async () => (await terminal('worker-a')).turn >= 3 && ['idle', 'done'].includes((await terminal('worker-a')).status?.state), '後続ターン完了');
+  assert.equal(JSON.parse(await succeed('check', '--json')).reports.length, 0);
+  assert.doesNotMatch(await succeed('why', 'worker-a'), /閉じてよさそう|完了を報告済み/);
 
   const scheduled = await succeed('check', '--scheduled');
   assert.equal(scheduled, '');

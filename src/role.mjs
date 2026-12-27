@@ -5,7 +5,7 @@ import { CHILD_RULE, COORDINATOR_RULES, HANDOFF_RULE, QUESTION_RULES } from './d
 import { coreIsRunning, currentFolders, readSessions } from './hc.mjs';
 import { describeLinks } from './links.mjs';
 import { createLookup, runCommand } from './lookup.mjs';
-import { earlierPlaces, readRecord, readShared, sharedDirectory, sharedFile, UNWRITTEN } from './nodes.mjs';
+import { earlierPlaces, placeOf, readRecord, readShared, samePlace, sharedDirectory, sharedFile, UNWRITTEN } from './nodes.mjs';
 import { picksAgent, readConfig } from './policy.mjs';
 import { identify, ownsTerminal, resolveTarget, showsAgent } from './resume.mjs';
 import { HANDOFF } from './seats.mjs';
@@ -225,7 +225,14 @@ export async function currentRole({ isHook = false } = {}) {
   const isSeat = Boolean(terminal.labels['seat.launch']) && isSlug(slug);
   let generation = null;
   if (isSeat && slug !== 'coord') {
-    try { generation = readRecord(slug)?.generation ?? null; } catch { generation = null; }
+    try {
+      const record = readRecord(slug);
+      if (record?.kind === 'seat' && record.phase !== 'closed' && record.launch === terminal.labels['seat.launch'] && samePlace(record.terminal, placeOf(sessions.core, terminal))) {
+        generation = record.generation ?? null;
+      }
+    } catch {
+      generation = null;
+    }
   }
   return describeRole(buildBoard({ terminals, waits, facts, previousOf }), address, {
     isHook,
