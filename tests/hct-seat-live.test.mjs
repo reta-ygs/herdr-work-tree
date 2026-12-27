@@ -50,7 +50,7 @@ test('run starts an agent in its own slice with a brief and nothing from hc that
 test('a session in a seat learns its role from inside, nested agents do not', async () => {
   const { address } = await terminal('coord');
   const role = await roleIn('lead-1');
-  assert.match(role, new RegExp(`リード lead-1（t\\d+）[^]*Issue PAY-12[^]*親: coord（${address}）[^]*hct report <ファイル>`));
+  assert.match(role, new RegExp(`リード lead-1（t\\d+）[^]*URL https://linear\\.app/acme/issue/PAY-12[^]*親: coord（${address}）[^]*hct report <ファイル>`));
   assert.doesNotMatch(role, /hc send/);
   assert.equal(await roleIn('lead-1', 'nested'), '');
   assert.equal((await run('worker-1', 'pi', '--parent', 'lead-1')).code, 0);
