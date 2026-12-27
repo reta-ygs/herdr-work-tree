@@ -63,7 +63,7 @@ test('an option chosen in the view reaches the idle session with the question an
   await until(async () => (await answersFor('gate', question)).length === 1, '回答');
   assert.match((await answersFor('gate', question))[0], /回答: 「内側（狭い） ⏎ 補足: 取っ手は左」[^]*「扉を付ける」/);
   assert.deepEqual([stored(id).state, stored(id).ext.outcome, stored(id).ext.note, stored(id).ext.resume.state, eventsOf(id)], ['triggered', 'answered', '内側（狭い）\n補足: 取っ手は左', 'sent', 1]);
-  await press('desk', 'enter', /\[質問 0\][^]*答えを待っている質問はない/);
+  await shows('desk', /\[質問 0\][^]*答えを待っている質問はない/);
   await succeed('ok', id, '--done');
 });
 

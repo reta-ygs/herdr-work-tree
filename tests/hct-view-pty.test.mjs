@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { buildBoard, hideUnmanaged } from '../src/board.mjs';
+import { editLinks } from '../src/links.mjs';
 import { buildSnapshot } from '../src/view-model.mjs';
 import { NOW, sampleBoard } from './hct-view-sample.mjs';
 
@@ -376,4 +377,35 @@ test('isolated PTY: narrow 60x15 expands detail on Enter and OSC 8 respects link
   const firstOsc8 = linked.pty.indexOf('\x1b]8;;https://github.com/acme/shop/pull/41\x07');
   const secondOsc8 = linked.pty.indexOf('\x1b]8;;https://github.com/acme/shop/pull/41\x07', firstOsc8 + 1);
   assert.ok(!linked.pty.slice(firstOsc8, secondOsc8).includes('\x1b[?25h'));
+
+  const multiUrlBoard = buildBoard({
+    terminals: [{
+      address: 't1',
+      created_ms: 1000,
+      state: 'live',
+      cwd: '/w/shop',
+      status: { app: 'codex', state: 'idle' },
+      labels: {
+        'tree.slug': 'lead',
+        ...editLinks({}, { url: ['https://linear.app/acme/issue/OPS-7', 'https://github.com/acme/shop/pull/41'] }),
+      },
+      status_ms: NOW - 60_000,
+    }],
+    waits: [],
+    now: NOW,
+    me: 'me',
+  });
+  const multiUrlRes = runPty(bin, {
+    cols: 110,
+    rows: 30,
+    steps: [
+      { op: 'send_backend', msg: { type: 'snapshot', snapshot: buildSnapshot(multiUrlBoard, { revision: 1, now: NOW, links: true }).snapshot } },
+      { op: 'wait', ms: 150 },
+      { op: 'send_key', bytes: 'q' },
+    ],
+  });
+  assert.equal(multiUrlRes.code, 0);
+  for (const url of ['https://linear.app/acme/issue/OPS-7', 'https://github.com/acme/shop/pull/41']) {
+    assert.ok(multiUrlRes.pty.includes(`\x1b]8;;${url}\x07${url}\x1b]8;;\x07`), url);
+  }
 });

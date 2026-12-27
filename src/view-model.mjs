@@ -610,7 +610,8 @@ function extractOsc8(text) {
 function collectLinkLines(node) {
   return linkLines(node, hyperlink).map(({ kind, label, value }) => {
     const { plain, links } = extractOsc8(value);
-    return { kind, label, value: plain, links };
+    const formatted = kind === 'url' ? plain.replaceAll('、', '\n') : plain;
+    return { kind, label, value: formatted, links };
   });
 }
 

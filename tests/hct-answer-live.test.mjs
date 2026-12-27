@@ -142,7 +142,7 @@ test('a plain message reaches a session whose review is still pending and leaves
   await send(/gate（t\w+）に送った/);
   await until(async () => /利用者のメッセージ\] hct view の画面から入力された。 本文: 「先に別の件を見て」/.test(await received('gate')), 'メッセージ');
   assert.equal(stored(id).state, 'waiting');
-  await press('desk', 'enter', LIST);
+  await shows('desk', LIST);
   await succeed('cancel', id);
 });
 
@@ -154,14 +154,14 @@ test('a message goes to a managed session that is free, and never to one that as
   await paste('続きを進めてください', CHECKING);
   await send(/lead（t\w+）に送った/);
   await until(async () => /利用者のメッセージ\].*本文: 「続きを進めてください」/.test(await received('lead')), 'メッセージ');
-  await press('desk', 'enter', LIST);
+  await shows('desk', LIST);
 
   await becomes('api', 'blocked', 'permission');
   await shows('desk', /! api [^\n]*\n[^\n]*許可待ち/);
   const asking = await choose('! api', /操作選択中/);
   assert.match(asking, /hc attach t\w+[^]*ここからは送れない。開いて答える/);
   assert.doesNotMatch(asking, /メッセージを送る/);
-  await press('desk', 'enter', LIST);
+  await press('desk', 'esc', LIST);
   assert.equal((await hct('reply', 'x')).code, 2);
   await leave();
 });

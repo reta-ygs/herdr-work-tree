@@ -90,7 +90,13 @@ test('a key pressed while the chosen entry disappears never acts on its neighbou
     process.kill(pid, 'SIGCONT');
     await until(isGone, '新しい一覧');
     await keys('vanish', key);
-    await pause(300);
+    await pause(20);
+    await keys('vanish', key);
+    await shows('vanish', /一覧が更新されたため操作を中止/);
+    const after = JSON.parse(fs.readFileSync(state, 'utf8'));
+    assert.equal(after.focus, 'list', key);
+    assert.equal(after.modal, 'none', key);
+    assert.doesNotMatch(await screen('vanish'), /を別のペインで実行する/);
     assert.deepEqual(processes(/hct-view.*--state-out/).map(Number), [pid], key);
     await choose('vanish', 'coord');
     await press('vanish', key, key === 'o' ? /を別のペインで実行する/ : /操作選択中/);

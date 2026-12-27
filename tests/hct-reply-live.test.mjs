@@ -29,7 +29,7 @@ test('an approval typed in the view is recorded and reaches the waiting session 
   const text = await received('gate');
   assert.match(text, /回答: 承認（approved）.*「月末締めで進めてください。\$\(touch pwned\) `x`」.*「仕様: 締め日を反映」 後続作業が済んだら hct ok review-\w+ --done/);
   assert.equal(fs.existsSync(path.join(work, 'pwned')), false);
-  await press('desk', 'enter', LIST);
+  await shows('desk', LIST);
   await shows('desk', /再開できる 1\n[^]*▸ 受付の作業/);
   await succeed('check');
   assert.equal(await count('gate', '仕様: 締め日'), 1);
@@ -70,7 +70,7 @@ test('a change request keeps pasted lines and typed text through redraws, a canc
   await until(async () => /「一行目 ⏎ 二行目x」（⏎ は改行）/.test(await received('gate')), '改行を含む回答');
   assert.equal(await count('gate', '画面の案'), 1);
   assert.equal(stored(id).ext.resume.state, 'sent');
-  await press('desk', 'enter', LIST);
+  await shows('desk', LIST);
   await succeed('ok', id, '--done');
 });
 
@@ -122,7 +122,7 @@ test('a reply replaces the pending resume instruction, now or when the session i
   await until(async () => await count('gate', 'すぐ届く件') === 1, '回答');
   assert.match(await received('gate'), /本文: なし。/);
   assert.doesNotMatch(await received('gate'), /自動通知/);
-  await press('desk', 'enter', LIST);
+  await shows('desk', LIST);
 
   const later = await review('後で届く件', '--resume');
   await becomes('gate', 'working');
