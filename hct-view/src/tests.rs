@@ -1010,5 +1010,48 @@ fn reason_unsent_not_truncated_and_attach_wraps_at_word_boundary_and_scroll_in_b
     assert!(out60.contains("スクロール"));
     assert!(app.detail_page_height <= 7);
     app.handle_event(key(KeyCode::PageDown), now);
-    assert_eq!(app.detail_scroll, app.detail_page_height);
+    assert_eq!(app.detail_scroll, app.detail_page_height.min(app.detail_max_scroll));
+}
+
+#[test]
+fn detail_scroll_clamps_at_bottom_and_after_resize_so_single_pageup_scrolls_back() {
+    let mut app = App::new(true);
+    let now = Instant::now();
+    let mut snap = sample_snapshot();
+    for i in 0..16 {
+        snap.tabs[0].sections[0].items[0].detail.as_mut().unwrap().lines.push(DetailLine {
+            kind: "kv".into(),
+            label: Some(format!("行{i}")),
+            value: format!("詳細テキスト {i}"),
+            color: None,
+            bold: false,
+            dim: false,
+            links: vec![],
+        });
+    }
+    app.apply_backend(BackendMessage::Snapshot { snapshot: snap }, now);
+    app.handle_event(key(KeyCode::Enter), now);
+    let _ = render_to_string(&mut app, 60, 15);
+    for _ in 0..15 {
+        app.handle_event(key(KeyCode::PageDown), now);
+        let _ = render_to_string(&mut app, 60, 15);
+    }
+    let at_bottom = app.detail_scroll;
+    app.handle_event(key(KeyCode::PageDown), now);
+    app.handle_event(key(KeyCode::PageDown), now);
+    app.handle_event(key(KeyCode::PageDown), now);
+    assert_eq!(app.detail_scroll, at_bottom);
+
+    app.handle_event(key(KeyCode::PageUp), now);
+    assert!(app.detail_scroll < at_bottom);
+
+    for _ in 0..5 {
+        app.handle_event(key(KeyCode::PageDown), now);
+        let _ = render_to_string(&mut app, 60, 15);
+    }
+    let _ = render_to_string(&mut app, 110, 26);
+    let after_resize_bottom = app.detail_scroll;
+    assert!(after_resize_bottom < at_bottom);
+    app.handle_event(key(KeyCode::PageUp), now);
+    assert!(app.detail_scroll < after_resize_bottom || after_resize_bottom == 0);
 }

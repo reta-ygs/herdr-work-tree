@@ -73,6 +73,7 @@ pub struct App {
     pub cursor_jumped_at: Option<Instant>,
     pub actions_visible: bool,
     pub detail_page_height: usize,
+    pub detail_max_scroll: usize,
     last_reported_selection: Option<(String, String)>,
     last_reported_focus: PaneFocus,
 }
@@ -98,6 +99,7 @@ impl App {
             cursor_jumped_at: None,
             actions_visible: true,
             detail_page_height: 8,
+            detail_max_scroll: 0,
             last_reported_selection: None,
             last_reported_focus: PaneFocus::List,
         }
@@ -527,7 +529,7 @@ impl App {
                 }
                 KeyCode::Char('d') => {
                     let step = self.detail_page_height.min(6).max(1);
-                    self.detail_scroll = self.detail_scroll.saturating_add(step);
+                    self.detail_scroll = self.detail_scroll.saturating_add(step).min(self.detail_max_scroll);
                     return;
                 }
                 KeyCode::Char('u') => {
@@ -622,7 +624,7 @@ impl App {
                     if len > 0 {
                         self.action_index = (self.action_index + 1) % len;
                     } else {
-                        self.detail_scroll = self.detail_scroll.saturating_add(1);
+                        self.detail_scroll = self.detail_scroll.saturating_add(1).min(self.detail_max_scroll);
                     }
                 }
             }
@@ -641,7 +643,7 @@ impl App {
                     self.move_list(10, out);
                 } else {
                     let step = self.detail_page_height.max(1);
-                    self.detail_scroll = self.detail_scroll.saturating_add(step);
+                    self.detail_scroll = self.detail_scroll.saturating_add(step).min(self.detail_max_scroll);
                 }
             }
             KeyCode::Home | KeyCode::Char('g') if self.focus == PaneFocus::List => {

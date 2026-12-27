@@ -750,7 +750,7 @@ fn render_detail_pane(
     app.actions_visible = actions_area.is_some();
     app.detail_page_height = (info_area.height as usize).max(1);
 
-    let scroll_title = render_detail_lines(
+    let (scroll_title, max_scroll) = render_detail_lines(
         frame,
         info_area,
         detail,
@@ -759,6 +759,8 @@ fn render_detail_pane(
         app.snapshot.links_enabled,
         rendered_links,
     );
+    app.detail_max_scroll = max_scroll;
+    app.detail_scroll = app.detail_scroll.min(max_scroll);
 
     if let Some(scroll_label) = scroll_title {
         let bottom_block = Block::default()
@@ -845,7 +847,7 @@ fn render_detail_lines(
     no_color: bool,
     links_enabled: bool,
     rendered_links: &mut Vec<RenderedLink>,
-) -> Option<String> {
+) -> (Option<String>, usize) {
     let limit = area.width as usize;
     let mut rows: Vec<RenderedDetailRow> = Vec::new();
 
@@ -955,14 +957,17 @@ fn render_detail_lines(
     frame.render_widget(Paragraph::new(visible), area);
     if needs_scroll {
         let shown_end = (clamped + body_height).min(total);
-        Some(format!(
-            " スクロール {}-{}/{} 行（Ctrl+D/U） ",
-            clamped + 1,
-            shown_end,
-            total
-        ))
+        (
+            Some(format!(
+                " スクロール {}-{}/{} 行（Ctrl+D/U） ",
+                clamped + 1,
+                shown_end,
+                total
+            )),
+            max_scroll,
+        )
     } else {
-        None
+        (None, max_scroll)
     }
 }
 
