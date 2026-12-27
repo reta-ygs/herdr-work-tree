@@ -156,13 +156,11 @@ pub fn render(frame: &mut Frame, app: &mut App) -> Vec<RenderedLink> {
             .split(body_area);
         render_list_pane(frame, panes[0], app);
         render_detail_pane(frame, panes[1], app, &mut rendered_links);
+    } else if app.focus == PaneFocus::Detail {
+        render_detail_pane(frame, body_area, app, &mut rendered_links);
     } else if body_area.height < STACKED_MIN_BODY_HEIGHT {
-        if app.focus == PaneFocus::Detail {
-            render_detail_pane(frame, body_area, app, &mut rendered_links);
-        } else {
-            app.actions_visible = false;
-            render_list_pane(frame, body_area, app);
-        }
+        app.actions_visible = false;
+        render_list_pane(frame, body_area, app);
     } else {
         let list_height = ((body_area.height as f32) * 0.45)
             .round()
@@ -617,8 +615,20 @@ fn format_list_item(
     let second_budget = limit.saturating_sub(4);
     let mut line2 = vec![Span::raw("    ".to_string())];
     let mut used = 0usize;
+    let reason_full = format!("{}{}", item.reason, item.more);
     if !item.subtitle.is_empty() {
-        let sub_max = (second_budget / 2).max(12).min(second_budget);
+        let mut tail_needed = 0usize;
+        if !item.problem.is_empty() {
+            tail_needed += 2 + display_width(&item.problem);
+        }
+        if !reason_full.is_empty() {
+            tail_needed += 2 + display_width(&reason_full);
+        }
+        let tail_reserved = tail_needed.min(second_budget / 2);
+        let sub_max = second_budget
+            .saturating_sub(tail_reserved)
+            .max((second_budget / 2).max(12))
+            .min(second_budget);
         let sub = fit_text(&item.subtitle, sub_max);
         used += display_width(&sub);
         line2.push(Span::styled(sub, styled(None, false, true, no_color)));
@@ -635,7 +645,6 @@ fn format_list_item(
             styled(Some("red"), true, false, no_color),
         ));
     }
-    let reason_full = format!("{}{}", item.reason, item.more);
     if !reason_full.is_empty() && used + 4 < second_budget {
         if used > 0 {
             line2.push(Span::raw("  "));

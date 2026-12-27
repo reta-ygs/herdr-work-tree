@@ -193,3 +193,44 @@ test('buildSnapshot deduplicates link.url entries and scopes links per detail li
   const nonUrlLinks = item.detail.lines.filter(line => line.label !== 'URL').flatMap(line => line.links);
   assert.equal(nonUrlLinks.length, 0);
 });
+
+test('buildSnapshot shows wait details before non-candidate closing warnings', () => {
+  const board = buildBoard({
+    terminals: [
+      {
+        address: 't1',
+        created_ms: 1000,
+        state: 'live',
+        cwd: '/w/shop',
+        status: { app: 'claude', state: 'idle' },
+        labels: { 'tree.slug': 'gate', 'tree.title': '門の作業' },
+        status_ms: NOW - 60_000,
+      },
+    ],
+    waits: [
+      {
+        wait_id: 'a/work-11111111',
+        state: 'waiting',
+        created_at: new Date(NOW - 30_000).toISOString(),
+        waiting_for: { any: [{ event: 'work.done', ref: 'work:lead' }] },
+        then: { target: 'session:gate', instruction: 'leadの後の手順' },
+        ext: { tool: 'hct', kind: 'work', title: 'leadの作業', destination: { terminal: 't1', created_ms: 1000 } },
+      },
+    ],
+    now: NOW,
+    me: 'me',
+  });
+  board.roots[0].closing = {
+    isCandidate: false,
+    basis: '',
+    remaining: [{ text: '終わっていない待ちが 1件: leadの作業' }],
+    unconfirmed: [{ text: '作業が終わったか' }],
+  };
+  const { snapshot } = buildSnapshot(board, { revision: 1, now: NOW });
+  const lines = snapshot.tabs[0].sections[0].items[0].detail.lines;
+  const waitIdx = lines.findIndex(line => line.label === '終わったら' && line.value === 'leadの後の手順');
+  const closingIdx = lines.findIndex(line => line.label === '閉じる前に残っているもの');
+  assert.ok(waitIdx >= 0);
+  assert.ok(closingIdx >= 0);
+  assert.ok(waitIdx < closingIdx);
+});

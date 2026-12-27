@@ -328,24 +328,29 @@ fn main() {
 
     let _ = terminal.clear();
     let mut last_state = String::new();
+    let mut dirty = true;
 
     while !app.should_quit {
-        let mut links = Vec::new();
-        if terminal
-            .draw(|frame| {
-                links = ui::render(frame, &mut app);
-            })
-            .is_err()
-        {
-            break;
+        if dirty {
+            let mut links = Vec::new();
+            if terminal
+                .draw(|frame| {
+                    links = ui::render(frame, &mut app);
+                })
+                .is_err()
+            {
+                break;
+            }
+            write_osc8_links(&links);
+            write_state(args.state_out.as_deref(), &app, &mut last_state);
+            dirty = false;
         }
-        write_osc8_links(&links);
-        write_state(args.state_out.as_deref(), &app, &mut last_state);
 
         match rx.recv_timeout(Duration::from_millis(80)) {
             Ok(LoopEvent::Backend(msg)) => {
                 let out = app.apply_backend(msg, Instant::now());
                 send_messages(&mut ipc_writer, &out);
+                dirty = true;
             }
             Ok(LoopEvent::BackendClosed) => {
                 app.should_quit = true;
@@ -353,12 +358,16 @@ fn main() {
             Ok(LoopEvent::Term(ev)) => {
                 let out = app.handle_event(ev, Instant::now());
                 send_messages(&mut ipc_writer, &out);
+                dirty = true;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         let tick_out = app.tick(Instant::now());
-        send_messages(&mut ipc_writer, &tick_out);
+        if !tick_out.is_empty() {
+            send_messages(&mut ipc_writer, &tick_out);
+            dirty = true;
+        }
     }
 }
 

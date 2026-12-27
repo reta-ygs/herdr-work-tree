@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
@@ -423,5 +424,89 @@ test('isolated PTY: narrow 60x15 expands detail on Enter and OSC 8 respects link
   assert.equal(multiUrlRes.code, 0);
   for (const url of ['https://linear.app/acme/issue/OPS-7', 'https://github.com/acme/shop/pull/41']) {
     assert.ok(multiUrlRes.pty.includes(`\x1b]8;;${url}\x07${url}\x1b]8;;\x07`), url);
+  }
+});
+
+test('isolated PTY: idle board and input modal emit zero bytes and bracketed paste submits to confirm', () => {
+  const bin = findViewBin();
+  assert.ok(bin);
+  const statePath = path.join(os.tmpdir(), `hct-view-idle-${process.pid}-${Date.now()}.json`);
+  const script = `
+import fcntl, json, os, pty, select, struct, subprocess, sys, termios, time
+cfg = json.loads(sys.stdin.read())
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 100, 0, 0))
+in_r, in_w = os.pipe()
+out_r, out_w = os.pipe()
+os.set_inheritable(in_r, True)
+os.set_inheritable(out_w, True)
+proc = subprocess.Popen(
+    [cfg["bin"], "--ipc-in-fd", str(in_r), "--ipc-out-fd", str(out_w), "--state-out", cfg["state"]],
+    stdin=slave, stdout=slave, stderr=slave, pass_fds=(in_r, out_w), close_fds=True,
+)
+os.close(slave); os.close(in_r); os.close(out_w)
+def drain(dur):
+    end = time.monotonic() + dur
+    out = b""
+    while time.monotonic() < end:
+        r, _, _ = select.select([master], [], [], 0.02)
+        if r:
+            try:
+                out += os.read(master, 65536)
+            except OSError:
+                break
+    return out
+os.write(in_w, (json.dumps({"type": "snapshot", "snapshot": cfg["snap"]}) + "\\n").encode())
+drain(0.2)
+idle_list = len(drain(0.45))
+os.write(in_w, (json.dumps({"type": "prompt", "prompt": cfg["prompt"]}) + "\\n").encode())
+drain(0.2)
+idle_prompt = len(drain(0.45))
+os.write(master, cfg["paste"].encode())
+after_paste = drain(0.3).decode("utf-8", errors="replace")
+state = json.loads(open(cfg["state"]).read())
+os.close(in_w)
+proc.wait(timeout=3)
+os.close(master); os.close(out_r)
+print(json.dumps({"idle_list": idle_list, "idle_prompt": idle_prompt, "modal": state["modal"], "after_paste": after_paste}))
+`;
+  try {
+    const prompt = {
+      request_id: 'paste-1',
+      mode: 'input',
+      title: '回答: 承認',
+      confirm_title: '回答: 承認（送る前の確認）',
+      submit_label: '送る',
+      sending_label: '送信中…',
+      waiting_hint: '',
+      empty_label: '（文章なし）',
+      locked_hint: '',
+      armed_hint: '',
+      about: [['宛先', 'gate（t1）  待機中']],
+      about_confirm: null,
+      warning: '',
+      initial_text: '',
+      whole_preview_prefix: null,
+      fixed_body: null,
+      required: false,
+      max_chars: 4000,
+      count_chars: true,
+    };
+    const out = JSON.parse(execFileSync(findPython(), ['-c', script], {
+      input: JSON.stringify({
+        bin,
+        snap: multiWaitSnapshot(false),
+        prompt,
+        state: statePath,
+        paste: '\x1b[200~月末締めで進めてください。$(touch pwned) `x`\x1b[201~\r',
+      }),
+      encoding: 'utf8',
+    }));
+    assert.equal(out.idle_list, 0);
+    assert.equal(out.idle_prompt, 0);
+    assert.equal(out.modal, 'confirm');
+    assert.ok(stripVTControlCharacters(out.after_paste).includes('送る前の確認'));
+  } finally {
+    fs.rmSync(statePath, { force: true });
   }
 });

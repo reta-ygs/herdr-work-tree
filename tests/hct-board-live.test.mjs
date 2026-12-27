@@ -79,7 +79,7 @@ test('the board survives a core restart, a small pane and a lost store', async (
   await rpc('server.restart').catch(() => {});
   await until(async () => (await hct('ls')).code === 0, '再起動した core');
   await report('api', 'working');
-  await shows('small', /あなたの番 2/);
+  await shows('small', /(?:あなたの番|要対応) 2/);
 
   process.kill(Number(process.env.HCT_TEST_SURREAL_PID));
   await shows('small', /待ち情報を取得できない/);

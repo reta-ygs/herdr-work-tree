@@ -168,7 +168,16 @@ impl App {
 
     pub fn state_dump(&self) -> StateDump {
         let tab = self.current_tab_id().to_string();
-        let key = self.selected_key().unwrap_or("").to_string();
+        let selected_key = self.selected_key().unwrap_or("").to_string();
+        let in_detail = self.focus == PaneFocus::Detail && self.modal.is_none();
+        let key = if in_detail {
+            self.selected_actions()
+                .get(self.action_index)
+                .map(|a| format!("action:{}:{}", self.action_index, a.id))
+                .unwrap_or_else(|| selected_key.clone())
+        } else {
+            selected_key.clone()
+        };
         let focus = match self.focus {
             PaneFocus::List => "list",
             PaneFocus::Detail => "detail",
@@ -183,7 +192,7 @@ impl App {
             Some(Modal::Prompt(_)) => "input",
         }
         .to_string();
-        let text = if self.focus == PaneFocus::Detail && self.modal.is_none() {
+        let text = if in_detail {
             self.selected_actions()
                 .iter()
                 .enumerate()
@@ -197,13 +206,26 @@ impl App {
             self.visible_items()
                 .into_iter()
                 .map(|item| {
-                    let prefix = if item.key == key { "❯ " } else { "  " };
+                    let prefix = if item.key == selected_key { "❯ " } else { "  " };
                     let icon = if item.icon.is_empty() {
                         String::new()
                     } else {
                         format!("{} ", item.icon)
                     };
-                    format!("{prefix}{}{icon}{} {}", item.lead, item.title, item.subtitle)
+                    let mut parts = vec![format!("{prefix}{}{icon}{}", item.lead, item.title)];
+                    if !item.right_tags.is_empty() {
+                        parts.push(item.right_tags.join("  "));
+                    }
+                    if !item.subtitle.is_empty() {
+                        parts.push(item.subtitle.clone());
+                    }
+                    if !item.problem.is_empty() {
+                        parts.push(item.problem.clone());
+                    }
+                    if !item.reason.is_empty() || !item.more.is_empty() {
+                        parts.push(format!("{}{}", item.reason, item.more));
+                    }
+                    parts.join(" ")
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -534,20 +556,27 @@ impl App {
                     self.notice = None;
                 }
             }
-            KeyCode::Left | KeyCode::Char('h') if self.focus == PaneFocus::List => {
+            KeyCode::Left if self.focus == PaneFocus::List => {
                 self.switch_tab(-1, now, out);
             }
-            KeyCode::Right | KeyCode::Char('l') if self.focus == PaneFocus::List => {
+            KeyCode::Right if self.focus == PaneFocus::List => {
                 self.switch_tab(1, now, out);
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.cursor_jumped_at = None;
                 if self.focus == PaneFocus::List {
                     self.move_list(-1, out);
-                } else if !self.selected_actions().is_empty() {
-                    self.action_index = self.action_index.saturating_sub(1);
                 } else {
-                    self.detail_scroll = self.detail_scroll.saturating_sub(1);
+                    let len = self.selected_actions().len();
+                    if len > 0 {
+                        self.action_index = if self.action_index == 0 {
+                            len - 1
+                        } else {
+                            self.action_index - 1
+                        };
+                    } else {
+                        self.detail_scroll = self.detail_scroll.saturating_sub(1);
+                    }
                 }
             }
             KeyCode::Down | KeyCode::Char('j') => {
@@ -557,7 +586,7 @@ impl App {
                 } else {
                     let len = self.selected_actions().len();
                     if len > 0 {
-                        self.action_index = (self.action_index + 1).min(len - 1);
+                        self.action_index = (self.action_index + 1) % len;
                     } else {
                         self.detail_scroll = self.detail_scroll.saturating_add(1);
                     }
@@ -659,7 +688,11 @@ impl App {
             .selected_key()
             .and_then(|key| keys.iter().position(|k| k == key))
             .unwrap_or(0);
-        let next_idx = (current_idx as isize + delta).clamp(0, keys.len() as isize - 1) as usize;
+        let next_idx = if delta.abs() == 1 {
+            (current_idx as isize + delta).rem_euclid(keys.len() as isize) as usize
+        } else {
+            (current_idx as isize + delta).clamp(0, keys.len() as isize - 1) as usize
+        };
         let tab_id = self.current_tab_id().to_string();
         self.cursors.insert(tab_id, keys[next_idx].clone());
         self.notice = None;

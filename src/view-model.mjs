@@ -130,14 +130,9 @@ export function buildDetailData(target, { now = Date.now(), past = null, depende
     mainLines.push(kv(ended.question ? '質問' : '確認', ended.question || ended.title));
   }
   const closing = gone || unknown || isAsking ? null : node?.closing;
-  if (closing) {
-    if (closing.isCandidate) {
-      mainLines.push(kv('閉じてよい理由', closing.basis));
-      mainLines.push(kv('残っているもの', 'なし'));
-    } else {
-      if (closing.remaining.length > 0) mainLines.push(kv('閉じる前に残っているもの', closing.remaining.map(({ text }) => text).join('、')));
-      if (closing.unconfirmed.length > 0) mainLines.push(kv('閉じる前に確認できないもの', closing.unconfirmed.map(({ text }) => text).join('、')));
-    }
+  if (closing?.isCandidate) {
+    mainLines.push(kv('閉じてよい理由', closing.basis));
+    mainLines.push(kv('残っているもの', 'なし'));
   }
   if (unplanned && !closing?.isCandidate) {
     mainLines.push(hintLine('再開のきっかけが登録されていない'));
@@ -231,6 +226,11 @@ export function buildDetailData(target, { now = Date.now(), past = null, depende
     }
     if (!wait.owner) mainLines.push(kv('取り消す', `hct cancel ${wait.short}`, { dim: true }));
   });
+
+  if (closing && !closing.isCandidate) {
+    if (closing.remaining.length > 0) mainLines.push(kv('閉じる前に残っているもの', closing.remaining.map(({ text }) => text).join('、')));
+    if (closing.unconfirmed.length > 0) mainLines.push(kv('閉じる前に確認できないもの', closing.unconfirmed.map(({ text }) => text).join('、')));
+  }
 
   if (unplanned) {
     const stopped = new Date(node?.since ?? NaN).getTime();

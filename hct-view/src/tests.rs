@@ -771,7 +771,7 @@ fn list_shows_scroll_indicators_when_items_overflow() {
     let mut app = App::new(true);
     let now = Instant::now();
     let mut snap = sample_snapshot();
-    for i in 0..8 {
+    for i in 0..4 {
         snap.tabs[0].sections[0].items.push(ListItem {
             key: format!("e:session:extra-{i}"),
             group: "user".into(),
@@ -795,4 +795,80 @@ fn list_shows_scroll_indicators_when_items_overflow() {
     app.apply_backend(BackendMessage::Snapshot { snapshot: snap }, now);
     let top_screen = render_to_string(&mut app, 110, 16);
     assert!(top_screen.contains("↓ "));
+}
+
+#[test]
+fn list_and_detail_cursor_wrap_and_state_dump_tracks_actions_and_right_tags() {
+    let mut app = App::new(true);
+    let now = Instant::now();
+    let mut snap = sample_snapshot();
+    snap.tabs[0].sections[0].items[0].right_tags = vec!["2件が待つ".into()];
+    app.apply_backend(BackendMessage::Snapshot { snapshot: snap }, now);
+
+    let d0 = app.state_dump();
+    assert!(d0.text.contains("2件が待つ"));
+    assert_eq!(d0.key, "e:session:pay-api");
+
+    app.handle_event(key(KeyCode::Char('h')), now);
+    assert_eq!(app.current_tab_id(), "work");
+
+    app.handle_event(key(KeyCode::Up), now);
+    assert_eq!(app.selected_key(), Some("e:session:mobile"));
+    app.handle_event(key(KeyCode::Down), now);
+    assert_eq!(app.selected_key(), Some("e:session:pay-api"));
+
+    app.handle_event(key(KeyCode::Enter), now);
+    assert_eq!(app.focus, PaneFocus::Detail);
+    let a0 = app.state_dump();
+    app.handle_event(key(KeyCode::Down), now);
+    let a1 = app.state_dump();
+    assert_ne!(a0.key, a1.key);
+    assert!(a1.text.contains("❯ "));
+    let action_count = app.selected_actions().len();
+    assert!(action_count >= 2);
+    for _ in 1..action_count {
+        app.handle_event(key(KeyCode::Down), now);
+    }
+    let a_wrap = app.state_dump();
+    assert_eq!(a_wrap.key, a0.key);
+}
+
+#[test]
+fn subtitle_uses_unused_width_and_stacked_detail_expands_on_focus() {
+    let mut app = App::new(true);
+    let now = Instant::now();
+    let mut snap = sample_snapshot();
+    snap.tabs[0].sections[0].items[0].subtitle = "受付の作業 · gate · 作業中".into();
+    snap.tabs[0].sections[0].items[0].reason = "自由回答".into();
+    for i in 0..4 {
+        snap.tabs[0].sections[0].items[0].detail.as_mut().unwrap().lines.push(DetailLine {
+            kind: "kv".into(),
+            label: Some(format!("項目{i}")),
+            value: format!("値{i}"),
+            color: None,
+            bold: false,
+            dim: false,
+            links: vec![],
+        });
+    }
+    snap.tabs[0].sections[0].items[0].detail.as_mut().unwrap().lines.push(DetailLine {
+        kind: "kv".into(),
+        label: Some("開く".into()),
+        value: "hc attach t10".into(),
+        color: None,
+        bold: false,
+        dim: false,
+        links: vec![],
+    });
+    app.apply_backend(BackendMessage::Snapshot { snapshot: snap }, now);
+
+    let wide100 = render_to_string(&mut app, 100, 36);
+    assert!(wide100.contains("作業中"));
+    assert!(wide100.contains("自由回答"));
+
+    app.handle_event(key(KeyCode::Enter), now);
+    assert_eq!(app.focus, PaneFocus::Detail);
+    let stacked80 = render_to_string(&mut app, 80, 24);
+    assert!(stacked80.contains("操作選択中"));
+    assert!(stacked80.contains("hc attach t10"));
 }

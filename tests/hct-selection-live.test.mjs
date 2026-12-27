@@ -28,7 +28,7 @@ test('an open detail does not move to another session that takes the slug', asyn
   const wait = await register('time', '明日 9:00', '--slug', 'pinned', '--then', '見直す', '--resume');
   await openBoard('pins', 80, 24, '--all', inRex);
   await choose('pins', 'pinned');
-  await press('pins', 'enter', new RegExp(`hc attach ${address}[^]*操作選択中`));
+  await press('pins', 'enter', new RegExp(`操作選択中[^]*hc attach ${address}`));
   await rpc('terminal.kill', { terminal: 'first' });
   await shows('pins', /動作中のセッションなし/);
   await fake('second', 'claude', 'idle');
