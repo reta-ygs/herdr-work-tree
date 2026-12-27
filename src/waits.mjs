@@ -333,10 +333,10 @@ export async function listReports() {
   return found.map(({ time, ...report }) => ({ ...report, time: new Date(time).getTime() }));
 }
 
-export async function completeWork(ref, { outcome = 'done', note, terminal, session, isOwn = async () => false } = {}) {
+export async function completeWork(ref, { outcome = 'done', note, terminal, session, isOwn = async () => false, now = new Date() } = {}) {
   const text = limited('--note', note ?? '');
   return withWorkLock(ref, async () => {
-    const now = new Date();
+    const at = now instanceof Date ? now : new Date(now);
     const waiting = (await listActive()).filter(other => workRef(other) && sameWork(workRef(other), ref));
     const workspaces = new Set(waiting.map(other => issueInRef(workRef(other))?.workspace).filter(Boolean));
     if (issueInRef(ref) && !issueInRef(ref).workspace && workspaces.size > 1) {
@@ -348,7 +348,7 @@ export async function completeWork(ref, { outcome = 'done', note, terminal, sess
     const events = new Map([...refs].map(target => [target, {
       event_id: newEventId(),
       type: KINDS.work.outcomes[outcome],
-      time: now,
+      time: at,
       ref: target,
       source: doneSource(),
       visibility: 'private',
@@ -358,12 +358,12 @@ export async function completeWork(ref, { outcome = 'done', note, terminal, sess
     const moved = [];
     const refused = [];
     for (const wait of waiting) {
-      if (isRecent(wait, now)) {
+      if (isRecent(wait, at)) {
         refused.push(wait);
         continue;
       }
       chooseEvent(wait, outcome);
-      const changed = await record(wait, events.get(workRef(wait)), { note: text, now, resumed: await isOwnResume(wait, isOwn) });
+      const changed = await record(wait, events.get(workRef(wait)), { note: text, now: at, resumed: await isOwnResume(wait, isOwn) });
       if (changed) moved.push(changed);
     }
     return { moved, refused };
