@@ -281,3 +281,28 @@ test('a restored seat that was killed before it was recorded stays stopped', asy
   await succeed('ok', id, '--done');
   await succeed('up', '--restore', 'work');
 });
+
+test('a due wait restores the coordinator with coordinatorName and keeps coord internally', async () => {
+  const baseConfig = JSON.parse(fs.readFileSync(process.env.HCT_CONFIG, 'utf8'));
+  const configFile = path.join(work, 'revive-coord-name.json');
+  const writeConfig = coordinatorName => {
+    fs.writeFileSync(configFile, JSON.stringify({ ...baseConfig, coordinatorName }));
+    return { HCT_CONFIG: configFile };
+  };
+  const started = await hctWith(writeConfig('shop.coord'), 'up', '--agent', 'claude', '--cwd', repo, '--no-attach');
+  assert.equal(started.code, 0, started.stderr);
+  const before = await ready('coord', 'claude');
+  assert.equal(before.name, 'shop.coord');
+  assert.equal(before.labels['tree.slug'], 'coord');
+  const id = await loseWithWait('coord');
+  const report = await runCheck(writeConfig('revived.coord'));
+  assert.deepEqual(report.restored, ['coord']);
+  const after = await ready('coord', 'claude');
+  assert.notEqual(after.address, before.address);
+  assert.equal(after.name, 'revived.coord');
+  assert.equal(after.labels['tree.slug'], 'coord');
+  await runCheck(writeConfig('revived.coord'));
+  await until(async () => await deliveries('coord') === 1, '再開の指示');
+  await succeed('ok', id, '--done');
+  await succeed('close', 'coord', '--force');
+});

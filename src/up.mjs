@@ -49,15 +49,16 @@ function chooseFolder(cwd) {
 }
 
 async function find() {
-  const { coordinatorName } = readConfig();
   const terminals = await listTerminals();
   const holders = terminals.filter(terminal => slugOf(terminal) === SLUG);
   if (holders.length > 1) throw new HctError(`${SLUG} が複数ある: ${holders.map(({ address }) => address).join(', ')}`);
+  if (holders.length === 1) return holders[0];
+  const { coordinatorName } = readConfig();
   const unmanaged = terminals.find(terminal => terminal.name === coordinatorName && !slugOf(terminal));
-  if (holders.length === 0 && unmanaged) {
+  if (unmanaged) {
     throw new HctError(`${unmanaged.address} が ${coordinatorName} という名前で動作中。使うなら hct adopt ${unmanaged.address} --as ${SLUG} を実行する`);
   }
-  return holders[0];
+  return undefined;
 }
 
 function hasNoAgent(record, holder) {

@@ -400,18 +400,33 @@ test('coordinatorName names only the coordinator terminal on start and restore w
   assert.equal(waitOf(waitId).state, 'triggered');
   await steps('ok', waitId, '--done');
 
-  const otherEnv = writeConfig({ coordinatorName: 'other-coord' });
+  const otherEnv = writeConfig({ coordinatorName: 'shop.coord' });
+  const brokenFile = path.join(work, 'broken-config.json');
+  fs.writeFileSync(brokenFile, '{');
+  const missingFile = path.join(work, 'missing-config.json');
+  const invalidNameFile = path.join(work, 'invalid-name-config.json');
+  fs.writeFileSync(invalidNameFile, JSON.stringify({ ...baseConfig, coordinatorName: 't2k8' }));
   const countBefore = starts().length;
-  const reattached = await hctWith(otherEnv, 'up', '--no-attach');
-  assert.equal(reattached.code, 0, reattached.stderr);
-  assert.match(reattached.stdout, /コーディネーターは動作中/);
-  const same = await terminal('coord');
-  assert.deepEqual([same.address, same.created_ms, same.name], [coord.address, coord.created_ms, 'shop-coord']);
-  assert.equal(starts().length, countBefore);
+  for (const env of [otherEnv, { HCT_CONFIG: brokenFile }, { HCT_CONFIG: missingFile }, { HCT_CONFIG: invalidNameFile }]) {
+    const reattached = await hctWith(env, 'up', '--no-attach');
+    assert.equal(reattached.code, 0, reattached.stderr);
+    assert.match(reattached.stdout, /コーディネーターは動作中/);
+    const same = await terminal('coord');
+    assert.deepEqual([same.address, same.created_ms, same.name], [coord.address, coord.created_ms, 'shop-coord']);
+    assert.equal(starts().length, countBefore);
+  }
 
   assert.equal((await hctWith(otherEnv, 'swap', 'coord', 'codex')).code, 0);
   const swapped = await ready('coord', 'codex');
   assert.deepEqual([swapped.address, swapped.name], [coord.address, 'shop-coord']);
+
+  order('coord', 'quit');
+  await until(() => readSeat('coord')?.phase === 'empty', '空の席');
+  for (const [env, pattern] of [[{ HCT_CONFIG: brokenFile }, /設定を読めない/], [{ HCT_CONFIG: invalidNameFile }, /ターミナル ID と同じ形にできない/]]) {
+    const refused = await hctWith(env, 'up', '--no-attach');
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, pattern);
+  }
 
   const sessionBefore = readRecord('coord').sessions.codex;
   await rpc('terminal.kill', { terminal: swapped.address });
@@ -421,7 +436,7 @@ test('coordinatorName names only the coordinator terminal on start and restore w
   assert.match(restored.stdout, /coord を作り直した.*同じ会話を再開/);
   const after = await ready('coord', 'codex');
   assert.notEqual(after.address, swapped.address);
-  assert.equal(after.name, 'other-coord');
+  assert.equal(after.name, 'shop.coord');
   assert.equal(after.labels['tree.slug'], 'coord');
   assert.equal(readRecord('coord').sessions.codex, sessionBefore);
   assert.equal((await terminal('shop-api')).labels['tree.parent'], 'coord');
