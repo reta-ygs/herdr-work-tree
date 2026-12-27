@@ -58,7 +58,7 @@ test('each session learns its own role from inside its terminal', async () => {
   assert.match(coordinator, /- pay-api（t\d+）確認待ち/);
   assert.match(coordinator, new RegExp(`\\[${id}\\] "pay-api" 確認 "仕様 - 承認済み"`));
   const lead = await askedIn('pay-api');
-  assert.match(lead, new RegExp(`リード pay-api（t\\d+）[^]*Issue PAY-12[^]*親: coord（${address}）`));
+  assert.match(lead, new RegExp(`リード pay-api（t\\d+）[^]*URL https://linear\\.app/acme/issue/PAY-12[^]*親: coord（${address}）`));
   assert.match(lead, new RegExp(id));
   const event = { hook_event_name: 'SessionStart', source: 'compact' };
   const hooked = input => askedIn('coord', `hook ${JSON.stringify(input)}`);

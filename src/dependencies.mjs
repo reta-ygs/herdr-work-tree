@@ -21,7 +21,10 @@ function linkInRef(ref) {
 const holdsLink = (node, { kind, link }) => node.links[kind].some(other => isDirect(other) && sameLink(kind, other, link))
   || node.links.url.some(other => isDirect(other) && matchesKind(kind, other, link));
 
-const isConfirmed = (node, { kind, link }) => kind !== 'pr' || !node.unconfirmed || node.manual.pr.some(other => sameLink('pr', other, link));
+const isConfirmed = (node, { kind, link }) => kind !== 'pr'
+  || !node.unconfirmed
+  || node.manual.pr.some(other => sameLink('pr', other, link))
+  || node.manual.url.some(other => matchesKind('pr', other, link));
 
 export function responsibleFor(ref, nodes) {
   const slug = slugInRef(ref);

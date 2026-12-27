@@ -80,7 +80,7 @@ test('work waits end together with hct done, once, and only for that reference',
   sql('DELETE wait WHERE wait_id = "bob/api/work-1"');
   assert.deepEqual((await list()).dependencies, []);
   for (const id of [first, second, issue, other]) await succeed('ok', id, '--done');
-  await succeed('link', 'lead', '--remove', 'issue');
+  await succeed('link', 'lead', '--remove', 'url');
 });
 
 test('work reported as finished is not waited for again by accident', async () => {

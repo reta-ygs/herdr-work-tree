@@ -84,18 +84,31 @@ function decode(text) {
   try { return decodeURIComponent(text); } catch { return text; }
 }
 
+function hasSecretFragment(hash) {
+  if (!hash || !hash.includes('=')) return false;
+  for (const part of hash.slice(1).split('&')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = decode(part.slice(0, eq)).trim();
+    const value = decode(part.slice(eq + 1));
+    if (SECRET_PARAM.test(key) || SECRET_TOKEN.test(value)) return true;
+  }
+  return false;
+}
+
 function parseGenericUrl(raw) {
   if (RAW_CONTROL.test(String(raw ?? ''))) throw usageError('URL に制御文字は使えない');
   const text = clean(raw);
   if (!text) throw usageError('URL の指定が空');
   if (text.length > MAX_URL || !URL.canParse(text)) throw usageError(`URL の形式が不正: ${text}`);
   const parsed = new URL(text);
+  if (parsed.href.length > MAX_URL) throw usageError(`URL は ${MAX_URL} 文字以内にする`);
   if (parsed.protocol !== 'https:') throw usageError(`URL は https:// で指定する: ${text}`);
   if (parsed.username || parsed.password) throw usageError('認証情報を含む URL は指定できない');
   for (const [key, value] of parsed.searchParams) {
     if (SECRET_PARAM.test(key) || SECRET_TOKEN.test(value)) throw usageError('秘密情報を含み得る URL は指定できない');
   }
-  if (SECRET_TOKEN.test(parsed.href)) throw usageError('秘密情報を含み得る URL は指定できない');
+  if (hasSecretFragment(parsed.hash) || SECRET_TOKEN.test(parsed.href)) throw usageError('秘密情報を含み得る URL は指定できない');
   return { ref: parsed.href, url: parsed.href };
 }
 
@@ -323,6 +336,16 @@ const PR_STATES = { OPEN: '開いている', MERGED: 'マージ済み', CLOSED: 
 
 export const workspaceOf = link => ISSUE_URL.exec(link.url ?? '')?.[1].toLowerCase() ?? null;
 export const ownPullRequests = node => node.links.pr.filter(link => link.source !== 'inherited' && !link.candidate);
+export function ownIssues(node) {
+  const fromIssue = node.links.issue.filter(({ source }) => source !== 'inherited');
+  const fromUrl = node.links.url
+    .filter(({ source }) => source !== 'inherited')
+    .flatMap(link => {
+      const parsed = readLink('issue', link.url);
+      return parsed ? [{ ...parsed, source: link.source, candidate: false }] : [];
+    });
+  return unique('issue', [...fromIssue, ...fromUrl]);
+}
 export const isTrusted = (node, state) => node.lookup.status === 'known' && !(state === 'MERGED' ? node.outdated : node.unconfirmed);
 
 export function endedPullRequest(node) {

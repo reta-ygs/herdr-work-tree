@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { buildBoard, filterBoard, serializeNode } from '../src/board.mjs';
+import { judge } from '../src/closing.mjs';
 import { responsibleFor } from '../src/dependencies.mjs';
 import { detailParts } from '../src/detail.mjs';
 import { hyperlink } from '../src/hyperlinks.mjs';
@@ -36,10 +37,18 @@ test('generic --url keeps exact destinations without service-specific rewriting 
     'https://example.slack.com/archives/C0123ABC/p1700000000222222?thread_ts=1700000000.000000&cid=C0123ABC',
     'https://docs.example.com/specs/a,b?x=1,2&q=%E6%B1%BA#s,1',
     'https://docs.example.com/specs/a%2Cb?x=1%2C2#s%2C1',
+    'https://docs.example.com/guide#auth',
+    'https://docs.example.com/guide#key',
   ];
   for (const value of urls) {
     assert.deepEqual(parseLink('url', value), { ref: value, url: value });
   }
+  const japaneseWithinLimit = `https://docs.example.com/${'あ'.repeat(100)}`;
+  const encodedJapanese = parseLink('url', japaneseWithinLimit).url;
+  assert.ok(encodedJapanese.length <= 2000);
+  const kept = editLinks({ labels: {} }, { url: [japaneseWithinLimit] });
+  assert.deepEqual(readLinks({ labels: kept }, 'url').map(link => link.url), [encodedJapanese]);
+
   assert.equal(
     parseLink('url', 'HTTPS://EXAMPLE.SLACK.COM/archives/C0123ABC').url,
     'https://example.slack.com/archives/C0123ABC',
@@ -53,15 +62,22 @@ test('generic --url keeps exact destinations without service-specific rewriting 
     Object.assign(new URL('https://example.slack.com/archives/C0123ABC'), { username: 'alice', password: 'secret' }).href,
     'https://docs.example.com/spec?token=abc',
     'https://docs.example.com/spec?api_key=abc',
+    'https://docs.example.com/app#access_token=dummy_value_12345',
+    'https://docs.example.com/app#state=ok&token=dummy_value_12345',
     `https://docs.example.com/spec?x=${'ghp_'}${'a'.repeat(24)}`,
     `https://example.slack.com/archives/C0123ABC?x=${'xoxb-'}${'1'.repeat(12)}`,
     'https://example.slack.com/archives/C0123ABC\u001b[31m',
     'https://example.slack.com/archives/C0123ABC\u0007',
     `https://docs.example.com/${'a'.repeat(2000)}`,
+    `https://docs.example.com/${'あ'.repeat(250)}`,
   ];
   for (const value of invalid) {
     assert.throws(() => parseLink('url', value), error => error.exitCode === 2, value);
   }
+
+  const existing = { 'link.url': 'https://example.slack.com/archives/C0123ABC' };
+  assert.throws(() => editLinks({ labels: existing }, { url: [`https://docs.example.com/${'あ'.repeat(250)}`] }), error => error.exitCode === 2);
+  assert.deepEqual(readLinks({ labels: existing }, 'url').map(link => link.url), ['https://example.slack.com/archives/C0123ABC']);
 });
 
 test('removed registration flags are rejected on link, adopt and run CLI', () => {
@@ -290,4 +306,64 @@ test('seat records preserve link.url with commas, queries and fragments across s
     else process.env.XDG_STATE_HOME = previousState;
     fs.rmSync(work, { recursive: true, force: true });
   }
+});
+
+test('dependencies confirm --url PRs when lookup is unconfirmed and closing matches own --url issues without false positives from inherited or reference PRs', () => {
+  const prUrl = 'https://github.com/acme/shop/pull/41#discussion_r1';
+  const issueUrl = 'https://linear.app/acme/issue/TSK-711';
+  const refMergedPr = 'https://github.com/acme/shop/pull/99#discussion_r2';
+
+  const terminals = [
+    terminal('t1', { 'tree.slug': 'lead', ...editLinks({ labels: {} }, { url: [prUrl, issueUrl] }) }, { turn: 2 }),
+    terminal('t2', { 'tree.slug': 'worker', 'tree.parent': 'lead' }, { turn: 2 }),
+    terminal('t3', { 'tree.slug': 'ref-pr', ...editLinks({ labels: {} }, { url: [refMergedPr] }) }, { turn: 2 }),
+  ];
+  const facts = new Map([
+    ['t1', { status: 'known', failed: true, issue: null, teams: new Set(), prs: [] }],
+    ['t2', { status: 'known', issue: null, teams: new Set(), prs: [] }],
+    ['t3', { status: 'known', issue: null, teams: new Set(), prs: [{ ref: 'acme/shop#99', url: 'https://github.com/acme/shop/pull/99', state: 'MERGED', ended: NOW + 1000, issues: { supported: [], bare: [], teams: [] } }] }],
+  ]);
+
+  const board = buildBoard({ terminals, waits: [], facts, now: NOW });
+  const lead = board.roots.find(node => node.slug === 'lead');
+  const [worker] = lead.children;
+
+  const prOwner = responsibleFor('pr:acme/shop#41', [lead, worker]);
+  assert.deepEqual(prOwner.linked.map(node => node.slug), ['lead']);
+  assert.deepEqual(prOwner.nodes.map(node => node.slug), ['lead']);
+
+  const cleanFolder = { status: 'known', changes: 0, hasFilters: false, stashes: 0, unclaimed: 0, unpushed: 0, leftBehind: { count: 0, names: [] }, isInterrupted: false, hasSubmodules: false, isIncluded: true };
+  const cleanJobs = { status: 'known', jobs: [] };
+  const doneLead = [{ ref: 'issue:TSK-711', outcome: 'done', time: NOW + 500, session: { address: 't1', created_ms: NOW, turn: 2 } }];
+  const leadJudge = judge(lead, { waits: [], reports: doneLead, terminals, folder: cleanFolder, jobs: cleanJobs });
+  assert.equal(leadJudge.isReported, true);
+
+  const workerJudge = judge(worker, { waits: [], reports: doneLead, terminals, folder: cleanFolder, jobs: cleanJobs });
+  assert.equal(workerJudge.isReported, false);
+  assert.equal(workerJudge.isCandidate, false);
+
+  const refFacts = new Map([
+    ['t3', { status: 'known', issue: null, teams: new Set(), prs: [] }],
+  ]);
+  const refOnlyBoard = buildBoard({ terminals: [terminals[2]], waits: [], facts: refFacts, now: NOW });
+  const refOnly = refOnlyBoard.roots[0];
+  const refJudge = judge(refOnly, { waits: [], reports: [], terminals: [terminals[2]], folder: cleanFolder, jobs: cleanJobs });
+  assert.equal(refJudge.isCandidate, false);
+  assert.equal(refJudge.isReported, false);
+
+  const inheritedPrBoard = buildBoard({
+    terminals: [
+      terminal('t10', { 'tree.slug': 'parent' }, { turn: 2 }),
+      terminal('t11', { 'tree.slug': 'child', 'tree.parent': 'parent' }, { turn: 2 }),
+    ],
+    waits: [],
+    facts: new Map([
+      ['t10', { status: 'known', issue: null, teams: new Set(), prs: [{ ref: 'acme/shop#99', url: 'https://github.com/acme/shop/pull/99', state: 'MERGED', ended: NOW + 1000, issues: { supported: [], bare: [], teams: [] } }] }],
+      ['t11', { status: 'known', issue: null, teams: new Set(), prs: [] }],
+    ]),
+    now: NOW,
+  });
+  const childOfMerged = inheritedPrBoard.roots[0].children[0];
+  const childJudge = judge(childOfMerged, { waits: [], reports: [], terminals: [], folder: cleanFolder, jobs: cleanJobs });
+  assert.equal(childJudge.isCandidate, false);
 });

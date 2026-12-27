@@ -301,12 +301,16 @@ test('the board links references, pipes and the switch keep them out', async () 
     await moveTo(name, /❯ ◔ gate/, { stableList: true });
     seen[name] = await shows(name, /対象: pr:acme\/api#9/);
     await moveTo(name, /❯ \S lead/, { stableList: true });
-    seen[name] += await shows(name, /PR: acme\/shop#41[^]*Issue: OPS-7/);
+    seen[name] += await shows(name, /URL: https:\/\/linear\.app\/acme\/issue\/OPS-7[^]*https:\/\/github\.com\/acme\/shop\/pull\/41/);
   }
   const rows = text => text.split('\n').filter(line => /acme\/api#9|OPS-7/.test(line)).map(line => line.slice(line.indexOf('│')));
   assert.deepEqual(rows(seen.linked), rows(seen.plain));
   const written = fs.readFileSync(raw, 'utf8');
-  for (const [url, text] of [['https://github.com/acme/api/pull/9', 'pr:acme/api#9'], ['https://linear.app/acme/issue/OPS-7', 'OPS-7'], ['https://github.com/acme/shop/pull/41', 'acme/shop#41']]) {
+  for (const [url, text] of [
+    ['https://github.com/acme/api/pull/9', 'pr:acme/api#9'],
+    ['https://linear.app/acme/issue/OPS-7', 'https://linear.app/acme/issue/OPS-7'],
+    ['https://github.com/acme/shop/pull/41', 'https://github.com/acme/shop/pull/41'],
+  ]) {
     assert.ok(written.includes(`\u001b]8;;${url}\u0007${text}\u001b]8;;\u0007`), url);
   }
   assert.ok(!fs.readFileSync(plain, 'utf8').includes('\u001b]8;'));

@@ -136,7 +136,7 @@ test('links are recorded, detected from the current folder, inherited and search
   assert.deepEqual(await search('--issue', 'ops-7'), [['coord', false], ['lead', true], ['api', true], ['gate', false], ['quiet', true]]);
   assert.deepEqual(await search('--pr', 'acme/shop#9'), [['-', true]]);
   assert.deepEqual(await search('--project', '基盤', '--issue', 'TSK-101'), [['coord', false], ['lead', true], ['api', true]]);
-  assert.deepEqual(await search('--url', 'https://example.slack.com/archives/C0123ABC'), [['coord', true], ['lead', true], ['api', true], ['gate', true], ['quiet', true]]);
+  assert.deepEqual(await search('--url', 'https://example.slack.com/archives/C0123ABC'), [['coord', true], ['lead', true], ['api', true], ['gate', true]]);
   assert.match(await succeed('ls', '--issue', 'ENG-404'), /該当するセッションはない/);
 
   const cache = path.join(process.env.HOME, '.cache/hct/pull-requests');
@@ -181,9 +181,9 @@ test('links are recorded, detected from the current folder, inherited and search
   assert.deepEqual(await titled(), ['一覧の見た目を直す', 'pr']);
   await press('found', 'ctrl+c', /view exit 0/);
 
-  await rpc('terminal.label', { terminal: 'quiet', labels: { 'tree.slug': '', 'tree.parent': '', 'tree.role': '', 'wait.subject': '', 'link.issue': '' } });
-  await succeed('link', 'coord', '--remove', 'project');
-  await succeed('link', 'loose', '--remove', 'pr');
+  await rpc('terminal.label', { terminal: 'quiet', labels: { 'tree.slug': '', 'tree.parent': '', 'tree.role': '', 'wait.subject': '', 'link.url': '' } });
+  await succeed('link', 'coord', '--remove', 'url');
+  await succeed('link', 'loose', '--remove', 'url');
 });
 
 test('a malformed foreign record does not break the listing', async () => {
