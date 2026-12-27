@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
 import { buildBoard } from '../src/board.mjs';
-import { CHILD_RULE, DUTIES, HANDOFF_RULE, dutyFor } from '../src/duties.mjs';
+import { CHILD_RULE, COORDINATOR_RULES, DUTIES, HANDOFF_RULE, dutyFor } from '../src/duties.mjs';
 import { appendShared, createNode, sharedFile, UNWRITTEN, writeShared } from '../src/nodes.mjs';
 import { currentRole, describeRole, hookCaller, quoteData, withoutPredecessors } from '../src/role.mjs';
 import { HANDOFF } from '../src/seats.mjs';
@@ -167,6 +167,36 @@ test('the lasting prompt names the role and where to look it up', () => {
   assert.match(DUTIES.coordinator, /利用者と何かを決めたらすぐに[^]*ターンを終える前に[^]*handoff\.md/);
   assert.ok(!DUTIES.seat.includes(HANDOFF_RULE));
   for (const text of Object.values(DUTIES)) assert.match(text, /要約[^]*hct role/);
+});
+
+test('the coordinator closing delegation rule matches role output, launch duties and docs', () => {
+  const board = buildBoard({ terminals: [node('t1', 'coord'), node('t2', 'shop-api', 'coord')], waits: [], now: NOW.getTime() });
+  const coordinatorRole = describeRole(board, 't1', { now: NOW, isSeat: true });
+  const leadRole = describeRole(board, 't2', { now: NOW, isSeat: true });
+  for (const rule of COORDINATOR_RULES) {
+    assert.ok(DUTIES.coordinator.includes(rule), rule);
+    assert.ok(coordinatorRole.includes(rule), rule);
+  }
+  const required = [
+    /「閉じてよさそう」か「完了を報告済み」のセッションには、終わったかを聞かない[^]*普段は自分で閉じず/,
+    /終了の明示依頼を受けたときだけ[^]*その依頼時の対象に限り[^]*hct close（--force なし）で順に閉じてよい/,
+    /閉じる直前に hct ls と hct why で同一の席・最新の「閉じてよさそう」・結果回収済み・未処理待ち・子・変更・残存プロセス・次の予定がないことを確かめる/,
+    /継続予定のある担当、状態変化・不明、未完、未読、未登録、単に「完了を報告済み」の席、管理外・採用した端末、ユーザー端末、シェル、coord・自身は閉じず、閉じたものと見送った理由をまとめて報告する/,
+    /「次の予定が未登録」[^]*hct done を実行してもらう。この確認だけでセッションを自分で終了しない/,
+  ];
+  for (const pattern of required) {
+    assert.match(DUTIES.coordinator, pattern);
+    assert.match(coordinatorRole, pattern);
+    assert.doesNotMatch(DUTIES.seat, pattern);
+    assert.doesNotMatch(leadRole, pattern);
+  }
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const skill = fs.readFileSync(path.join(root, 'skills/work-tree/SKILL.md'), 'utf8');
+  const manual = fs.readFileSync(path.join(root, 'docs/manual.ja.md'), 'utf8');
+  const cli = fs.readFileSync(path.join(root, 'src/hct.mjs'), 'utf8');
+  assert.match(skill, /### Closing finished children on user request[^]*hct ls[^]*hct why <slug>[^]*hct close <slug>[^]*without `--force`/);
+  assert.match(manual, /不要なセッションを閉じて[^]*`hct close <slug>`（`--force` なし）[^]*`hct ls` と `hct why <slug>`/);
+  assert.match(cli, /hct close <slug> \[--force\][^]*終了を明示して依頼したときは、コーディネーターが管理下の完了済み子の席を hct ls・hct why で確認のうえ --force なしで順に閉じられる/);
 });
 
 test('a session learns to omit --agent only where the settings choose the agent', () => {

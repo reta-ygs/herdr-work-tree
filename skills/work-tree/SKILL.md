@@ -215,7 +215,7 @@ A long conversation gets compacted and loses this section. Text starting with `h
 In Codex, the sandbox cannot reach herdr-core. If the user installed the Codex rules for `hct`, then `hct ls`, `why`, `role`, `next`, `result`, `wait`, `ask` and `answered` run outside the sandbox without a review, but only as a command of their own: with a pipe, a redirection, a variable or another command on the same line they stay in the sandbox. Run the other `hct` commands that need herdr-core, such as `run`, `swap` and `close`, with a request to leave the sandbox. If `hct` says 「hc に接続できない」, run it again this way before you conclude that herdr-core is down.
 
 1. Start from `hct ls`, not from memory. Handle, in this order: finished children, waits that can resume, stopped children, then new work.
-   Leave rows marked 「閉じてよさそう」 or 「完了を報告済み」 alone: that session has already finished, and a message to it starts a new turn, which cancels its report. Tell the user that `hct view` lists the first kind for closing. For the second, `hct why <slug>` says what is left over; take that to the user, or handle it yourself if it is yours (an unread result, a wait).
+   Leave rows marked 「閉じてよさそう」 or 「完了を報告済み」 alone: that session has already finished, and a message to it starts a new turn, which cancels its report. By default, do not close them yourself: tell the user that `hct view` lists the first kind for closing. For the second, `hct why <slug>` says what is left over; take that to the user, or handle it yourself if it is yours (an unread result, a wait). Only when the user explicitly asks you to close unnecessary sessions, follow "Closing finished children on user request" below.
    Among equals, let the 「依存」 section of `hct ls` decide the order: it lists what blocks what, most blocking first. Push the left-most session of the largest chain first, and tell the user which of their answers frees the most work. 「互いに待っている」 marks sessions that wait for each other: nothing there moves until you or the user changes one of the waits. `hct ls --json` has the same data in `dependencies`; `null` means unknown, not empty.
    When you took over from another coordinator, read your `handoff.md` too.
 2. Before you start agents, agree with the user on what to run. Keep at most three working at once unless the user wants more: every agent needs memory, and hct refuses to start one above the limits in its settings.
@@ -225,7 +225,7 @@ In Codex, the sandbox cannot reach herdr-core. If the user installed the Codex r
 6. If a child stopped at a usage limit, follow the order in "Running other agents". If a lead and its worker both stopped, swap the lead first and let the new lead deal with its worker.
    Sessions that were only adopted are not seats and cannot be swapped: ask them for a handover, let the user end them, then `hct run` the same slug.
    After a reboot, `hct up --no-attach` lists the seats and sessions that were lost. Ask the user before you run `hct up --restore`: it starts agents. `hct check` may have restored some already, because a wait with `--resume` ended; `hct ls` shows them as running. It leaves out seats that were killed, whose terminal record was removed (`hc rm`), whose last start has an unknown outcome, or that were being closed; name one to restore it.
-7. If a session is idle with no PR, no report and no registered next step (「次の予定が未登録」), nobody can tell whether it is finished. Check `hct why <slug>` first: if it shows a report, do not ask. Otherwise ask that session itself, once: is the work finished, and what is left? If it is finished, have it run `hct done`; `hct view` then lists it under 「閉じてよさそう」 when nothing remains. If something is left, have it register the wait or continue. Do not decide for it, and do not take silence as "finished".
+7. If a session is idle with no PR, no report and no registered next step (「次の予定が未登録」), nobody can tell whether it is finished. Check `hct why <slug>` first: if it shows a report, do not ask. Otherwise ask that session itself, once: is the work finished, and what is left? If it is finished, have it run `hct done`; `hct view` then lists it under 「閉じてよさそう」 when nothing remains. If something is left, have it register the wait or continue. Do not decide for it, and do not take silence as "finished". Do not end a session based on this check alone.
    Never end a session that is not a seat, whatever its state: only the user does that, on the confirmation screen of `hct view`.
 8. When nothing can move, bring `handoff.md` up to date, summarise what waits for whom and end your turn. Do not poll.
 9. You can be replaced at any time, without warning. Write to your `handoff.md` right after every decision you make with the user, and before you end a turn in which something changed:
@@ -236,6 +236,25 @@ In Codex, the sandbox cannot reach herdr-core. If the user installed the Codex r
    If `hct role` prints no path, this session was only adopted and has no such file. Do not make one yourself: tell the user your open decisions and promises in the conversation, and that ending this session and running `hct up` puts the coordinator in a seat.
 
 Merging, releasing and posting need the user's approval, whoever does the work.
+
+### Closing finished children on user request
+
+When the user explicitly asks you to close unnecessary or finished sessions (for example, 「不要なセッションを閉じて」), you may close eligible managed child seats one by one within the scope of that single request, without asking the user to confirm each row in `hct view`.
+
+- **Authority and scope**: Your only authority to close is the user's explicit request. Limit candidates to the seats present at the time of that request. Do not close sessions proactively, unconditionally in bulk, or after the request is finished.
+- **No re-querying finished children**: Never send a message to a session marked 「閉じてよさそう」 or 「完了を報告済み」 to ask whether it is finished. Keep the existing check flow (step 7 above) for 「次の予定が未登録」.
+- **Check right before each close**: Use the existing `hct ls`, `hct why <slug>`, and `hct close <slug>` commands. Right before closing each candidate, re-check with `hct ls` and `hct why <slug>` that:
+  - it is a managed child seat under your tree and still the same seat/terminal as when the user asked,
+  - its latest state is 「閉じてよさそう」,
+  - its result has been read and collected,
+  - it has no open waits, no children, no uncommitted or unpushed changes, no remaining processes, and no next plan.
+- **Out of scope (skip and do not close)**:
+  - any seat with continuing or planned work,
+  - any seat whose state changed or cannot be checked,
+  - unfinished sessions, unread results, 「次の予定が未登録」, or seats marked only 「完了を報告済み」,
+  - unmanaged or adopted (`hct adopt`) terminals, user terminals, shells, `coord`, and yourself.
+- **No `--force` or bypass**: Run `hct close <slug>` without `--force`. Never force-close or bypass safety checks. If `hct close <slug>` refuses or fails, leave the seat open and record the reason.
+- **Summary report**: When done, report in one summary which child seats were closed and why any other candidates were skipped.
 
 ## Changing the tree
 

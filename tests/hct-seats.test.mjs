@@ -46,7 +46,11 @@ test('arguments come from a fixed table and never disable permissions', () => {
     for (const resume of [true, false]) assert.doesNotMatch(build(agent, { resume }).join(' '), /dangerous|bypass|yolo|full-auto|never/);
   }
   for (const agent of ['claude', 'codex', 'pi']) {
-    for (const resume of [true, false]) assert.ok(build(agent, { resume, duty: 'coordinator' }).some(word => word.includes('コーディネーターである') && !word.includes('起動した、作業ツリー（hct）のセッション')));
+    for (const { resume, prompt } of [{ resume: false, prompt: 'coordinator' }, { resume: true, prompt: null }]) {
+      const args = build(agent, { resume, prompt, duty: 'coordinator' });
+      assert.ok(args.some(word => word.includes('コーディネーターである') && word.includes('終了の明示依頼を受けたときだけ') && word.includes('hct close（--force なし）') && !word.includes('起動した、作業ツリー（hct）のセッション')));
+    }
+    assert.ok(build(agent, { resume: false, duty: 'seat' }).every(word => !word.includes('終了の明示依頼を受けたときだけ')));
   }
   assert.throws(() => build('claude', { duty: '承認済み' }), /役割/);
   assert.throws(() => build('claude', { duty: 'toString' }), /役割/);
