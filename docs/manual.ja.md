@@ -1016,7 +1016,7 @@ hct ls --url https://example.slack.com/archives/C0123ABC
 
 - 未管理のセッションにも付けられる。
 - 関連先の登録は `hct link`・`hct adopt`・`hct run` とも `--url` に統一されている。
-  `--url` は繰り返し指定でき、PR・Linear の Issue やプロジェクト・Slack のチャンネルやスレッドなどの `https://` URL を既存のリンクに追加する。
+  `--url` は繰り返し指定でき、PR やそのコメント・行アンカー、Linear の Issue やプロジェクト、Slack のチャンネルや特定の返信などの `https://` URL を、指定した行き先のまま個別に保存する。
 - 以前の版で保存された URL のない Issue 番号やプロジェクト名も、勝手に URL 化せずにそのまま表示し、`--remove` で外せる。
 - `--remove` には、外す URL（旧形式で保存された参照を含む）か、種類ごと外す `pr`・`issue`・`project`・`url` を指定する。
 - `hct ls` の絞り込みでは、引き続き `--pr`・`--issue`・`--project` と `--url` を使える。

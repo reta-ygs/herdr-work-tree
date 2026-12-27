@@ -286,22 +286,20 @@ test('links are parsed, encoded in labels and edited per kind', () => {
   for (const [kind, value] of [['pr', '#7'], ['issue', 'TSK'], ['issue', 'https://example.com/TSK-1'], ['project', 'https://example.com/x'], ['project', ' \u0007'], ['project', 'x'.repeat(201)]]) {
     assert.throws(() => parseLink(kind, value), error => error.exitCode === 2, `${kind} ${value}`);
   }
-  let labels = { 'link.project': '決済%2C 刷新 100%25,a%252Cb' };
+  let labels = { 'link.project': '決済%2C 刷新 100%25,a%252Cb,https://linear.app/acme/project/%E6%B1%BA-0123456789ab', 'link.pr': 'acme/shop#1,acme/shop#2' };
   const edit = options => { labels = { ...labels, ...editLinks({ labels }, options) }; };
   const names = kind => readLinks({ labels }, kind).map(link => link.ref);
-  edit({ url: ['https://linear.app/acme/project/%E6%B1%BA-0123456789ab', 'https://github.com/acme/shop/pull/1', 'https://github.com/acme/shop/pull/2', 'https://github.com/Acme/Shop/pull/1'] });
-  assert.equal(labels['link.project'], '決済%2C 刷新 100%25,a%252Cb,https://linear.app/acme/project/%E6%B1%BA-0123456789ab');
   assert.deepEqual(names('project'), ['決済, 刷新 100%', 'a%2Cb', '決']);
   assert.deepEqual(names('pr'), ['acme/shop#1', 'acme/shop#2']);
   edit({ remove: ['決済, 刷新 100%', 'https://github.com/acme/shop/pull/1'] });
   assert.deepEqual([names('project'), names('pr')], [['a%2Cb', '決'], ['acme/shop#2']]);
-  edit({ remove: ['project'], url: ['https://linear.app/acme/issue/tsk-1'] });
+  edit({ remove: ['project'], url: ['https://linear.app/acme/issue/TSK-1', 'https://example.slack.com/archives/C0123ABC'] });
   labels['link.project'] = 'C++,C#,Phase 1.5,Phase 1-5,ｃ＋＋';
   assert.deepEqual(names('project'), ['C++', 'C#', 'Phase 1.5', 'Phase 1-5']);
-  edit({ url: ['https://linear.app/acme/project/phase-1-5-0123456789ab'], remove: ['c#'] });
+  edit({ remove: ['c#'] });
   assert.deepEqual(names('project'), ['C++', 'Phase 1.5', 'Phase 1-5']);
-  edit({ remove: ['project'] });
-  assert.deepEqual(labels, { 'link.project': '', 'link.pr': 'acme/shop#2', 'link.issue': 'https://linear.app/acme/issue/TSK-1' });
+  edit({ remove: ['project', 'https://example.slack.com/archives/C0123ABC'] });
+  assert.deepEqual(labels, { 'link.project': '', 'link.pr': 'acme/shop#2', 'link.url': 'https://linear.app/acme/issue/TSK-1' });
   assert.throws(() => edit({ remove: ['TSK-9'] }), error => error.exitCode === 3);
   assert.deepEqual(readLinks({ labels: { 'link.pr': 'junk,acme/shop#3', 'link.project': '100%達成' } }, 'pr').map(link => link.ref), ['acme/shop#3']);
   assert.equal(readLinks({ labels: { 'link.project': '100%達成' } }, 'project')[0].ref, '100%達成');

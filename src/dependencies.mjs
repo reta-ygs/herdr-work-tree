@@ -1,7 +1,7 @@
 import { clean } from './text.mjs';
 import { issueUrl } from './hyperlinks.mjs';
 import { issueInRef } from './kinds.mjs';
-import { readLink, sameLink } from './links.mjs';
+import { matchesKind, readLink, sameLink } from './links.mjs';
 
 const UNSETTLED = ['unchecked', 'pending', 'unknown'];
 
@@ -18,7 +18,8 @@ function linkInRef(ref) {
   return link && { kind, link };
 }
 
-const holdsLink = (node, { kind, link }) => node.links[kind].some(other => isDirect(other) && sameLink(kind, other, link));
+const holdsLink = (node, { kind, link }) => node.links[kind].some(other => isDirect(other) && sameLink(kind, other, link))
+  || node.links.url.some(other => isDirect(other) && matchesKind(kind, other, link));
 
 const isConfirmed = (node, { kind, link }) => kind !== 'pr' || !node.unconfirmed || node.manual.pr.some(other => sameLink('pr', other, link));
 

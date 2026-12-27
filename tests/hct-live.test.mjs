@@ -117,14 +117,16 @@ test('links are recorded, detected from the current folder, inherited and search
   await succeed('cancel', upstream);
 
   await succeed('link', 'coord', '--url', 'https://linear.app/acme/project/%E5%9F%BA%E7%9B%A4-0123456789ab', '--url', 'https://example.slack.com/archives/C0123ABC');
-  const stored = (await rpc('terminal.get', { terminal: 'coord' })).labels['link.project'];
-  assert.equal(stored, 'https://linear.app/acme/project/%E5%9F%BA%E7%9B%A4-0123456789ab');
-  assert.deepEqual((await links('api')).project.map(link => [link.ref, link.from]), [['基盤', 'coord']]);
-  assert.deepEqual((await links('api')).url.map(link => [link.ref, link.from]), [['https://example.slack.com/archives/C0123ABC', 'coord']]);
+  const stored = (await rpc('terminal.get', { terminal: 'coord' })).labels['link.url'];
+  assert.equal(stored, 'https://linear.app/acme/project/%25E5%259F%25BA%25E7%259B%25A4-0123456789ab,https://example.slack.com/archives/C0123ABC');
+  assert.deepEqual((await links('api')).url.map(link => [link.ref, link.from]), [
+    ['https://linear.app/acme/project/%E5%9F%BA%E7%9B%A4-0123456789ab', 'coord'],
+    ['https://example.slack.com/archives/C0123ABC', 'coord'],
+  ]);
   await Promise.all(Array.from({ length: 5 }, (_, index) => succeed('link', 'loose', '--url', `https://linear.app/acme/issue/ENG-${index + 1}`)));
-  assert.equal((await links('loose')).issue.length, 5);
-  await succeed('link', 'loose', '--remove', 'issue', '--url', 'https://github.com/acme/shop/pull/9');
-  assert.deepEqual([(await links('loose')).issue, (await links('loose')).pr[0].source], [[], 'manual']);
+  assert.equal((await links('loose')).url.length, 5);
+  await succeed('link', 'loose', '--remove', 'url', '--url', 'https://github.com/acme/shop/pull/9');
+  assert.deepEqual([(await links('loose')).url.map(link => link.url), (await links('loose')).url[0].source], [['https://github.com/acme/shop/pull/9'], 'manual']);
   assert.equal((await hct('link', 'loose', '--remove', 'ENG-1')).code, 3);
   assert.equal((await hct('link', 'loose', '--url', 'nope')).code, 2);
   assert.equal((await hct('link', 'nobody', '--url', 'https://github.com/a/b/pull/1')).code, 3);

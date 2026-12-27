@@ -36,7 +36,7 @@ hct link "$HC_TERMINAL_ID" --url https://linear.app/acme/issue/TSK-711 --url htt
 ```
 
 - Record only what you looked up or the user told you. Do not guess a project.
-- `--url` can repeat and accepts `https://` URLs for PRs, Linear issues and projects, Slack channels or threads, and other pages. Manual links replace the detected ones of the same kind, so add a PR URL only when detection is wrong or the PR is on another branch.
+- `--url` can repeat and accepts `https://` URLs for PRs, Linear issues and projects, Slack channels or threads, and other pages. Each URL keeps its exact destination (including queries and anchors) and is stored and removed individually.
 - When you move to another issue or drop a link, remove it with `--remove <URL>` (or `--remove TSK-711` for a legacy saved link), or `--remove issue` / `pr` / `project` / `url` for all of one kind.
 - Child sessions without their own links show their parent's, so link the parent when the whole branch of the tree shares an issue.
 - `hct ls --issue TSK-711` (also `--pr`, `--project`, `--url`) finds the sessions that work on something. A trailing `?` marks a guess from the branch name or the PR body, and `↑` a link inherited from the parent.

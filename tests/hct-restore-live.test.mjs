@@ -273,7 +273,7 @@ test('after a restart seats come back parents first with their waits, and nothin
   const { lost } = await list();
   assert.deepEqual(lost.map(({ slug }) => slug).sort(), ['coord', 'leaf', 'manual', 'work-1']);
   const manual = lost.find(({ slug }) => slug === 'manual');
-  assert.deepEqual([manual.kind, manual.session, manual.agent, manual.labels['link.issue']], ['adopted', null, 'claude', 'https://linear.app/acme/issue/PAY-7']);
+  assert.deepEqual([manual.kind, manual.session, manual.agent, manual.labels['link.url']], ['adopted', null, 'claude', 'https://linear.app/acme/issue/PAY-7']);
   assert.match(manual.command, /^cd \S+ && claude --resume$/);
   const shown = await steps('up', '--no-attach');
   assert.match(shown, /^コーディネーターを作り直し、同じ会話を再開した[^]*動いていない席:\n {2}work-1[^]*\n {2}leaf[^]*hct up --restore[^]*manual[^]*claude --resume/);
@@ -288,7 +288,7 @@ test('after a restart seats come back parents first with their waits, and nothin
   await steps('up', '--restore');
   for (const slug of ['coord', 'work-1', 'leaf']) {
     const after = await terminal(slug);
-    const kept = found => Object.fromEntries(['tree.slug', 'tree.parent', 'tree.role', 'link.issue', 'wait.subject'].map(name => [name, found.labels[name]]));
+    const kept = found => Object.fromEntries(['tree.slug', 'tree.parent', 'tree.role', 'link.url', 'wait.subject'].map(name => [name, found.labels[name]]));
     assert.notEqual(after.address, before[slug].address);
     assert.deepEqual(kept(after), kept(before[slug]));
     assert.equal(readRecord(slug).sessions[readRecord(slug).agent], sessions[slug]);

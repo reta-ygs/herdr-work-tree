@@ -5,9 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { buildBoard, filterBoard, serializeNode } from '../src/board.mjs';
+import { responsibleFor } from '../src/dependencies.mjs';
 import { detailParts } from '../src/detail.mjs';
 import { hyperlink } from '../src/hyperlinks.mjs';
-import { classifyUrl, compactLinks, describeLinks, editLinks, linkLines, parseFilters, parseLink, readLinks } from '../src/links.mjs';
+import { compactLinks, describeLinks, editLinks, linkLines, parseFilters, parseLink, readLinks } from '../src/links.mjs';
 import { keptLabels, newRecord, readRecord, writeRecord } from '../src/nodes.mjs';
 import { findLost } from '../src/observe.mjs';
 import { describeRole } from '../src/role.mjs';
@@ -25,31 +26,24 @@ const terminal = (address, labels = {}, extra = {}) => ({
   ...extra,
 });
 
-test('unified --url classifies known services, accepts generic https URLs and rejects unsafe inputs', () => {
-  assert.deepEqual(classifyUrl('https://github.com/acme/shop/pull/41/files'), {
-    kind: 'pr',
-    link: { ref: 'acme/shop#41', url: 'https://github.com/acme/shop/pull/41' },
-  });
-  assert.deepEqual(classifyUrl('https://linear.app/acme/issue/tsk-711/title'), {
-    kind: 'issue',
-    link: { ref: 'TSK-711', url: 'https://linear.app/acme/issue/TSK-711' },
-  });
-  assert.deepEqual(classifyUrl('https://linear.app/acme/project/billing-revamp-0123456789ab/overview'), {
-    kind: 'project',
-    link: { ref: 'billing-revamp', url: 'https://linear.app/acme/project/billing-revamp-0123456789ab' },
-  });
-  assert.deepEqual(classifyUrl('https://example.slack.com/archives/C0123ABC/'), {
-    kind: 'url',
-    link: { ref: 'https://example.slack.com/archives/C0123ABC', url: 'https://example.slack.com/archives/C0123ABC' },
-  });
-  assert.deepEqual(classifyUrl('https://example.slack.com/archives/C0123ABC/p1700000000999999?thread_ts=1700000000.123456&cid=C0123ABC'), {
-    kind: 'url',
-    link: { ref: 'https://example.slack.com/archives/C0123ABC/p1700000000123456', url: 'https://example.slack.com/archives/C0123ABC/p1700000000123456' },
-  });
-  assert.deepEqual(classifyUrl('https://docs.example.com/specs/checkout?tab=overview'), {
-    kind: 'url',
-    link: { ref: 'https://docs.example.com/specs/checkout?tab=overview', url: 'https://docs.example.com/specs/checkout?tab=overview' },
-  });
+test('generic --url keeps exact destinations without service-specific rewriting and rejects unsafe URLs', () => {
+  const urls = [
+    'https://github.com/acme/shop/pull/41#discussion_r1',
+    'https://github.com/acme/shop/pull/41#discussion_r2',
+    'https://github.com/acme/shop/pull/41/files?w=1#diff-abc',
+    'https://linear.app/acme/issue/TSK-711/title#comment-1',
+    'https://example.slack.com/archives/C0123ABC/p1700000000111111?thread_ts=1700000000.000000&cid=C0123ABC',
+    'https://example.slack.com/archives/C0123ABC/p1700000000222222?thread_ts=1700000000.000000&cid=C0123ABC',
+    'https://docs.example.com/specs/a,b?x=1,2&q=%E6%B1%BA#s,1',
+    'https://docs.example.com/specs/a%2Cb?x=1%2C2#s%2C1',
+  ];
+  for (const value of urls) {
+    assert.deepEqual(parseLink('url', value), { ref: value, url: value });
+  }
+  assert.equal(
+    parseLink('url', 'HTTPS://EXAMPLE.SLACK.COM/archives/C0123ABC').url,
+    'https://example.slack.com/archives/C0123ABC',
+  );
 
   const invalid = [
     'http://example.slack.com/archives/C0123ABC',
@@ -88,8 +82,17 @@ test('removed registration flags are rejected on link, adopt and run CLI', () =>
   }
 });
 
-test('multiple URLs deduplicate, remove individually and preserve legacy non-URL links without guessing URLs', () => {
+test('multiple URLs keep distinct replies, PR anchors, commas and queries, deduplicate exact matches and preserve legacy labels', () => {
+  const prComment1 = 'https://github.com/acme/shop/pull/41#discussion_r1';
+  const prComment2 = 'https://github.com/acme/shop/pull/41#discussion_r2';
+  const prDiff = 'https://github.com/acme/shop/pull/41/files?w=1#diff-abc';
+  const slackReply1 = 'https://example.slack.com/archives/C0123ABC/p1700000000111111?thread_ts=1700000000.000000&cid=C0123ABC';
+  const slackReply2 = 'https://example.slack.com/archives/C0123ABC/p1700000000222222?thread_ts=1700000000.000000&cid=C0123ABC';
+  const commaRaw = 'https://docs.example.com/specs/a,b?x=1,2&q=%E6%B1%BA#s,1';
+  const commaEncoded = 'https://docs.example.com/specs/a%2Cb?x=1%2C2#s%2C1';
+
   let labels = {
+    'link.pr': 'acme/shop#41',
     'link.issue': 'TSK-711',
     'link.project': '決済基盤の刷新',
   };
@@ -97,27 +100,38 @@ test('multiple URLs deduplicate, remove individually and preserve legacy non-URL
 
   edit({
     url: [
-      'https://github.com/acme/shop/pull/41',
-      'https://example.slack.com/archives/C0123ABC',
-      'https://example.slack.com/archives/C0123ABC/',
-      'https://example.slack.com/archives/C0123ABC/p1700000000123456',
-      'https://example.slack.com/archives/C0123ABC/p1700000000999999?thread_ts=1700000000.123456&cid=C0123ABC',
-      'https://docs.example.com/specs/a,b',
+      prComment1,
+      prComment2,
+      prDiff,
+      slackReply1,
+      slackReply2,
+      commaRaw,
+      commaEncoded,
+      'HTTPS://DOCS.EXAMPLE.COM/specs/a,b?x=1,2&q=%E6%B1%BA#s,1',
     ],
   });
 
+  assert.deepEqual(readLinks({ labels }, 'pr'), [{ ref: 'acme/shop#41', url: 'https://github.com/acme/shop/pull/41' }]);
   assert.deepEqual(readLinks({ labels }, 'issue'), [{ ref: 'TSK-711', url: null }]);
   assert.deepEqual(readLinks({ labels }, 'project'), [{ ref: '決済基盤の刷新', url: null }]);
+  assert.deepEqual(readLinks({ labels }, 'url').map(link => link.url), [
+    prComment1,
+    prComment2,
+    prDiff,
+    slackReply1,
+    slackReply2,
+    commaRaw,
+    commaEncoded,
+  ]);
+
+  edit({ remove: [prComment1, slackReply1, commaRaw] });
   assert.deepEqual(readLinks({ labels }, 'pr'), [{ ref: 'acme/shop#41', url: 'https://github.com/acme/shop/pull/41' }]);
   assert.deepEqual(readLinks({ labels }, 'url').map(link => link.url), [
-    'https://example.slack.com/archives/C0123ABC',
-    'https://example.slack.com/archives/C0123ABC/p1700000000123456',
-    'https://docs.example.com/specs/a%2Cb',
+    prComment2,
+    prDiff,
+    slackReply2,
+    commaEncoded,
   ]);
-  assert.ok(labels['link.url'].includes('https://docs.example.com/specs/a%2Cb'));
-
-  edit({ remove: ['https://example.slack.com/archives/C0123ABC', 'https://docs.example.com/specs/a,b'] });
-  assert.equal(readLinks({ labels }, 'url').length, 1);
 
   edit({ remove: ['TSK-711', '決済基盤の刷新'] });
   assert.deepEqual(readLinks({ labels }, 'issue'), []);
@@ -128,18 +142,21 @@ test('multiple URLs deduplicate, remove individually and preserve legacy non-URL
   assert.equal(readLinks({ labels }, 'pr').length, 1);
 });
 
-test('explicit URLs stay distinct from inheritance and auto-detection, keep ls filters working and create no waits', () => {
+test('explicit URLs support exact filtering, service-level ls filtering, dependencies, inheritance and create no waits', () => {
+  const prComment1 = 'https://github.com/acme/shop/pull/41#discussion_r1';
+  const prComment2 = 'https://github.com/acme/shop/pull/41#discussion_r2';
+  const issueComment = 'https://linear.app/acme/issue/PAY-12/title#comment-1';
+  const slackReply = 'https://example.slack.com/archives/C0123ABC/p1700000000111111?thread_ts=1700000000.000000';
+  const docsUrl = 'https://docs.example.com/specs/checkout?tab=api#section-2';
+
   const parentLabels = {
     'link.issue': 'TSK-711',
     ...editLinks({ labels: { 'link.issue': 'TSK-711' } }, {
-      url: [
-        'https://example.slack.com/archives/C0123ABC',
-        'https://docs.example.com/specs/checkout',
-      ],
+      url: [prComment1, issueComment, slackReply, docsUrl],
     }),
   };
   const childOverride = editLinks({ labels: {} }, {
-    url: ['https://example.slack.com/archives/C0999XYZ'],
+    url: [prComment2],
   });
   const terminals = [
     terminal('t1', { 'tree.slug': 'lead', ...parentLabels }),
@@ -160,64 +177,76 @@ test('explicit URLs stay distinct from inheritance and auto-detection, keep ls f
 
   assert.deepEqual(lead.links.issue, [{ ref: 'TSK-711', url: null, source: 'manual' }]);
   assert.deepEqual(lead.links.url.map(({ url, source }) => [url, source]), [
-    ['https://example.slack.com/archives/C0123ABC', 'manual'],
-    ['https://docs.example.com/specs/checkout', 'manual'],
+    [prComment1, 'manual'],
+    [issueComment, 'manual'],
+    [slackReply, 'manual'],
+    [docsUrl, 'manual'],
   ]);
   assert.deepEqual(workerA.links.url.map(({ url, source, from }) => [url, source, from]), [
-    ['https://example.slack.com/archives/C0123ABC', 'inherited', 'lead'],
-    ['https://docs.example.com/specs/checkout', 'inherited', 'lead'],
+    [prComment1, 'inherited', 'lead'],
+    [issueComment, 'inherited', 'lead'],
+    [slackReply, 'inherited', 'lead'],
+    [docsUrl, 'inherited', 'lead'],
   ]);
-  assert.deepEqual(workerB.links.url.map(({ url, source }) => [url, source]), [
-    ['https://example.slack.com/archives/C0999XYZ', 'manual'],
-  ]);
+  assert.deepEqual(workerB.links.url.map(({ url, source }) => [url, source]), [[prComment2, 'manual']]);
 
-  assert.match(describeLinks(lead), /Issue TSK-711.*URL https:\/\/example\.slack\.com\/archives\/C0123ABC/);
-  assert.match(describeLinks(workerA), /URL https:\/\/example\.slack\.com\/archives\/C0123ABC（↑lead）/);
-  assert.ok(compactLinks(lead).some(part => part.includes('example.slack.com')));
-  assert.ok(compactLinks(workerA).some(part => part.startsWith('↑example.slack.com')));
+  assert.match(describeLinks(lead), /Issue TSK-711.*URL https:\/\/github\.com\/acme\/shop\/pull\/41#discussion_r1/);
+  assert.match(describeLinks(workerA), /URL https:\/\/github\.com\/acme\/shop\/pull\/41#discussion_r1（↑lead）/);
+  assert.ok(compactLinks(lead).some(part => part.includes('github.com/acme/shop')));
+  assert.ok(compactLinks(workerA).some(part => part.startsWith('↑github.com/acme/shop')));
 
   const linked = linkLines(lead, hyperlink);
   const urlLine = linked.find(entry => entry.kind === 'url');
-  assert.ok(urlLine.value.includes('\u001b]8;;https://example.slack.com/archives/C0123ABC\u001b\\https://example.slack.com/archives/C0123ABC\u001b]8;;\u001b\\'));
-  assert.ok(!urlLine.value.includes('\u001b]8;;https://docs.example.com/specs/checkout'));
-  assert.ok(urlLine.value.includes('https://docs.example.com/specs/checkout'));
+  assert.ok(urlLine.value.includes(`\u001b]8;;${slackReply}\u001b\\${slackReply}\u001b]8;;\u001b\\`));
+  assert.ok(!urlLine.value.includes(`\u001b]8;;${docsUrl}`));
+  assert.ok(urlLine.value.includes(docsUrl));
 
-  const detail = detailParts({ node: lead, name: lead.name, address: lead.address, items: [], label: lead.reason, tier: 4 }, { limit: 100, now: NOW, links: true });
+  const detail = detailParts({ node: lead, name: lead.name, address: lead.address, items: [], label: lead.reason, tier: 4 }, { limit: 120, now: NOW, links: true });
   const detailText = detail.flatMap(part => part.draw(Infinity)).map(row => (row.props.label ? `${row.props.label}: ${row.props.value}` : row.props.text)).join('\n');
-  assert.match(detailText, /URL: .*example\.slack\.com\/archives\/C0123ABC/);
+  assert.match(detailText, /URL: .*pull\/41#discussion_r1/);
 
   const json = serializeNode(lead);
-  assert.deepEqual(json.links.url[0], {
-    ref: 'https://example.slack.com/archives/C0123ABC',
-    url: 'https://example.slack.com/archives/C0123ABC',
+  assert.deepEqual(json.links.url[2], {
+    ref: slackReply,
+    url: slackReply,
     source: 'manual',
     candidate: false,
   });
 
-  const byUrl = filterBoard(board, parseFilters({ url: ['https://example.slack.com/archives/C0999XYZ'] }));
-  assert.deepEqual(byUrl.unchecked, []);
-  assert.deepEqual(byUrl.roots[0].children.map(node => [node.slug, node.matched]), [['worker-b', true]]);
+  const byExactComment2 = filterBoard(board, parseFilters({ url: [prComment2] }));
+  assert.deepEqual(byExactComment2.unchecked, []);
+  assert.deepEqual(byExactComment2.roots[0].matched, false);
+  assert.deepEqual(byExactComment2.roots[0].children.map(node => [node.slug, node.matched]), [['worker-b', true]]);
 
-  const byPrUrl = filterBoard(board, parseFilters({ url: ['https://github.com/acme/shop/pull/41'] }));
-  assert.equal(byPrUrl.roots[0].matched, true);
+  const byExactReply = filterBoard(board, parseFilters({ url: [slackReply] }));
+  assert.deepEqual(byExactReply.roots[0].matched, true);
+  assert.deepEqual(byExactReply.roots[0].children.map(node => [node.slug, node.matched]), [['worker-a', true]]);
+
+  const byPr = filterBoard(board, parseFilters({ pr: ['acme/shop#41'] }));
+  assert.deepEqual(byPr.roots[0].matched, true);
+  assert.deepEqual(byPr.roots[0].children.map(node => [node.slug, node.matched]), [['worker-a', true], ['worker-b', true]]);
+
+  const byIssue = filterBoard(board, parseFilters({ issue: ['PAY-12'] }));
+  assert.deepEqual(byIssue.roots[0].matched, true);
 
   const byLegacyIssue = filterBoard(board, parseFilters({ issue: ['TSK-711'] }));
-  assert.equal(byLegacyIssue.roots[0].matched, true);
+  assert.deepEqual(byLegacyIssue.roots[0].matched, true);
+
+  assert.deepEqual(responsibleFor('issue:PAY-12', [lead, workerA, workerB]).nodes.map(node => node.slug), ['lead']);
 
   const roleText = describeRole(board, 't1', { now: new Date(NOW), isSeat: true });
-  assert.match(roleText, /URL https:\/\/example\.slack\.com\/archives\/C0123ABC/);
+  assert.match(roleText, /URL https:\/\/github\.com\/acme\/shop\/pull\/41#discussion_r1/);
 });
 
-test('seat records preserve link.url across swap and restore', () => {
+test('seat records preserve link.url with commas, queries and fragments across swap and restore', () => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hct-seat-links-'));
   const previousState = process.env.XDG_STATE_HOME;
   process.env.XDG_STATE_HOME = work;
   try {
+    const complexUrl = 'https://docs.example.com/specs/a,b?x=1,2#s,1';
+    const slackReply = 'https://example.slack.com/archives/C0123ABC/p1700000000111111?thread_ts=1700000000.000000';
     const edited = editLinks({ labels: { 'link.issue': 'TSK-711' } }, {
-      url: [
-        'https://github.com/acme/shop/pull/41',
-        'https://example.slack.com/archives/C0123ABC',
-      ],
+      url: [slackReply, complexUrl],
     });
     const labels = keptLabels({
       'tree.slug': 'shop-api',
@@ -229,8 +258,7 @@ test('seat records preserve link.url across swap and restore', () => {
       ...edited,
     });
     assert.equal(labels['link.issue'], 'TSK-711');
-    assert.equal(labels['link.pr'], 'acme/shop#41');
-    assert.equal(labels['link.url'], 'https://example.slack.com/archives/C0123ABC');
+    assert.ok(labels['link.url']);
     assert.equal(labels['seat.launch'], undefined);
 
     const record = newRecord('shop-api', {
@@ -243,7 +271,8 @@ test('seat records preserve link.url across swap and restore', () => {
     writeRecord(record);
     const loaded = readRecord('shop-api');
     assert.deepEqual(readLinks({ labels: loaded.labels }, 'url'), [
-      { ref: 'https://example.slack.com/archives/C0123ABC', url: 'https://example.slack.com/archives/C0123ABC' },
+      { ref: slackReply, url: slackReply },
+      { ref: complexUrl, url: complexUrl },
     ]);
     assert.deepEqual(readLinks({ labels: loaded.labels }, 'issue'), [
       { ref: 'TSK-711', url: null },
@@ -254,7 +283,7 @@ test('seat records preserve link.url across swap and restore', () => {
       terminals: [{ address: 't1', state: 'exited', created_ms: NOW, finished_ms: NOW + 1000, reason: 'host_shutdown', labels: {} }],
     });
     assert.equal(lost.length, 1);
-    assert.equal(lost[0].labels['link.url'], 'https://example.slack.com/archives/C0123ABC');
+    assert.deepEqual(readLinks({ labels: lost[0].labels }, 'url').map(link => link.url), [slackReply, complexUrl]);
     assert.equal(lost[0].labels['link.issue'], 'TSK-711');
   } finally {
     if (previousState === undefined) delete process.env.XDG_STATE_HOME;

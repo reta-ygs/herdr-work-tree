@@ -15,9 +15,6 @@ const PROJECT_URL = /^(?:https?:\/\/)?linear\.app\/([^/\s]+)\/project\/([^/?#\s]
 const ISSUE_URL = /^(?:https?:\/\/)?linear\.app\/([a-z0-9][a-z0-9-]*)\/issue\/([a-z][a-z0-9]{0,6}-[1-9][0-9]{0,5})(?:[/?#].*)?$/i;
 const PROJECT_ID = /-?([0-9a-f]{12})$/;
 const RAW_CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
-const SLACK_HOST = /^[a-z0-9-]+(?:\.enterprise)?\.slack\.com$/;
-const SLACK_TS = /^[0-9]{10}\.[0-9]{6}$/;
-const SLACK_THREAD_PATH = /^\/archives\/([CGD][A-Z0-9]{2,})\/p([0-9]{10})([0-9]{6})\/?$/;
 const SECRET_PARAM = /^(?:token|access_token|id_token|refresh_token|api_?key|key|secret|password|passwd|pwd|auth|authorization|sig|signature|credential|session|cookie|jwt|bearer|x-amz-signature|x-amz-security-token|x-goog-signature)$/i;
 const SECRET_TOKEN = /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,})/;
 
@@ -99,21 +96,7 @@ function parseGenericUrl(raw) {
     if (SECRET_PARAM.test(key) || SECRET_TOKEN.test(value)) throw usageError('秘密情報を含み得る URL は指定できない');
   }
   if (SECRET_TOKEN.test(parsed.href)) throw usageError('秘密情報を含み得る URL は指定できない');
-  const host = parsed.hostname.toLowerCase();
-  if (SLACK_HOST.test(host)) {
-    const threadMatch = SLACK_THREAD_PATH.exec(parsed.pathname);
-    if (threadMatch) {
-      const [, channel, seconds, fraction] = threadMatch;
-      const parent = parsed.searchParams.get('thread_ts');
-      const thread = SLACK_TS.test(parent ?? '') ? parent : `${seconds}.${fraction}`;
-      const canonical = `https://${host}/archives/${channel}/p${thread.replace('.', '')}`;
-      return { ref: canonical, url: canonical };
-    }
-  }
-  const href = (parsed.pathname.length > 1 && parsed.pathname.endsWith('/') && !parsed.search && !parsed.hash
-    ? parsed.href.slice(0, -1)
-    : parsed.href).replaceAll(',', '%2C');
-  return { ref: href, url: href };
+  return { ref: parsed.href, url: parsed.href };
 }
 
 const parsers = {
@@ -151,14 +134,6 @@ export function parseLink(kind, value) {
   return parsers[kind](text);
 }
 
-export function classifyUrl(value) {
-  const checked = parseGenericUrl(value);
-  try { return { kind: 'pr', link: parsers.pr(checked.url) }; } catch {}
-  if (ISSUE_URL.test(checked.url)) return { kind: 'issue', link: parsers.issue(checked.url) };
-  if (PROJECT_URL.test(checked.url)) return { kind: 'project', link: parsers.project(checked.url) };
-  return { kind: 'url', link: checked };
-}
-
 export function readLink(kind, value) {
   try { return parseLink(kind, value); } catch { return null; }
 }
@@ -168,12 +143,18 @@ const words = text => folded(text).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|
 const projectId = link => PROJECT_ID.exec(link.url ?? '')?.[1] ?? link.url;
 
 export function sameLink(kind, a, b) {
-  if (kind === 'url') return folded(a.url) === folded(b.url);
+  if (kind === 'url') return a.url === b.url;
   if (kind === 'issue' && a.url && b.url) return folded(a.url) === folded(b.url);
   if (kind !== 'project') return folded(a.ref) === folded(b.ref);
   if (a.url && b.url) return projectId(a) === projectId(b);
   const comparable = a.url || b.url ? words : folded;
   return comparable(a.ref) === comparable(b.ref);
+}
+
+export function matchesKind(kind, entry, wanted) {
+  if (kind === 'url') return sameLink('url', entry, wanted);
+  const parsed = entry.url ? readLink(kind, entry.url) : null;
+  return Boolean(parsed && sameLink(kind, parsed, wanted));
 }
 
 const addressesOf = (links, { ref }) => links.filter(link => link.url && folded(link.ref) === folded(ref))
@@ -190,22 +171,31 @@ function unique(kind, given) {
   return links.filter((link, index) => links.findIndex(other => Boolean(other.url) === Boolean(link.url) && sameLink(kind, other, link)) === index);
 }
 
+const decodeUrlPart = part => part.trim().replace(/%2[cC]|%25/g, code => (code === '%25' ? '%' : ','));
+
 export function readLinks(terminal, kind) {
   const value = terminal.labels?.[`link.${kind}`];
   if (!value) return [];
   return unique(kind, String(value).split(',').flatMap(part => {
-    try { return [parseLink(kind, /^https?:/i.test(part.trim()) ? part : decode(part))]; } catch { return []; }
+    try {
+      const raw = kind === 'url' ? decodeUrlPart(part) : /^https?:/i.test(part.trim()) ? part : decode(part);
+      return [parseLink(kind, raw)];
+    } catch {
+      return [];
+    }
   }));
 }
 
 const writeLinks = (kind, links) => links
-  .map(link => (kind === 'url' ? link.url.replaceAll(',', '%2C') : (kind !== 'pr' && link.url) || link.ref.replace(/[%,]/g, encodeURIComponent)))
+  .map(link => (kind === 'url' ? link.url.replace(/[%,]/g, encodeURIComponent) : (kind !== 'pr' && link.url) || link.ref.replace(/[%,]/g, encodeURIComponent)))
   .join(',');
+
+const REMOVAL_ORDER = ['url', 'pr', 'issue', 'project'];
 
 function removal(current, value) {
   const text = clean(value);
   if (LINK_KINDS.includes(text)) return { kind: text, matches: () => true };
-  for (const kind of LINK_KINDS) {
+  for (const kind of REMOVAL_ORDER) {
     let wanted;
     try { wanted = parseLink(kind, text); } catch { continue; }
     if (kind === 'issue' && !wanted.url && addressesOf(current.issue, wanted).length > 1) {
@@ -227,10 +217,9 @@ export function editLinks(terminal, options) {
     current[kind] = current[kind].filter(link => !matches(link));
     touched.add(kind);
   }
-  for (const value of options.url ?? []) {
-    const { kind, link } = classifyUrl(value);
-    current[kind] = unique(kind, [...current[kind], link]);
-    touched.add(kind);
+  if (options.url?.length) {
+    current.url = unique('url', [...current.url, ...options.url.map(value => parseLink('url', value))]);
+    touched.add('url');
   }
   return {
     ...Object.fromEntries([...touched].map(kind => [`link.${kind}`, writeLinks(kind, current[kind])])),
@@ -270,6 +259,7 @@ function findWorkspaces(nodes, facts, waits) {
   };
   for (const { manual } of nodes) {
     manual.issue.forEach(({ url }) => addIssue(url));
+    manual.url.forEach(({ url }) => addIssue(url));
     for (const { url } of manual.project) {
       const [, workspace] = PROJECT_URL.exec(url ?? '') ?? [];
       if (workspace) manual.issue.filter(link => !link.url).forEach(({ ref }) => add(workspace, teamOf(ref)));
@@ -296,6 +286,10 @@ export function attachLinks(roots, facts, waits = []) {
   const collect = node => {
     nodes.push(node);
     node.manual.issue.forEach(link => teams.add(teamOf(link.ref)));
+    node.manual.url.forEach(({ url }) => {
+      const issue = readLink('issue', url);
+      if (issue) teams.add(teamOf(issue.ref));
+    });
     node.children.forEach(collect);
   };
   roots.forEach(collect);
@@ -423,17 +417,17 @@ export function serializeLinks({ links, lookup }) {
 }
 
 export function parseFilters(options) {
-  const filters = {};
-  const add = (kind, link) => { (filters[kind] ??= []).push(link); };
-  for (const kind of ['pr', 'issue', 'project']) {
-    for (const value of options[kind] ?? []) add(kind, parseLink(kind, value));
-  }
-  for (const value of options.url ?? []) {
-    const { kind, link } = classifyUrl(value);
-    add(kind, link);
-  }
+  const filters = Object.fromEntries(LINK_KINDS
+    .filter(kind => options[kind]?.length > 0)
+    .map(kind => [kind, options[kind].map(value => parseLink(kind, value))]));
   return Object.keys(filters).length > 0 ? filters : null;
 }
 
-export const matchesFilters = (filters, links) => Object.entries(filters)
-  .every(([kind, wanted]) => links[kind].some(link => wanted.some(other => sameLink(kind, link, other))));
+export const matchesFilters = (filters, links) => Object.entries(filters).every(([kind, wanted]) => {
+  if (kind === 'url') {
+    return wanted.some(other => links.url.some(link => sameLink('url', link, other))
+      || ['pr', 'issue', 'project'].some(legacy => links[legacy].some(link => link.url && sameLink('url', { url: link.url }, other))));
+  }
+  return wanted.some(other => links[kind].some(link => sameLink(kind, link, other))
+    || links.url.some(link => matchesKind(kind, link, other)));
+});
