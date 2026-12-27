@@ -113,11 +113,11 @@ export async function register(wait, { finishedRef = null, earlier = [] } = {}) 
     ? surql` AND recurring = true AND ext.schedule = ${schedule ?? null}`
     : surql` AND waiting_for = ${wait.waiting_for} AND recurring != true`;
   const sameFilter = wait.recurring ? 'state IN ["waiting", "triggered"]' : 'state = "waiting"';
-  const { id, report } = await transaction([
-    `LET $known = (SELECT wait_id, state FROM wait WHERE ${surql`then.target = ${target}
+  const { id, existing, report } = await transaction([
+    `LET $known = (SELECT * OMIT id FROM wait WHERE ${surql`then.target = ${target}
       AND owner = ${wait.owner} AND ext.kind = ${kind}
       AND then.instruction = ${instruction} AND then.mode = ${mode} AND (ext.destination = ${destination} OR ext.destination IN ${places})`}${matcher} ORDER BY wait_id)`,
-    `LET $same = $known[WHERE ${sameFilter}].wait_id`,
+    `LET $same = $known[WHERE ${sameFilter}]`,
     `LET $reports = ${finishedRef ? surql`(SELECT time, payload.outcome AS outcome, payload.note AS note FROM event
       WHERE source = ${doneSource()} AND ` + reportsOf(finishedRef) + ' ORDER BY time DESC LIMIT 1)' : '[]'}`,
     `IF array::len($same) = 0 AND array::len($reports) = 0 {
@@ -125,12 +125,12 @@ export async function register(wait, { finishedRef = null, earlier = [] } = {}) 
       CONTENT ${surql`${wait}`}
     }`,
     ...(wait.ext.resume ? [`IF array::len($same) > 0 {
-      UPDATE wait SET ${surql`ext.conversation = ${conversation}`} WHERE wait_id = $same[0] AND ${surql`ext.conversation != ${conversation}`}
+      UPDATE wait SET ${surql`ext.conversation = ${conversation}`} WHERE wait_id = $same[0].wait_id AND ${surql`ext.conversation != ${conversation}`}
     }`] : []),
-  ], `{ id: $same[0] ?? ${surql`${wait.wait_id}`}, report: IF array::len($same) = 0 { $reports[0] } ELSE { NONE } }`);
-  if (report) return { id: null, created: false, report };
+  ], `{ id: $same[0].wait_id ?? ${surql`${wait.wait_id}`}, existing: $same[0], report: IF array::len($same) = 0 { $reports[0] } ELSE { NONE } }`);
+  if (report) return { id: null, created: false, existing: null, report };
   announce();
-  return { id, created: id === wait.wait_id };
+  return { id, created: id === wait.wait_id, existing: id === wait.wait_id ? null : existing };
 }
 
 export const listActive = options => query(

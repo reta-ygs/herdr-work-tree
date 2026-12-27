@@ -5,6 +5,7 @@ import { rpc } from '../src/hc.mjs';
 import { deliver } from '../src/resume.mjs';
 import { dueOf } from '../src/kinds.mjs';
 import { readChecks, writeChecks } from '../src/status.mjs';
+import { formatWhen } from '../src/time.mjs';
 import { claimDelivery } from '../src/waits.mjs';
 import {
   fake, hct, list, register, sql, succeed, until,
@@ -49,8 +50,12 @@ test('a recurring schedule calculates next due, never fires early, deduplicates 
   assert.equal((await received('gate')).split('got:[hct の自動通知]').length, 2);
 
   const [firstDone, secondDone] = await Promise.all([hct('ok', id, '--done'), hct('ok', id, '--done')]);
-  assert.deepEqual([firstDone.code, secondDone.code], [0, 0]);
-  assert.match(`${firstDone.stdout}${secondDone.stdout}`, /次回の予定へ進めた/);
+  const doneResults = [firstDone, secondDone];
+  assert.equal(doneResults.filter(({ code, stdout }) => code === 0 && /次回の予定へ進めた/.test(stdout)).length, 1);
+  for (const other of doneResults.filter(({ stdout }) => !/次回の予定へ進めた/.test(stdout))) {
+    if (other.code === 0) assert.match(other.stdout, /すでに次回の待機に戻っている/);
+    else assert.match(other.stderr, /再開できる状態の待ちだけを完了にできる/);
+  }
 
   const rearmed = stored(id);
   assert.equal(rearmed.state, 'waiting');
@@ -162,13 +167,24 @@ test('external recurring watches without hct schedule stay untouched by hct chec
 
 test('finish refuses while sending, caps triggered_by while preserving events, avoids duplicate re-registration and ignores unknown schedule formats', async () => {
   const due = inSeconds(3_600);
+  const otherDue = inSeconds(14_400);
   const id = await register('time', due.toISOString(), '--every', '1h', '--slug', 'quiet', '--resume', '--then', '競合と再登録の確認');
+
+  const dupWaiting = await succeed('wait', 'time', otherDue.toISOString(), '--every', '1h', '--slug', 'quiet', '--resume', '--then', '競合と再登録の確認');
+  assert.match(dupWaiting, new RegExp(`同じ待ちが登録済み: ${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.ok(dupWaiting.includes(`次回: ${formatWhen(due.getTime())}`), dupWaiting);
+  assert.ok(!dupWaiting.includes(formatWhen(otherDue.getTime())), dupWaiting);
+
   const clock = due.getTime() + 1_000;
   await check({ now: () => clock, send: async () => [] });
   assert.equal(stored(id).state, 'triggered');
 
-  const dup = await succeed('wait', 'time', inSeconds(7_200).toISOString(), '--every', '1h', '--slug', 'quiet', '--resume', '--then', '競合と再登録の確認');
-  assert.match(dup, new RegExp(`同じ待ちが登録済み: ${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  const dupTriggered = await succeed('wait', 'time', otherDue.toISOString(), '--every', '1h', '--slug', 'quiet', '--resume', '--then', '競合と再登録の確認');
+  assert.match(dupTriggered, new RegExp(`同じ待ちが登録済み: ${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.ok(dupTriggered.includes(`状態: 再開できる（予定 ${formatWhen(due.getTime())}、`), dupTriggered);
+  assert.match(dupTriggered, new RegExp(`次回は hct ok ${shortOf(id)} --done の後に決まる`));
+  assert.doesNotMatch(dupTriggered, /^次回:/m);
+  assert.ok(!dupTriggered.includes(formatWhen(otherDue.getTime())), dupTriggered);
 
   const token = await claimDelivery(id, { now: new Date() });
   assert.ok(token);

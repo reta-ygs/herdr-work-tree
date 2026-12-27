@@ -470,7 +470,7 @@ async function wait(args) {
   if (options.resume && !destination) warn('宛先のセッションを 1 つに決められないため、再開の指示は自動では送らない。宛先が動いているときに登録し直す');
   const conversation = destination && place.slug ? await rememberConversation(place.slug, destination) : null;
   if (conversation) record.ext.conversation = conversation;
-  const { id, created, report } = await (work ? registerWork(record, work, { again: options.again }) : register(record));
+  const { id, created, existing, report } = await (work ? registerWork(record, work, { again: options.again }) : register(record));
   if (report) {
     showEnded(report, options.then, now);
     process.stdout.write('この時刻の hct done は、待ちたい作業のものか確認する。これから行う別の作業を待つなら --again を付けて登録する\n');
@@ -479,12 +479,20 @@ async function wait(args) {
   process.stdout.write(`${created ? '待ちを登録した' : '同じ待ちが登録済み'}: ${id}\n`);
   if (found.notice) process.stdout.write(`現在: ${found.notice}\n`);
   if (found.existing) process.stdout.write(`既存のタグ ${clean(found.existing)} は対象外。そのタグを待つときは名前を指定して登録する\n`);
-  const due = dueOf(record);
+  const shown = !created && existing ? existing : record;
+  const due = dueOf(shown);
   if (due !== null) {
-    const schedule = scheduleOf(record);
+    const schedule = scheduleOf(shown);
     if (schedule) {
-      process.stdout.write(`次回: ${formatWhen(due)}（${formatZone(due)}、いまから ${formatLength(due - now.getTime())}後）\n`);
-      process.stdout.write(`周期: ${describeSchedule(schedule)}\n`);
+      if (shown.state === 'triggered') {
+        process.stdout.write(`状態: 再開できる（予定 ${formatWhen(due)}、${formatZone(due)}。次回は hct ok ${shortId(id)} --done の後に決まる）\n`);
+        process.stdout.write(`周期: ${describeSchedule(schedule, now.getTime())}\n`);
+        process.stdout.write(`終わったら: 後続作業が済んだら hct ok ${shortId(id)} --done で次回へ進み、止めるときは hct cancel ${shortId(id)}\n`);
+        return;
+      }
+      const distance = due > now.getTime() ? `いまから ${formatLength(due - now.getTime())}後` : '時刻を過ぎた';
+      process.stdout.write(`次回: ${formatWhen(due)}（${formatZone(due)}、${distance}）\n`);
+      process.stdout.write(`周期: ${describeSchedule(schedule, now.getTime())}\n`);
       process.stdout.write(`終わったら: 時刻より後の最初の自動確認（約 2 分ごと）で「再開できる」になる。後続作業が済んだら hct ok ${shortId(id)} --done で次回へ進み、止めるときは hct cancel ${shortId(id)}\n`);
       return;
     }
