@@ -748,7 +748,7 @@ fn render_detail_pane(
     };
 
     app.actions_visible = actions_area.is_some();
-    app.detail_page_height = (info_area.height as usize).saturating_sub(1).max(1);
+    app.detail_page_height = (info_area.height as usize).max(1);
 
     let scroll_title = render_detail_lines(
         frame,

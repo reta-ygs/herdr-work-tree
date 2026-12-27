@@ -1008,7 +1008,7 @@ fn reason_unsent_not_truncated_and_attach_wraps_at_word_boundary_and_scroll_in_b
     assert!(out60.contains("leadの後の手順"));
     assert!(out60.contains("hct ok work-11111111"));
     assert!(out60.contains("スクロール"));
-    assert!(app.detail_page_height <= 6);
+    assert!(app.detail_page_height <= 7);
     app.handle_event(key(KeyCode::PageDown), now);
     assert_eq!(app.detail_scroll, app.detail_page_height);
 }
