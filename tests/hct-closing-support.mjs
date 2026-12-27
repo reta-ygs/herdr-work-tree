@@ -45,8 +45,8 @@ export async function choose(name, label, after) {
 export const confirm = async (name, pattern) => {
   await new Promise(resolve => setTimeout(resolve, 900));
   await keys(name, 'y');
-  const shown = await shows(name, /Enter: 一覧へ戻る/, 60_000);
+  const shown = await shows(name, /Enter \/ Esc: 一覧へ戻る/, 60_000);
   assert.match(shown, pattern);
   return shown;
 };
-export const back = name => press(name, 'enter', /Enter: (詳細と開き方|操作を選ぶ)/);
+export const back = name => press(name, 'enter', /Enter\/Tab: 操作/);

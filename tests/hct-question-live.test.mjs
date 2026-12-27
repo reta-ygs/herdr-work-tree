@@ -54,9 +54,9 @@ test('an option chosen in the view reaches the idle session with the question an
   const question = '扉はどちら向きに開けますか？';
   const { id } = await askAs('gate', question, '--option', '内側（狭い）', '--option', '外側', '--then', '扉を付ける');
   await shows('desk', LIST);
-  await press('desk', 'right', /\[質問 1\][^]*扉はどちら向き[^\n]*\n +受付の作業 · gate/);
+  await press('desk', 'right', /\[質問 1\][^]*扉はどちら向き[^\n]*\n│? +受付の作業 · gate/);
   const detail = await openQuestion('扉はどちら');
-  assert.match(detail, /内側（狭い）\n +外側\n +文章で答える\n +もう答えた（送らずに一覧から消す）/);
+  assert.match(detail, /\[1\] 内側（狭い）[^\n]*\n[^\n]*\[2\] 外側[^\n]*\n[^\n]*\[r\] 文章で答える[^\n]*\n[^\n]*\[d\] もう答えた（送らずに一覧から消す）/);
   assert.match(await choose('内側（狭い）', EDITING), /質問: 扉はどちら向きに開けますか？\n答え: 内側（狭い）/);
   await paste('取っ手は左', CHECKING);
   await send(/gate（t\w+）に送った/);
@@ -226,7 +226,7 @@ test('a small pane shows a long question and all of its options', async () => {
   const { id } = await askAs('gate', question, ...Array.from({ length: 8 }, (_, index) => ['--option', `${index + 1} 番から直す`]).flat());
   await openBoard('low', 60, 15, '');
   await shows('low', /\[作業 \d+\]/);
-  await press('low', 'right', /\[質問 1\][^]*❯ \? 1 番の檻[^\n]*\n[^\n]*\n[^\n]*…[^\n]*\n +受付の作業/);
+  await press('low', 'right', /\[質問 1\][^]*❯ \? 1 番の檻[^\n]*\n│? +受付の作業/);
   await press('low', 'enter', /質問: 1 番の檻[^]*操作選択中[^]*↓\d/);
   await moveTo('low', /❯ .*8 番から直す/);
   await shows('low', /質問: 1 番の檻[^]*❯ .*8 番から直す/);

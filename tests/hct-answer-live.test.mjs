@@ -148,7 +148,7 @@ test('a plain message reaches a session whose review is still pending and leaves
 
 test('a message goes to a managed session that is free, and never to one that asks something', async () => {
   await becomes('lead', 'done');
-  await shows('desk', /✕ lead [^\n]*\n +codex[^\n]*次の予定が未登録/);
+  await shows('desk', /✕ lead [^\n]*\n│? +codex[^\n]*次の予定が未登録/);
   assert.match(await choose('✕ lead', /操作選択中[^]*続きを頼む（メッセージを送る）/), /セッション: +lead（/);
   await choose('メッセージを送る', EDITING);
   await paste('続きを進めてください', CHECKING);

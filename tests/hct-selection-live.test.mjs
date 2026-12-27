@@ -14,7 +14,7 @@ test('the cursor stays on work adopted while the board is open when its session 
   await shows('adopting', /床の材料[^]*塗り色|塗り色[^]*床の材料/);
   await moveTo('adopting', /❯ ! 塗り色/);
   await rpc('terminal.kill', { terminal: 'late' });
-  await shows('adopting', /❯ ! 塗り色[^\n]*\n +セッションなし/);
+  await shows('adopting', /❯ ! 塗り色[^\n]*\n│? +セッションなし/);
   await press('adopting', 'o', /開けるセッションがない[^]*❯ ! 塗り色/);
   await press('adopting', 'ctrl+c', /view exit 0/);
   for (const id of waits) await succeed('cancel', id);
@@ -38,7 +38,7 @@ test('an open detail does not move to another session that takes the slug', asyn
   await press('pins', 'o', /開けるセッションがない[^]*動作中のセッションなし/);
   await press('pins', 'esc', /Enter\/Tab: 操作/);
   await shows('pins', /pinned[^]*pinned/);
-  assert.match(await screen('pins'), /❯ ◔ pinned[^\n]*\n +セッションなし/);
+  assert.match(await screen('pins'), /❯ ◔ pinned[^\n]*\n│? +セッションなし/);
   await press('pins', 'enter', /動作中のセッションなし/);
   await press('pins', 'o', /開けるセッションがない/);
   assert.equal(calls('session.create').length, seen);

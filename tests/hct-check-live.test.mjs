@@ -171,7 +171,7 @@ test('an open board shows a finished check at once', async () => {
   answer({});
   const id = await register('pr', 'acme/api#30', '--slug', 'gone', '--then', '盤面に出る');
   await openBoard('watching');
-  await shows('watching', /◔ gone[^\n]*\n +セッションなし/);
+  await shows('watching', /◔ gone[^\n]*\n│? +セッションなし/);
   answer({ 'acme/api#30': null });
   await succeed('check');
   await until(async () => /確認できない/.test(await screen('watching')), '確認できない', 3_000);

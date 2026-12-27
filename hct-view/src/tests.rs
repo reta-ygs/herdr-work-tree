@@ -333,6 +333,8 @@ fn wide_narrow_and_tiny_layouts_keep_actions_accessible_and_emit_links() {
 
     let tiny_list = render_to_string(&mut app, 60, 15);
     assert!(tiny_list.contains("一覧 (3)"));
+    assert!(tiny_list.contains("o: Rex で表示"));
+    assert!(tiny_list.contains("Enter/Tab: 操作"));
     assert!(!app.actions_visible);
     app.handle_event(key(KeyCode::Enter), now);
     assert_eq!(app.focus, PaneFocus::Detail);
@@ -340,6 +342,7 @@ fn wide_narrow_and_tiny_layouts_keep_actions_accessible_and_emit_links() {
     assert!(app.actions_visible);
     assert!(tiny_detail.contains("[1] 自動再試行する"));
     assert!(tiny_detail.contains("決済 API がタイムアウト"));
+    assert!(tiny_detail.contains("o: Rex で表示"));
 }
 
 #[test]

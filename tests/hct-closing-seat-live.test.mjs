@@ -8,7 +8,7 @@ import { hct, openBoard, press, register, screen, shows, succeed, until, work } 
 import { lastStart, members, move, order, readRecord, readSeat, ready, repo, run, terminal } from './hct-seat-support.mjs';
 
 const OTHER = '99999999-2222-4333-8444-555555555555';
-const LIST = /Enter: (詳細と開き方|操作を選ぶ)/;
+const LIST = /Enter\/Tab: 操作/;
 
 test('a seat is closed from its detail by the same checks as hct close', async () => {
   const started = await run('api');

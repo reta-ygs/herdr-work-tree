@@ -355,8 +355,24 @@ test('isolated PTY: narrow 60x15 expands detail on Enter and OSC 8 respects link
     ],
   });
   assert.equal(narrow.code, 0);
-  assert.ok(stripVTControlCharacters(narrow.pty).includes('再試行する'));
+  const narrowPlain = stripVTControlCharacters(narrow.pty);
+  assert.ok(narrowPlain.includes('再試行する'));
+  assert.ok(narrowPlain.includes('o: Rex で表示'));
+  assert.ok(!narrow.pty.includes('\x1b[6n'));
   assert.ok(!narrow.pty.includes('\x1b]8;;'));
+
+  const desk100 = runPty(bin, {
+    cols: 100,
+    rows: 36,
+    steps: [
+      { op: 'send_backend', msg: { type: 'snapshot', snapshot: multiWaitSnapshot(false) } },
+      { op: 'wait', ms: 150 },
+      { op: 'send_key', bytes: 'q' },
+    ],
+  });
+  assert.equal(desk100.code, 0);
+  assert.ok(!desk100.pty.includes('\x1b[6n'));
+  assert.ok(stripVTControlCharacters(desk100.pty).includes('Enter/Tab: 操作'));
 
   const linked = runPty(bin, {
     cols: 120,

@@ -105,7 +105,7 @@ test('an open detail never moves the cursor to another wait and outlives its ses
 
   await rpc('terminal.kill', { terminal: 'spare' });
   assert.match(await shows('desk', /動作中のセッションなし/), /承認する 2\/2: 扉の色/);
-  await press('desk', 'esc', /❯ ! 扉の色[^\n]*\n +セッションなし · spare/);
+  await press('desk', 'esc', /❯ ! 扉の色[^\n]*\n│? +セッションなし · spare/);
   await succeed('ok', second);
   await shows('desk', /❯ ▸ 扉の色/);
   await succeed('ok', second, '--done');

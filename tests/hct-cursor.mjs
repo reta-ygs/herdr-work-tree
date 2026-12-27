@@ -62,10 +62,10 @@ function readView(root, choose) {
 export const readCursor = root => readView(root, (spec, state, renderer) => {
   if (!spec) {
     if (!state?.key) return null;
-    return { tab: state.tab, key: state.key, text: state.text ?? '', renderer };
+    return { tab: state.tab, key: state.key, focus: state.focus, modal: state.modal, revision: state.revision, text: state.text ?? '', renderer, isRatatui: true };
   }
   const cursor = describeCursor(spec, state);
-  return cursor && { ...cursor, renderer };
+  return cursor && { ...cursor, renderer, isRatatui: false };
 });
 export const readTab = root => readView(root, (spec, { tab }) => tab);
 

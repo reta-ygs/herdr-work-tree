@@ -158,7 +158,15 @@ async function keyEffect(name, key) {
       };
     }
     const cursor = readCursor(pid);
-    if (cursor) return () => !fs.existsSync(`/proc/${cursor.renderer}`);
+    if (cursor && !cursor.isRatatui) return () => !fs.existsSync(`/proc/${cursor.renderer}`);
+    if (cursor?.isRatatui) {
+      const before = await screen(name);
+      return async () => {
+        const next = readCursor(pid);
+        if (next && (next.focus !== cursor.focus || next.modal !== cursor.modal || next.key !== cursor.key)) return true;
+        return await screen(name) !== before;
+      };
+    }
   }
   const before = await screen(name);
   return async () => await screen(name) !== before;
@@ -211,7 +219,17 @@ if (process.env.HCT_TEST_SESSIONS !== '0') {
   await start('shell', ['bash', '--norc']);
   await until(async () => (await list()).summary.agents === 6, '仮のエージェントの状態報告');
 }
-after(() => {
+after(async () => {
+  const leftover = viewProcesses();
+  for (const pid of leftover) {
+    try { process.kill(Number(pid), 'SIGTERM'); } catch {}
+  }
+  if (leftover.length > 0) {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    for (const pid of viewProcesses()) {
+      try { process.kill(Number(pid), 'SIGKILL'); } catch {}
+    }
+  }
   assert.deepEqual(fs.readdirSync(callerDirectory), []);
-  assert.deepEqual(viewProcesses(), []);
+  assert.deepEqual(leftover, []);
 });

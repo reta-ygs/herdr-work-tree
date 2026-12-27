@@ -331,7 +331,7 @@ test('a stopped session shows its last wait and the ways to go on', async () => 
   await succeed('ok', id, '--note', '月末締め');
   await succeed('ok', id, '--done');
   await openBoard('desk', 100, 40);
-  await shows('desk', /✕ lead [^\n]*\n +codex[^\n]*次の予定が未登録/);
+  await shows('desk', /✕ lead [^\n]*\n│? +codex[^\n]*次の予定が未登録/);
   const choose = async (label, after) => {
     await moveTo('desk', new RegExp(`❯ .*${label}`));
     return press('desk', 'enter', after);

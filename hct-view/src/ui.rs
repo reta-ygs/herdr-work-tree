@@ -1027,16 +1027,35 @@ fn render_actions(
 
 fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     let limit = area.width as usize;
-    let text = if app.search_editing {
-        "入力: 絞り込み  Enter: 確定  Esc: 解除  Ctrl+C: 終了"
+    let candidates: &[&str] = if app.search_editing {
+        &[
+            "入力: 絞り込み  Enter: 確定  Esc: 解除  Ctrl+C: 終了",
+            "Enter: 確定  Esc: 解除  Ctrl+C: 終了",
+        ]
     } else if app.focus == PaneFocus::Detail {
-        "↑↓: 操作を選ぶ  Enter: 実行  PgUp/PgDn: 詳細スクロール  o: Rex で表示  Esc/Tab: 一覧へ  q: 終了"
+        &[
+            "↑↓: 操作を選ぶ  Enter: 実行  PgUp/PgDn: 詳細スクロール  o: Rex で表示  Esc/Tab: 一覧へ  q: 終了",
+            "↑↓: 操作  Enter: 実行  o: Rex で表示  Esc: 一覧へ  q: 終了",
+            "Enter: 実行  o: Rex で表示  Esc: 一覧へ  q",
+            "o: Rex で表示  Esc: 戻る  q",
+        ]
     } else {
-        "↑↓/jk: 移動  ←→: タブ  Enter/Tab: 操作  /: 検索  f: 要対応絞込  u: 未管理  o: Rex で表示  q: 終了"
+        &[
+            "↑↓/jk: 移動  ←→: タブ  Enter/Tab: 操作  /: 検索  f: 要対応絞込  u: 未管理  o: Rex で表示  q: 終了",
+            "↑↓: 移動  ←→: タブ  Enter/Tab: 操作  /: 検索  f: 絞込  o: Rex で表示  q: 終了",
+            "Enter/Tab: 操作  o: Rex で表示  ←→: タブ  /: 検索  q: 終了",
+            "Enter: 操作  o: Rex で表示  ←→: タブ  q: 終了",
+            "o: Rex で表示  ←→  q: 終了",
+        ]
     };
+    let chosen = candidates
+        .iter()
+        .copied()
+        .find(|line| display_width(line) <= limit)
+        .unwrap_or_else(|| *candidates.last().unwrap());
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            fit_text(text, limit),
+            fit_text(chosen, limit),
             styled(None, false, true, app.no_color),
         ))),
         area,
