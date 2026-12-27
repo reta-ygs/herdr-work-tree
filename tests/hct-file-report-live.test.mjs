@@ -51,16 +51,14 @@ test('file-based report separates report-only from done, keeps read-only command
   const firstCheck = await succeed('check', '--json');
   const firstParsed = JSON.parse(firstCheck);
   assert.ok(Array.isArray(firstParsed.reports));
-  assert.ok(firstParsed.reports.some(entry => entry.slug === 'worker-a' && entry.status === 'report' && entry.notified === 'sent' && entry.done === 'none'));
-  await until(async () => (await terminal('coord')).turn > coordBefore, '親への定型通知');
-  assert.match(await screen('coord'), /worker-a が結果を報告した/);
-  assert.doesNotMatch(await screen('coord'), /途中の確認結果/);
+  assert.ok(firstParsed.reports.some(entry => entry.slug === 'worker-a' && entry.status === 'report' && entry.done === 'none'));
+  assert.equal((await terminal('coord')).turn, coordBefore);
+  assert.doesNotMatch(await screen('coord'), /途中の確認結果|結果を報告した/);
   assert.equal(waitState().state, 'waiting');
 
-  const coordAfterReport = (await terminal('coord')).turn;
   const secondCheck = JSON.parse(await succeed('check', '--json'));
   assert.deepEqual(secondCheck, emptyCheck);
-  assert.equal((await terminal('coord')).turn, coordAfterReport);
+  assert.equal((await terminal('coord')).turn, coordBefore);
 
   assert.match(await succeed('result', 'worker-a'), /途中の確認結果/);
   const whyAfterReport = await succeed('why', 'worker-a');
@@ -81,8 +79,9 @@ test('file-based report separates report-only from done, keeps read-only command
 
   const doneCheck = JSON.parse(await succeed('check', '--json'));
   assert.ok(Array.isArray(doneCheck.reports));
-  assert.ok(doneCheck.reports.some(entry => entry.slug === 'worker-a' && entry.status === 'done' && entry.done === 'done' && entry.notified === 'sent'));
+  assert.ok(doneCheck.reports.some(entry => entry.slug === 'worker-a' && entry.status === 'done' && entry.done === 'done'));
   assert.ok(doneCheck.triggered.some(entry => entry.id === waitId && entry.outcome === 'done'));
+  assert.equal((await terminal('coord')).turn, coordBefore);
   assert.equal(waitState().state, 'triggered');
   assert.equal(waitState().ext.outcome, 'done');
   await until(async () => (await screen('peer')).includes('続きを進める'), 'work 待ちの自動再開');

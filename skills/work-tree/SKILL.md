@@ -118,7 +118,7 @@ If your first instruction named a `brief.md` and a `handoff.md`, you are in a se
    {"version":1,"status":"report","generation":"<generation>"}
    ```
 
-   Use `"status":"report"` when reporting without finishing the whole task (or when stuck), and `"status":"done"` only when your own work is explicitly finished so `work:<your-slug>` waits may advance. Write `result.md` first, then `report.json`, and include no other keys. Host-side `hct check` verifies that your seat is idle/done on the current generation and sends the fixed notice to your parent (and records completion of your own slug for `"done"`), so you do not need shell execution approval to report. On an older host or where `hct check` is not running, `result.md` is still visible to `hct ls`, `hct next` and `hct result`, and you can fall back to:
+   Use `"status":"report"` when reporting without finishing the whole task (or when stuck), and `"status":"done"` only when your own work is explicitly finished so `work:<your-slug>` waits may advance. Write `result.md` first, then `report.json`, and include no other keys. Your parent receives `result.md` through `hct ls`, `hct next`, `hct view` and `hct result`, while host-side `hct check` verifies that your seat is idle/done on the current generation and records completion of your own slug for `"status":"done"` (typing only into explicit `--resume` waits), so you do not need shell execution approval to report. On an older host or where `hct check` is not running, `result.md` is still visible to `hct ls`, `hct next` and `hct result`, and you can fall back to:
 
    ```sh
    hct report /path/to/result.md

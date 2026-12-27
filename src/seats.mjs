@@ -326,7 +326,12 @@ async function finishStart(record, event) {
     if (!session) await pause(POLL_MS);
   }
   const { swap, swapped, ...rest } = record;
-  const done = writeRecord({ ...rest, phase: 'running', sessions: session ? { ...record.sessions, [record.agent]: session } : record.sessions });
+  const done = writeRecord({
+    ...rest,
+    phase: 'running',
+    sessions: session ? { ...record.sessions, [record.agent]: session } : record.sessions,
+    ...(record.generation ? { generationSession: record.generationSession ?? session ?? null } : {}),
+  });
   appendHistory(record.slug, { ...event, agent: record.agent, model: record.model, session });
   await setLabels(record.terminal.address, { 'agent.name': record.agent, 'agent.session': session ?? '' });
   return done;

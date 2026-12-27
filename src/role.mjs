@@ -110,7 +110,7 @@ function seatRows(node, { generation = null } = {}) {
   return [
     parent ? `親: ${nameOf(parent)}（${parent.address}）` : `親: ${note ? '動作していない' : 'なし'}`,
     generation
-      ? `- 終わったときと行き詰まったときは、${shared}/result.md に結果を書き、続けて ${shared}/report.json に {"version":1,"status":"report","generation":"${generation}"}（自分の作業完了も伝えるときは "status":"done"）を書く。${parent ? '親への通知と完了の記録はホスト側の hct check が行う。' : '結果は一覧に出る。'}監視がない環境や旧ホストでは hct report <ファイル>（完了時は hct done）も使える。`
+      ? `- 終わったときと行き詰まったときは、${shared}/result.md に結果を書き、続けて ${shared}/report.json に {"version":1,"status":"report","generation":"${generation}"}（自分の作業完了も伝えるときは "status":"done"）を書く。${parent ? '結果は一覧と hct next で親に伝わり、"status":"done" の完了記録はホスト側の hct check が行う。' : '結果は一覧に出る。'}監視がない環境や旧ホストでは hct report <ファイル>（完了時は hct done）も使える。`
       : `- 終わったときと行き詰まったときは、結果をファイルに書いて hct report <ファイル> を実行する。${parent ? '親には hct が知らせる。' : '結果は一覧に出る。'}`,
     `- 指示: ${shared}/brief.md`,
     handoverRow(node),

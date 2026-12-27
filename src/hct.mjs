@@ -68,7 +68,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       agy は子の席の新しい会話だけで使え、--resume は使えない
       途中で止まったときは、同じコマンドをもう一度実行する
   hct report <ファイル> [--slug <slug>]
-      結果を保存してから、親のエージェントへ知らせる。席の子は共有フォルダーの result.md と report.json への書き込みでも報告できる
+      結果を保存してから、親のエージェントへ知らせる。席の子は共有フォルダーの result.md と report.json への書き込みでも報告・完了できる
   hct result <slug>
       報告された結果を表示し、読んだことを記録する
   hct next [--parent <slug>] [--timeout <秒>] [--json]
@@ -130,7 +130,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       不要になった待ちを取り消す
   hct check [--json]
       時刻の待ちと GitHub の待ちを 1 回確認し、終わったものを「再開できる」に進める。約 2 分ごとに自動でも実行する
-      席の共有フォルダーに書かれた result.md と report.json も確認し、親への通知と自分の作業完了の記録を行う
+      席の共有フォルダーに書かれた result.md と report.json も確認し、完了マーカー（"status":"done"）の作業完了を記録する
       --resume 付きで終わった待ちの指示も、宛先のエージェントが待機中なら送る
       宛先の席が再起動で失われていれば、起動の基準の範囲で、待ちを登録したときの会話のまま 1 席ずつ作り直してから送る
 
@@ -633,16 +633,16 @@ async function checkWaits(args) {
   }
   const sent = report.resumed.filter(({ state }) => state === 'sent').length;
   const reports = report.reports ?? [];
-  const reportNotified = reports.filter(({ notified }) => notified === 'sent').length;
+  const reportOnly = reports.filter(({ status }) => status === 'report').length;
   const reportDone = reports.filter(({ done }) => done === 'done').length;
-  const reportPending = reports.filter(({ status, done, notified }) => status === 'invalid' || done === 'pending' || notified === 'pending' || notified === 'unknown').length;
+  const reportPending = reports.filter(({ status, done }) => status === 'invalid' || done === 'pending').length;
   const counts = [
     `確認 ${report.checked}件`,
     `終了 ${report.triggered.length}件`,
     `確認できない ${report.unresolved.length}件`,
     `再開の指示 ${sent}件`,
     ...(report.restored.length > 0 ? [`席の作り直し ${report.restored.length}件`] : []),
-    ...(reportNotified > 0 ? [`結果の通知 ${reportNotified}件`] : []),
+    ...(reportOnly > 0 ? [`結果の報告 ${reportOnly}件`] : []),
     ...(reportDone > 0 ? [`作業完了 ${reportDone}件`] : []),
     ...(reportPending > 0 ? [`結果処理の保留 ${reportPending}件`] : []),
   ].join(' ・ ');
@@ -659,15 +659,12 @@ async function checkWaits(args) {
     }
     return;
   }
-  const reportLines = reports.flatMap(({ slug, status, done, notified, reason, doneReason, notifyReason }) => {
+  const reportLines = reports.flatMap(({ slug, status, done, reason, doneReason }) => {
     if (status === 'invalid') return [`  報告マーカーを使えない: ${clean(slug)}（${clean(reason)}）`];
-    const items = [];
-    if (done === 'done') items.push(`  作業完了を記録した: ${clean(slug)}`);
-    else if (done === 'pending') items.push(`  作業完了は未記録: ${clean(slug)}${doneReason ? `（${clean(doneReason)}）` : ''}`);
-    if (notified === 'sent') items.push(`  結果を通知した: ${clean(slug)}`);
-    else if (notified === 'pending') items.push(`  結果の通知は未送信: ${clean(slug)}${notifyReason ? `（${clean(notifyReason)}）` : ''}`);
-    else if (notified === 'unknown') items.push(`  結果の通知が届いたか不明: ${clean(slug)}${notifyReason ? `（${clean(notifyReason)}）` : ''}`);
-    return items;
+    if (status === 'report') return [`  結果報告を確認した: ${clean(slug)}`];
+    if (done === 'done') return [`  作業完了を記録した: ${clean(slug)}`];
+    if (done === 'pending') return [`  作業完了は未記録: ${clean(slug)}${doneReason ? `（${clean(doneReason)}）` : ''}`];
+    return [];
   });
   process.stdout.write([
     counts,

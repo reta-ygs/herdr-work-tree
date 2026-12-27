@@ -797,11 +797,13 @@ hct memory-refusals --weeks 4 --json
   通常のファイル書き込みだけで済むため、Codex や Antigravity の子でシェル実行の許可を増やさずに報告できる。
   `generation` は起動時の指示と `hct role` に表示され、差し替えや新規会話での作り直しごとに新しくなる。
   `report.json` には `version`・`status`・`generation` 以外の項目を書けず、任意のパス・送信文・コマンド・宛先・ほかの席や Issue の完了は指定できない。
-  ホスト側の `hct check`（定期確認または手動実行）が、その席が待機中または完了で、作業中・承認待ち・エラー・利用上限・会話変更・下書き（`result.md` が `report.json` より新しい）・過去ターンや前世代の報告でないことを確認してから、親へ定型文だけを通知する。
+  ホスト側の `hct check`（定期確認または手動実行）が、その席が待機中または完了で、作業中・承認待ち・エラー・利用上限・会話変更・下書き（`result.md` が `report.json` より新しい）・過去ターンや前世代の報告でないことを確認してから受理する。
   現在のターンで書かれたことを確認できない場合は未完了として扱い、受理しない。
-  `"status":"report"` は親への通知だけを行い、完了扱いにはしない。
-  `"status":"done"` のときだけ、自分の slug（`work:<slug>`）の作業完了も記録する。
-  読み取り用のコマンド（`hct ls`・`hct why`・`hct next`・`hct role`・`hct view`）では親への通知や完了の記録を行わない。
+  `"status":"report"` は途中報告として扱い、完了扱いにはしない。
+  親は `hct ls`・`hct next`・`hct view`・`hct result <slug>` で結果を受け取る。
+  `"status":"done"` のときだけ、自分の slug（`work:<slug>`）の作業完了を記録する。
+  `hct check` は共有ファイル報告から親へ直接入力せず、端末への自動入力は明示的に登録された `--resume` 付きの待ちだけに対して 1 回行う。
+  読み取り用のコマンド（`hct ls`・`hct why`・`hct next`・`hct role`・`hct view`）では完了の記録を行わない。
   待ちの保存先に接続できないときは完了の記録を保留し、次の `hct check` で同じ世代のまま待機していれば再試行する。
   監視が動いていない環境や対応前の旧ホストでも、`shared/result.md` は `hct ls`・`hct next`・`hct result` でそのまま読める。
   その場合は従来どおり `hct report <ファイル>` と `hct done` を使う。
