@@ -791,10 +791,10 @@ export async function releaseSeat(slug, { guard = async () => {} } = {}) {
     const session = conversationOf(record)?.session ?? record.sessions[record.agent] ?? null;
     await guard({ all, record, terminal, seat, session });
     const sessions = session ? { ...record.sessions, [record.agent]: session } : record.sessions;
-    writeRecord({ ...record, sessions, phase: 'closing' });
+    writeRecord({ ...record, sessions, phase: 'releasing' });
     await stopAgent(slug);
     const late = dependents(await readAllSessions(), terminal.address);
-    if (late.length > 0) throw new HctError(`${slug} のエージェントを止めている間に、席と一緒に終了する子が増えた: ${named(late)}`);
+    if (late.length > 0) throw new HctError(`${slug} のエージェントを止めている間に、席と一緒に終了する子が増えた: ${named(late)}。席のターミナルは残した。子を終えてから hct up --restore ${slug} で復元するか、不要なら hct close ${slug} を実行する`);
     await rpc('terminal.kill', { terminal: terminal.address });
     await rpc('terminal.wait', { terminal: terminal.address });
     await rpc('terminal.rm', { terminal: terminal.address });

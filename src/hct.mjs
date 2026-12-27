@@ -745,9 +745,13 @@ function whyLines({ slug, node, lost, seat, waitsKnown }) {
   if (lost?.starting) return [`${slug}: 起動中。ほかの hct が席を起動している`];
   if (lost) {
     return [
-      lost.phase === 'released' ? `${slug}: 完了後に解放済み（会話履歴と引き継ぎを保持）` : `${slug}: 動いていない（${lost.reason ?? lost.error}）`,
+      lost.phase === 'released'
+        ? `${slug}: 完了後に解放済み（会話履歴と引き継ぎを保持）`
+        : lost.phase === 'releasing'
+          ? `${slug}: 解放の途中で中断した（会話履歴と引き継ぎを保持）`
+          : `${slug}: 動いていない（${lost.reason ?? lost.error}）`,
       ...(lost.phase === 'closing' ? [`閉じる途中。続き: ${lost.command}`] : [
-        ...(lost.command ? [`${lost.phase === 'released' ? '復元' : '再開'}: ${lost.command}`] : []),
+        ...(lost.command ? [`${['released', 'releasing'].includes(lost.phase) ? '復元' : '再開'}: ${lost.command}`] : []),
         `不要なら: hct close ${slug}`,
       ]),
     ];

@@ -187,12 +187,49 @@ test('agy child seat uses handoff restore mode without transcript', async () => 
   assert.equal(res.restoreMode, 'handoff');
 });
 
-test('parallel explicit completion marker in reported.json is compatible without hct done', async () => {
+test('child-writable reported.json cannot bypass host-confirmed hct done', async () => {
   const res = await makeFixture({
     reports: [],
     report: { id: RESULT_ID, time: STOPPED - 10, session: { address: 't2', created_ms: CREATED, turn: 4 }, completed: true },
   });
-  assert.equal(res.eligible, true);
+  assert.equal(res.eligible, false);
+  assert.match(res.reasons.join('、'), /明示的な完了/);
+});
+
+test('host-confirmed fileReport is accepted only when settled and refuses pending, recording, unknown, or mismatched states', async () => {
+  const settledFileReport = {
+    resultId: RESULT_ID,
+    markerId: 'm1',
+    generation: 'gen-1',
+    status: 'done',
+    done: 'done',
+    notified: 'sent',
+    session: { address: 't2', created_ms: CREATED, turn: 4 },
+  };
+  const ok = await makeFixture({
+    rec: { generation: 'gen-1', fileReport: settledFileReport },
+  });
+  assert.equal(ok.eligible, true);
+
+  for (const patch of [
+    { done: 'pending' },
+    { done: 'recording' },
+    { done: 'unknown' },
+    { done: 'failed' },
+    { notified: 'pending' },
+    { notified: 'sending' },
+    { notified: 'unknown' },
+    { generation: 'gen-old' },
+  ]) {
+    const blocked = await makeFixture({
+      rec: { generation: 'gen-1', fileReport: { ...settledFileReport, ...patch } },
+    });
+    assert.equal(blocked.eligible, false, JSON.stringify(patch));
+  }
+
+  const markerBad = await makeFixture({ seat: { markerProblem: 'invalid json' } });
+  assert.equal(markerBad.eligible, false);
+  assert.match(markerBad.reasons.join('、'), /報告マーカー/);
 });
 
 test('excludes disabled config, existing seats, coord, root, adopted, unmanaged, and self', async () => {
@@ -302,6 +339,24 @@ test('released seats are never auto-restored, do not notify hct next, do not blo
 
     const lines = lostLines(lost).join('\n');
     assert.match(lines, /復元: hct up --restore shop-rel/);
+
+    const interrupting = writeRecord(makeRecord({
+      slug: 'shop-mid',
+      phase: 'releasing',
+      terminal: null,
+      previous: [{ core: CORE, address: 't3', created_ms: CREATED }],
+    }));
+    const midLost = findLost(all).find(entry => entry.slug === 'shop-mid');
+    assert.ok(midLost);
+    assert.equal(midLost.phase, 'releasing');
+    assert.equal(midLost.reason, '解放の途中で中断');
+    assert.equal(midLost.restarted, false);
+    assert.equal(midLost.command, 'hct up --restore shop-mid');
+    assert.equal(isAutomatic(midLost), false);
+    assert.match(whyNot(wait, midLost, interrupting, NOW), /解放の途中で中断した席のため、自動では作り直さない/);
+    assert.equal(mayReturn({ ...wait, ext: { ...wait.ext, destination: { core: CORE, terminal: 't3', created_ms: CREATED } } }, () => interrupting), false);
+    assert.match(lostLines([midLost]).join('\n'), /復元: hct up --restore shop-mid/);
+    assert.equal(describeNodes(all, NOW).open.some(({ slug }) => slug === 'shop-mid'), true);
   } finally {
     if (prevState === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prevState;
@@ -422,6 +477,71 @@ test('autoCloseCompleted supports dry-run, rejects mid-flight state changes, and
     assert.equal(ok.released.length, 1);
     assert.equal(ok.released[0].slug, slug);
     assert.equal(ok.released[0].restoreCommand, `hct up --restore ${slug}`);
+
+    const foldersFailed = await autoCloseCompleted({
+      ...io,
+      dryRun: true,
+      folders: async () => { throw new Error('proc failed'); },
+    });
+    assert.equal(foldersFailed.candidates.length, 0);
+    assert.match(foldersFailed.skipped[0].reasons.join('、'), /同じフォルダーを使うセッションを確認できない/);
+
+    const nearLimit = `${HANDOFF}\n${'a'.repeat(1024 * 1024 - Buffer.byteLength(HANDOFF) - 10)}`;
+    writeShared(slug, 'handoff.md', nearLimit);
+    const fullHandoff = await autoCloseCompleted({ ...io, dryRun: true });
+    assert.equal(fullHandoff.candidates.length, 0);
+    assert.match(fullHandoff.skipped[0].reasons.join('、'), /上限に近く、復元時に追記できない/);
+
+    writeShared(slug, 'handoff.md', `${HANDOFF}\n- 完了済み\n`);
+    const slug2 = 'shop-file-report';
+    writeRecord(makeRecord({ slug: slug2, terminal: { core: CORE, address: 't3', created_ms: CREATED }, launch: 'l2', generation: 'g1' }));
+    writeShared(slug2, 'handoff.md', `${HANDOFF}\n- 完了済み\n`);
+    writeShared(slug2, 'result.md', 'file report done\n');
+    const latest2 = reportOf(slug2);
+    assert.ok(latest2?.id);
+    writeRecord(makeRecord({
+      slug: slug2,
+      terminal: { core: CORE, address: 't3', created_ms: CREATED },
+      launch: 'l2',
+      generation: 'g1',
+      read: latest2.id,
+      fileReport: {
+        resultId: latest2.id,
+        markerId: 'm-1',
+        generation: 'g1',
+        status: 'done',
+        done: 'done',
+        notified: 'sent',
+        session: { address: 't3', created_ms: CREATED, turn: 4 },
+      },
+    }));
+    const inspected = [];
+    const multi = await autoCloseCompleted({
+      ...io,
+      readSessions: async () => ({
+        core: CORE,
+        terminals: [
+          parentTerm,
+          makeTerminal({ address: 't2', slug, state: 'idle', turn: 4, status_ms: STOPPED }),
+          makeTerminal({ address: 't3', slug: slug2, launch: 'l2', state: 'idle', turn: 4, status_ms: STOPPED }),
+        ],
+      }),
+      readReports: async () => [
+        { ref: `work:${slug}`, outcome: 'done', time: STOPPED - 50, session: { address: 't2', created_ms: CREATED, turn: 4 } },
+        { ref: `work:${slug2}`, outcome: 'done', time: STOPPED - 50, session: { address: 't3', created_ms: CREATED, turn: 4 } },
+      ],
+      readFacts: async targets => new Map(targets.map(({ address }) => [address, { status: 'known', issue: null, teams: new Set(), checked: new Date(NOW).toISOString(), stale: false, failed: false, outdated: false, prs: [] }])),
+      folders: async () => new Map([['t1', CWD], ['t2', CWD], ['t3', CWD]]),
+      inspect: async node => { inspected.push(node.slug); return CLEAN; },
+      dryRun: false,
+      release: async (targetSlug, { guard }) => {
+        inspected.length = 0;
+        await guard();
+        assert.deepEqual(inspected, [targetSlug]);
+        return { record: makeRecord({ slug: targetSlug, phase: 'released', terminal: null }), session: SESSION };
+      },
+    });
+    assert.deepEqual(multi.released.map(({ slug: s }) => s), [slug, slug2]);
   } finally {
     if (prevState === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prevState;

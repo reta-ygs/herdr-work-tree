@@ -362,20 +362,23 @@ export function resultState(slug, record) {
   }
 }
 
-export function reportOf(slug) {
+export function reportOf(slug, record = null) {
   try {
     const found = unreadResult(slug, null);
     if (!found) return null;
     const time = fs.lstatSync(sharedFile(slug, 'result.md')).mtimeMs;
     let mark = null;
     try { mark = JSON.parse(readShared(slug, 'reported.json')); } catch { mark = null; }
-    const matched = isObject(mark) && mark.id === found.id;
-    return {
-      id: found.id,
-      time,
-      session: matched && isObject(mark.session) ? mark.session : null,
-      completed: matched && (mark.completed === true || mark.outcome === 'done'),
-    };
+    if (isObject(mark) && mark.id === found.id && isObject(mark.session)) {
+      return { id: found.id, time, session: mark.session };
+    }
+    const fileReport = record?.fileReport;
+    if (isObject(fileReport) && fileReport.resultId === found.id && isObject(fileReport.session)
+      && fileReport.status === 'done' && fileReport.done === 'done'
+      && (record?.generation === undefined || fileReport.generation === record.generation)) {
+      return { id: found.id, time, session: fileReport.session };
+    }
+    return { id: found.id, time, session: null };
   } catch {
     return null;
   }

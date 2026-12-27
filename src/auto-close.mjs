@@ -10,7 +10,7 @@ import { isTrusted, ownPullRequests } from './links.mjs';
 import { withLock } from './lock.mjs';
 import { linkFacts } from './lookup.mjs';
 import {
-  conversationOf, ownerOf, placeOf, readRecord, readShared, reportOf, requireOutsideState, requireShared, samePlace, sliceOf, unreadResult,
+  conversationOf, fitsShared, ownerOf, placeOf, readRecord, readShared, reportOf, requireOutsideState, requireShared, samePlace, sliceOf, unreadResult,
 } from './nodes.mjs';
 import { describeNodes } from './observe.mjs';
 import { readConfig } from './policy.mjs';
@@ -24,6 +24,8 @@ import { listActive, listReports } from './waits.mjs';
 const flatten = nodes => nodes.flatMap(node => [node, ...flatten(node.children)]);
 const isHere = (node, session) => session?.address === node.address && session.created_ms === node.created;
 const isQuietSince = (mark, node) => isHere(node, mark?.session) && Number.isInteger(node.turn) && node.turn <= mark.session.turn;
+const HANDOFF_HEADROOM = 'x'.repeat(4096);
+const UNSETTLED_FILE_REPORT = new Set(['pending', 'recording', 'sending', 'unknown', 'failed', 'error']);
 
 function cgroupOf(pid) {
   try { return fs.readFileSync(`/proc/${pid}/cgroup`, 'utf8'); } catch { return ''; }
@@ -33,6 +35,7 @@ function checkHandoff(slug, { read = readShared, requireWritable = requireShared
   try {
     const text = read(slug, 'handoff.md');
     if (text === null || !text.trim() || text === HANDOFF) return '引き継ぎ（handoff.md）が書かれていない';
+    if (!fitsShared(text, HANDOFF_HEADROOM)) return '引き継ぎ（handoff.md）が上限に近く、復元時に追記できない';
     requireWritable(slug, 'handoff.md');
     return '';
   } catch (error) {
@@ -89,7 +92,7 @@ function identityOf(all, terminal, record, session) {
 }
 
 export async function evaluateAutoClose(node, {
-  all, terminal, record, config, waits, reports, seats, folder, jobs, sharers = [], dependencies, cwd,
+  all, terminal, record, config, waits, reports, seats, folder, jobs, sharers = [], foldersKnown = true, dependencies, cwd,
   now = Date.now(), self = process.env.HC_TERMINAL_ID,
   latestResult, report, conversation, checkReady = readiness, handoffCheck = checkHandoff, restoreCheck = checkRestorable,
 }) {
@@ -120,6 +123,20 @@ export async function evaluateAutoClose(node, {
     reasons.push(`アイドル継続が足りない（あと ${left}秒）`);
   }
 
+  if (node.seat?.markerProblem) reasons.push(`報告マーカーを使えない: ${clean(node.seat.markerProblem)}`);
+  const fileReport = settled.fileReport;
+  if (fileReport && typeof fileReport === 'object') {
+    if (UNSETTLED_FILE_REPORT.has(fileReport.done) || (fileReport.status === 'done' && fileReport.done !== 'done')) {
+      reasons.push('完了記録の処理が未完了または不明');
+    }
+    if (UNSETTLED_FILE_REPORT.has(fileReport.notified)) {
+      reasons.push('親への報告通知が未完了または不明');
+    }
+    if (settled.generation !== undefined && fileReport.generation !== settled.generation) {
+      reasons.push('報告の世代が現在の席と一致しない');
+    }
+  }
+
   if (node.seat?.problem) reasons.push('報告された結果を読めない');
   else if (node.seat?.unread) reasons.push('最新の結果を親がまだ読んでいない');
   else if (!latestResult) reasons.push('報告結果（result.md）がない');
@@ -133,9 +150,10 @@ export async function evaluateAutoClose(node, {
   } else {
     const ownDone = reports.find(({ ref }) => ref === `work:${node.slug}`);
     const hasDone = Boolean(ownDone && ownDone.outcome === 'done' && isQuietSince(ownDone, node));
-    const hasCompletedReport = Boolean(report?.completed && latestResult && report.id === latestResult.id && isQuietSince(report, node));
-    if (!hasDone && !hasCompletedReport) reasons.push('今の作業の明示的な完了（hct done）がない');
+    if (!hasDone) reasons.push('今の作業の明示的な完了（hct done）がない');
   }
+
+  if (!foldersKnown) reasons.push('確認できない: 同じフォルダーを使うセッションを確認できない');
 
   const liveTerminals = all.terminals.filter(other => other.state === 'live');
   const closing = judge(node, {
@@ -180,14 +198,18 @@ export async function evaluateAutoClose(node, {
   };
 }
 
-async function snapshot(config, { now, self, readSessions = readAllSessions, readWaits = listActive, readReports = listReports, readFacts = linkFacts, folders = currentFolders, inspect = inspectNow, findJobs = jobsIn, checkReady = readiness } = {}) {
+async function snapshot(config, {
+  now, self, onlySlug = null, readSessions = readAllSessions, readWaits = listActive, readReports = listReports,
+  readFacts = linkFacts, folders = currentFolders, inspect = inspectNow, findJobs = jobsIn, checkReady = readiness,
+} = {}) {
   const all = await readSessions();
   const terminals = all.terminals.filter(terminal => terminal.state === 'live');
+  const factTargets = onlySlug ? terminals.filter(terminal => terminal.labels?.['tree.slug'] === onlySlug) : terminals;
   const [waits, reports, facts, places] = await Promise.all([
     readWaits().catch(() => null),
     readReports().catch(() => null),
-    readFacts(terminals).catch(() => null),
-    folders(terminals).catch(() => new Map()),
+    readFacts(factTargets).catch(() => null),
+    folders(terminals).catch(() => null),
   ]);
   const seats = describeNodes(all, now());
   const board = buildBoard({ terminals, waits, facts, seats, now: now() });
@@ -196,20 +218,22 @@ async function snapshot(config, { now, self, readSessions = readAllSessions, rea
   const items = [];
   for (const node of nodes) {
     if (!node.slug || node.seat?.kind !== 'seat') continue;
+    if (onlySlug && node.slug !== onlySlug) continue;
     let record = null;
     try { record = readRecord(node.slug); } catch { continue; }
     if (!record || record.auto_close !== true || record.kind !== 'seat') continue;
     const terminal = byAddress.get(node.address);
-    const cwd = places.get(node.address) ?? terminal?.cwd ?? record.cwd;
+    const foldersKnown = places !== null;
+    const cwd = (places?.get(node.address)) ?? terminal?.cwd ?? record.cwd;
     const folder = await inspect(node, cwd);
-    const sharers = findSharers(node.address, cwd, terminals, places);
+    const sharers = foldersKnown ? findSharers(node.address, cwd, terminals, places) : [];
     const jobs = terminal ? findJobs(terminal) : null;
     let latestResult = null;
     try { latestResult = unreadResult(node.slug, null); } catch { latestResult = null; }
-    const report = reportOf(node.slug);
+    const report = reportOf(node.slug, record);
     const conversation = conversationOf(record);
     items.push(await evaluateAutoClose(node, {
-      all, terminal, record, config, waits, reports, seats, folder, jobs, sharers, dependencies: board.dependencies, cwd,
+      all, terminal, record, config, waits, reports, seats, folder, jobs, sharers, foldersKnown, dependencies: board.dependencies, cwd,
       now: now(), self, latestResult, report, conversation, checkReady,
     }));
   }
@@ -252,7 +276,7 @@ export async function autoCloseCompleted({ dryRun = false, now = Date.now, self 
             guard: async () => {
               const latestConfig = loadConfig();
               if (!latestConfig.autoCloseCompletedChildren) throw new HctError('自動解放が無効になった');
-              const fresh = await snapshot(latestConfig, { now, self, ...io });
+              const fresh = await snapshot(latestConfig, { now, self, onlySlug: slug, ...io });
               const again = fresh.items.find(item => item.slug === slug);
               if (!again) throw new HctError('対象を確認できない');
               const diff = [
