@@ -347,4 +347,27 @@ test('verifyClosableChild refuses approvalLabels, unrecorded file-report done, a
   await assert.rejects(race({ afterWaits: null }), /待ち情報を取得できない/);
   await assert.rejects(race({ afterReports: null }), /完了の報告を取得できない/);
   await assert.rejects(race({ afterTerminal: childTerminal({ labels: { review_needed: '1' } }) }), /承認依頼 の承認待ち/);
+
+  const dbRace = async afterTerminal => {
+    let waitCalls = 0;
+    let dbChanged = false;
+    const deps = makeDeps();
+    deps.readWaits = async () => {
+      waitCalls += 1;
+      if (waitCalls === 2) {
+        await new Promise(resolve => { setTimeout(resolve, 20); });
+        dbChanged = true;
+      }
+      return [];
+    };
+    deps.readSessions = async () => ({
+      core: CORE,
+      terminals: [coordTerminal, dbChanged ? afterTerminal : childTerminal()],
+    });
+    return verifyClosableChild('shop-api', PIN, deps);
+  };
+
+  await assert.rejects(dbRace(childTerminal({ turn: 4 })), /確認中にエージェントが動いた/);
+  await assert.rejects(dbRace(childTerminal({ statusState: 'working' })), /確認中にエージェントが作業中になった/);
+  await assert.rejects(dbRace(childTerminal({ labels: { review_needed: '1' } })), /承認依頼 の承認待ち/);
 });

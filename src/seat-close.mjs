@@ -128,7 +128,8 @@ export async function verifyClosableChild(slug, { parent, address, created_ms: c
     throw new HctError(`${slug} は「閉じてよさそう」ではないため閉じない${reasons.length > 0 ? `: ${reasons.join('、')}` : ''}`);
   }
 
-  const [after, afterWaits, afterReports] = await Promise.all([readSessions(), readWaits(), readReports()]);
+  const [afterWaits, afterReports] = await Promise.all([readWaits(), readReports()]);
+  const after = await readSessions();
   if (after.core !== snapshot.core) throw new HctError(`${slug} は確認中に別の hc へ切り替わったため閉じない`);
   const afterTerminals = after.terminals.filter(other => other.state === 'live');
   const current = afterTerminals.find(other => other.address === address);
