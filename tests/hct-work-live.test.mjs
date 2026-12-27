@@ -11,7 +11,7 @@ before(async () => {
 test('work waits end together with hct done, once, and only for that reference', async () => {
   const all = where => sql(`SELECT * OMIT id FROM wait WHERE ext.kind = "work" AND ${where}`);
   const addressOf = async name => (await rpc('terminal.get', { terminal: name })).address;
-  await succeed('link', 'lead', '--issue', 'PAY-12');
+  await succeed('link', 'lead', '--url', 'https://linear.app/acme/issue/PAY-12');
   const [lead, gate] = await Promise.all(['lead', 'gate'].map(addressOf));
 
   const refused = await Promise.all([
@@ -80,7 +80,7 @@ test('work waits end together with hct done, once, and only for that reference',
   sql('DELETE wait WHERE wait_id = "bob/api/work-1"');
   assert.deepEqual((await list()).dependencies, []);
   for (const id of [first, second, issue, other]) await succeed('ok', id, '--done');
-  await succeed('link', 'lead', '--remove', 'issue');
+  await succeed('link', 'lead', '--remove', 'url');
 });
 
 test('work reported as finished is not waited for again by accident', async () => {

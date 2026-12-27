@@ -3,7 +3,7 @@ import { currentFolders } from './hc.mjs';
 import { responsibleFor, slugInRef } from './dependencies.mjs';
 import { issueInRef, kindOf } from './kinds.mjs';
 import { GROUPS, REPORTED, shortRef } from './entries.mjs';
-import { isTrusted, ownPullRequests, workspaceOf } from './links.mjs';
+import { isTrusted, ownIssues, ownPullRequests, workspaceOf } from './links.mjs';
 import { sliceOf } from './nodes.mjs';
 import { jobsOf } from './resume.mjs';
 import { clean } from './text.mjs';
@@ -51,7 +51,7 @@ function issueReport(node, link, reports) {
 function reportedDone(node, reports) {
   const own = node.slug && reports.find(({ ref }) => ref === `work:${node.slug}`);
   if (own && (own.time >= node.created || isHere(node, own.session))) return { done: own.outcome === 'done' ? own : null };
-  const issues = node.links.issue.filter(({ source }) => source !== 'inherited');
+  const issues = ownIssues(node);
   if (issues.length === 0 || issues.some(({ candidate }) => candidate)) return {};
   const found = issues.map(link => issueReport(node, link, reports));
   if (found.some(({ isVague }) => isVague)) return { isVague: true };
