@@ -73,6 +73,7 @@ pub struct App {
     pub cursor_jumped_at: Option<Instant>,
     pub actions_visible: bool,
     last_reported_selection: Option<(String, String)>,
+    last_reported_focus: PaneFocus,
 }
 
 impl App {
@@ -96,6 +97,7 @@ impl App {
             cursor_jumped_at: None,
             actions_visible: true,
             last_reported_selection: None,
+            last_reported_focus: PaneFocus::List,
         }
     }
 
@@ -145,8 +147,17 @@ impl App {
     }
 
     pub fn selected_key(&self) -> Option<&str> {
+        let items = self.visible_items();
+        if items.is_empty() {
+            return None;
+        }
         let tab_id = self.current_tab_id();
-        self.cursors.get(tab_id).map(String::as_str)
+        if let Some(key) = self.cursors.get(tab_id).map(String::as_str)
+            && items.iter().any(|item| item.key == key)
+        {
+            return Some(key);
+        }
+        items.first().map(|item| item.key.as_str())
     }
 
     pub fn selected_item(&self) -> Option<&ListItem> {
@@ -274,6 +285,10 @@ impl App {
                 }
                 None => current_keys.first().cloned(),
             };
+            if current_keys.is_empty() {
+                self.last_visible_keys.insert(tab_id, current_keys);
+                continue;
+            }
             if let Some(key) = next_key {
                 self.cursors.insert(tab_id.clone(), key);
             } else {
@@ -304,6 +319,19 @@ impl App {
             if !key.is_empty() {
                 out.push(FrontendMessage::Select { tab, key, address });
             }
+        }
+    }
+
+    fn emit_focus_if_changed(&mut self, out: &mut Vec<FrontendMessage>) {
+        if self.last_reported_focus != self.focus {
+            self.last_reported_focus = self.focus;
+            let focus = match self.focus {
+                PaneFocus::List => "list",
+                PaneFocus::Detail => "detail",
+            }
+            .to_string();
+            let key = self.selected_key().unwrap_or("").to_string();
+            out.push(FrontendMessage::Focus { focus, key });
         }
     }
 
@@ -375,6 +403,7 @@ impl App {
                 self.should_quit = true;
             }
         }
+        self.emit_focus_if_changed(&mut out);
         out
     }
 
@@ -410,6 +439,7 @@ impl App {
                     return out;
                 }
                 self.handle_key(key, now, &mut out);
+                self.emit_focus_if_changed(&mut out);
             }
             _ => {}
         }

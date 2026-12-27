@@ -872,3 +872,92 @@ fn subtitle_uses_unused_width_and_stacked_detail_expands_on_focus() {
     assert!(stacked80.contains("操作選択中"));
     assert!(stacked80.contains("hc attach t10"));
 }
+
+#[test]
+fn cursor_survives_empty_outage_snapshot_and_restores_selected_question() {
+    let mut app = App::new(true);
+    let now = Instant::now();
+    let full = sample_snapshot();
+    app.apply_backend(BackendMessage::Snapshot { snapshot: full.clone() }, now);
+    app.handle_event(key(KeyCode::Down), now);
+    assert_eq!(app.selected_key(), Some("e:session:return-rules"));
+
+    let mut outage = full.clone();
+    outage.tabs[0].sections.clear();
+    app.apply_backend(BackendMessage::Snapshot { snapshot: outage }, now);
+    assert_eq!(app.selected_key(), None);
+
+    app.apply_backend(BackendMessage::Snapshot { snapshot: full }, now);
+    assert_eq!(app.selected_key(), Some("e:session:return-rules"));
+}
+
+#[test]
+fn reason_unsent_not_truncated_and_attach_wraps_at_word_boundary_and_scroll_in_border() {
+    let mut app = App::new(true);
+    let now = Instant::now();
+    let mut snap = sample_snapshot();
+    snap.tabs[0].sections[0].items[0].subtitle = "gate · claude · hct.B1Fl7e".into();
+    snap.tabs[0].sections[0].items[0].reason = "あなたの回答は未送信".into();
+    snap.tabs[0].sections[0].items[0].detail.as_mut().unwrap().lines = vec![
+        DetailLine {
+            kind: "kv".into(),
+            label: Some("開く".into()),
+            value: "HC_SOCKET='/tmp/hct.WkqZZ0/core.sock' hc attach t3".into(),
+            color: None,
+            bold: false,
+            dim: false,
+            links: vec![],
+        },
+        DetailLine {
+            kind: "note".into(),
+            label: None,
+            value: "ここからは送れない。開いて答える".into(),
+            color: Some("yellow".into()),
+            bold: false,
+            dim: false,
+            links: vec![],
+        },
+    ];
+    app.apply_backend(BackendMessage::Snapshot { snapshot: snap }, now);
+
+    let out100 = render_to_string(&mut app, 100, 36);
+    assert!(out100.contains("あなたの回答は未送信"));
+    assert!(out100.contains("hc attach t3"));
+    assert!(out100.contains("ここからは送れない。開いて答える"));
+
+    let mut small_snap = sample_snapshot();
+    small_snap.tabs[0].sections[0].items[0].detail.as_mut().unwrap().actions = vec![
+        ActionItem {
+            id: "x:message".into(),
+            label: "メッセージを送る".into(),
+            kind: "message".into(),
+            shortcut: Some("m".into()),
+            wait_id: None,
+            requires_text: true,
+            is_dangerous: false,
+        },
+        ActionItem {
+            id: "x:close".into(),
+            label: "閉じる（残っているものを確かめる）".into(),
+            kind: "close".into(),
+            shortcut: Some("x".into()),
+            wait_id: None,
+            requires_text: false,
+            is_dangerous: true,
+        },
+    ];
+    small_snap.tabs[0].sections[0].items[0].detail.as_mut().unwrap().lines = vec![
+        DetailLine { kind: "kv".into(), label: Some("待っているもの 1/2".into()), value: "lead の完了: leadの作業".into(), color: None, bold: false, dim: false, links: vec![] },
+        DetailLine { kind: "kv".into(), label: Some("終わったら".into()), value: "leadの後の手順".into(), color: None, bold: false, dim: false, links: vec![] },
+        DetailLine { kind: "kv".into(), label: Some("相手".into()), value: "lead".into(), color: None, bold: false, dim: false, links: vec![] },
+        DetailLine { kind: "kv".into(), label: Some("対象".into()), value: "work:lead".into(), color: None, bold: false, dim: false, links: vec![] },
+        DetailLine { kind: "kv".into(), label: Some("解消する".into()), value: "hct ok work-11111111".into(), color: None, bold: false, dim: true, links: vec![] },
+        DetailLine { kind: "kv".into(), label: Some("取り消す".into()), value: "hct cancel work-11111111".into(), color: None, bold: false, dim: true, links: vec![] },
+    ];
+    app.apply_backend(BackendMessage::Snapshot { snapshot: small_snap }, now);
+    app.handle_event(key(KeyCode::Enter), now);
+    let out60 = render_to_string(&mut app, 60, 15);
+    assert!(out60.contains("leadの後の手順"));
+    assert!(out60.contains("hct ok work-11111111"));
+    assert!(out60.contains("スクロール"));
+}

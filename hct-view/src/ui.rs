@@ -624,10 +624,10 @@ fn format_list_item(
         if !reason_full.is_empty() {
             tail_needed += 2 + display_width(&reason_full);
         }
-        let tail_reserved = tail_needed.min(second_budget / 2);
+        let tail_reserved = tail_needed.min(second_budget.saturating_sub(14));
         let sub_max = second_budget
             .saturating_sub(tail_reserved)
-            .max((second_budget / 2).max(12))
+            .max(12)
             .min(second_budget);
         let sub = fit_text(&item.subtitle, sub_max);
         used += display_width(&sub);
@@ -741,7 +741,7 @@ fn render_detail_pane(
 
     app.actions_visible = actions_area.is_some();
 
-    render_detail_lines(
+    let scroll_title = render_detail_lines(
         frame,
         info_area,
         detail,
@@ -750,6 +750,17 @@ fn render_detail_pane(
         app.snapshot.links_enabled,
         rendered_links,
     );
+
+    if let Some(scroll_label) = scroll_title {
+        let bottom_block = Block::default()
+            .borders(Borders::BOTTOM)
+            .border_style(border_style)
+            .title_bottom(Line::from(Span::styled(
+                fit_text(&scroll_label, area.width.saturating_sub(2) as usize),
+                styled(None, false, true, app.no_color),
+            )));
+        frame.render_widget(bottom_block, area);
+    }
 
     if let Some(act_area) = actions_area {
         render_actions(
@@ -825,7 +836,7 @@ fn render_detail_lines(
     no_color: bool,
     links_enabled: bool,
     rendered_links: &mut Vec<RenderedLink>,
-) {
+) -> Option<String> {
     let limit = area.width as usize;
     let mut rows: Vec<RenderedDetailRow> = Vec::new();
 
@@ -909,8 +920,8 @@ fn render_detail_lines(
 
     let height = area.height as usize;
     let total = rows.len();
-    let needs_scroll = total > height && height >= 2;
-    let body_height = if needs_scroll { height - 1 } else { height };
+    let needs_scroll = total > height && height >= 1;
+    let body_height = height;
     let max_scroll = total.saturating_sub(body_height);
     let clamped = scroll.min(max_scroll);
 
@@ -932,20 +943,18 @@ fn render_detail_lines(
         visible.push(row.line);
     }
 
+    frame.render_widget(Paragraph::new(visible), area);
     if needs_scroll {
-        let shown_end = (clamped + visible.len()).min(total);
-        let indicator = format!(
-            "── スクロール {}-{}/{} 行（Ctrl+D/U）──",
+        let shown_end = (clamped + body_height).min(total);
+        Some(format!(
+            " スクロール {}-{}/{} 行（Ctrl+D/U） ",
             clamped + 1,
             shown_end,
             total
-        );
-        visible.push(Line::from(Span::styled(
-            fit_text(&indicator, limit),
-            styled(None, false, true, no_color),
-        )));
+        ))
+    } else {
+        None
     }
-    frame.render_widget(Paragraph::new(visible), area);
 }
 
 fn render_actions(

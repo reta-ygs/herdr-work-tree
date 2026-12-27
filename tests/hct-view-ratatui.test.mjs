@@ -234,3 +234,38 @@ test('buildSnapshot shows wait details before non-candidate closing warnings', (
   assert.ok(closingIdx >= 0);
   assert.ok(waitIdx < closingIdx);
 });
+
+test('buildSnapshot preserves pinned wait numbering when an earlier wait finishes while detail is open', () => {
+  const board = buildBoard({
+    terminals: [
+      {
+        address: 't1',
+        created_ms: 1000,
+        state: 'live',
+        cwd: '/w/shop',
+        status: { app: 'claude', state: 'idle' },
+        labels: { 'tree.slug': 'spare', 'tree.title': '予備の作業' },
+        status_ms: NOW - 60_000,
+      },
+    ],
+    waits: [
+      {
+        wait_id: 'me/review-22222222',
+        owner: 'me',
+        state: 'waiting',
+        title: '扉の色',
+        created_at: new Date(NOW - 20_000).toISOString(),
+        waiting_for: { event: 'review.approved', ref: 'review:扉の色', actor: 'human' },
+        then: { target: 'session:spare', instruction: '扉の色を反映' },
+        ext: { tool: 'hct', kind: 'review', destination: { terminal: 't1', created_ms: 1000 } },
+      },
+    ],
+    now: NOW,
+    me: 'me',
+  });
+  const openDetail = { key: 'e:session:spare', order: ['me/review-11111111', 'me/review-22222222'] };
+  const { snapshot } = buildSnapshot(board, { revision: 1, now: NOW, openDetail });
+  const item = snapshot.tabs[0].sections[0].items[0];
+  assert.ok(item.detail.lines.some(line => line.label === '確認してほしいこと 2/2' && line.value === '扉の色'));
+  assert.ok(item.detail.actions.some(action => action.label === '承認する 2/2: 扉の色'));
+});

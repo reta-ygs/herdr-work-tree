@@ -124,6 +124,14 @@ pub fn wrap_kv_spanned(label: &str, value: &str, max_width: usize) -> Vec<Wrappe
                 }
                 used += w;
             }
+            let mut next_rel = split_rel;
+            if split_rel < raw_line.len()
+                && let Some(cmd_rel) = raw_line[..split_rel].rfind(" hc ")
+                && cmd_rel > 0
+            {
+                split_rel = cmd_rel;
+                next_rel = cmd_rel + 1;
+            }
             result.push(WrappedKvRow {
                 label: Some(label.to_string()),
                 text: raw_line[..split_rel].to_string(),
@@ -132,10 +140,10 @@ pub fn wrap_kv_spanned(label: &str, value: &str, max_width: usize) -> Vec<Wrappe
                 x_offset: prefix_w,
             });
             first_line = false;
-            if split_rel < raw_line.len() {
-                let rest = &raw_line[split_rel..];
+            if next_rel < raw_line.len() {
+                let rest = &raw_line[next_rel..];
                 for row in wrap_text(rest, cont_limit) {
-                    let s = line_start + split_rel + row.start;
+                    let s = line_start + next_rel + row.start;
                     let e = s + row.text.len();
                     result.push(WrappedKvRow {
                         label: None,

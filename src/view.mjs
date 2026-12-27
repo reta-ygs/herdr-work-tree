@@ -13,7 +13,7 @@ import { supportsLinks } from './hyperlinks.mjs';
 import { buildEntries } from './entries.mjs';
 import { createLookup } from './lookup.mjs';
 import { describeNodes } from './observe.mjs';
-import { actionsFor, describeResult, isUnplanned, keepsDraft, perform, promptFor } from './reply.mjs';
+import { actionsFor, describeResult, isUnplanned, keepsDraft, perform, promptFor, waitOrder } from './reply.mjs';
 import { describeShown, openInRex } from './rex.mjs';
 import { readChecks } from './status.mjs';
 import { buildPromptPayload, buildSnapshot } from './view-model.mjs';
@@ -106,6 +106,7 @@ export async function view({ all = false } = {}) {
   let showUnmanaged = all;
   let selectedKey = '';
   let selectedAddress = null;
+  let openDetail = null;
   let past = null;
   let revision = 0;
   let requestSeq = 0;
@@ -170,7 +171,7 @@ export async function view({ all = false } = {}) {
     const board = showUnmanaged ? whole : hideUnmanaged(whole);
     const entries = buildEntries(board, Date.now(), entryKeys);
     revision += 1;
-    const built = buildSnapshot(board, { revision, now: Date.now(), errors, showUnmanaged, past, links, entries });
+    const built = buildSnapshot(board, { revision, now: Date.now(), errors, showUnmanaged, past, links, entries, openDetail });
     targets = built.targets;
     const selectedTarget = selectedKey ? targets.get(selectedKey) : null;
     if (selectedTarget?.node && isUnplanned(selectedTarget.node) && past?.address !== selectedTarget.address) {
@@ -244,6 +245,17 @@ export async function view({ all = false } = {}) {
           loadPast(target.node);
         } else if (!target?.node || !isUnplanned(target.node)) {
           past = null;
+        }
+        return;
+      }
+      case 'focus': {
+        if (msg.focus === 'detail') {
+          const target = msg.key ? targets.get(msg.key) : null;
+          const order = target ? waitOrder(target) : [];
+          openDetail = order.length > 1 ? { key: msg.key, order } : null;
+        } else if (openDetail) {
+          openDetail = null;
+          redraw();
         }
         return;
       }

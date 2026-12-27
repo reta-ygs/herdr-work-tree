@@ -615,13 +615,29 @@ function collectLinkLines(node) {
   });
 }
 
-export function buildSnapshot(board, { revision = 1, now = Date.now(), errors = {}, showUnmanaged = false, past = null, links = false, entries = buildEntries(board, now) } = {}) {
-  const targets = indexTargets(board, entries);
+export function buildSnapshot(board, { revision = 1, now = Date.now(), errors = {}, showUnmanaged = false, past = null, links = false, entries = buildEntries(board, now), openDetail = null } = {}) {
+  const applyOrder = target => {
+    if (!target || !openDetail?.order || openDetail.order.length <= 1) return target;
+    const orderSet = new Set(openDetail.order);
+    const waits = (target.items ?? [target]).filter(({ wait }) => wait);
+    if (target.key === openDetail.key || waits.some(({ wait }) => orderSet.has(wait.id))) {
+      return { ...target, order: openDetail.order };
+    }
+    return target;
+  };
+  const pinnedEntries = openDetail?.order?.length > 1 ? entries.map(applyOrder) : entries;
+  const targets = indexTargets(board, pinnedEntries);
+  if (openDetail?.order?.length > 1) {
+    for (const [k, target] of targets.entries()) {
+      const updated = applyOrder(target);
+      if (updated !== target) targets.set(k, updated);
+    }
+  }
   const tabs = [
-    workTab(board, entries, { now, past }),
-    questionsTab(board, entries, { now, past }),
-    dependenciesTab(board, entries, targets, { now, past }),
-    treeTab(board, entries, targets, { now, past }),
+    workTab(board, pinnedEntries, { now, past }),
+    questionsTab(board, pinnedEntries, { now, past }),
+    dependenciesTab(board, pinnedEntries, targets, { now, past }),
+    treeTab(board, pinnedEntries, targets, { now, past }),
   ];
   return {
     snapshot: {

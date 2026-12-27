@@ -174,7 +174,10 @@ test('links are recorded, detected from the current folder, inherited and search
   await moveTo('found', /❯ \S 一覧の見た目を直す/);
   await shows('found', /PR: acme\/shop#41 は開いている[^]*Issue: TSK-101[^]*題名の出所: PR の題名/);
   assert.match(await succeed('link', 'lead', '--title', '締め日を直す'), /題名: 締め日を直す/);
-  await shows('found', /題名の出所: 登録した題名[^]*❯ \S 締め日を直す/);
+  await until(async () => {
+    const text = await screen('found');
+    return /題名の出所: 登録した題名/.test(text) && /❯ \S 締め日を直す/.test(text);
+  }, 'found に登録した題名とカーソル');
   const titled = async () => { const found = (await list()).nodes.flatMap(function flat(node) { return [node, ...node.children.flatMap(flat)]; }).find(({ slug }) => slug === 'lead'); return [found.title, found.title_source]; };
   assert.deepEqual(await titled(), ['締め日を直す', 'registered']);
   await succeed('link', 'lead', '--title', '');

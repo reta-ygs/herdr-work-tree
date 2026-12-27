@@ -303,7 +303,10 @@ test('the board links references, pipes and the switch keep them out', async () 
     await moveTo(name, /❯ \S lead/, { stableList: true });
     seen[name] += await shows(name, /URL: https:\/\/linear\.app\/acme\/issue\/OPS-7[^]*https:\/\/github\.com\/acme\/shop\/pull\/41/);
   }
-  const rows = text => text.split('\n').filter(line => /acme\/api#9|OPS-7/.test(line)).map(line => line.slice(line.indexOf('│')));
+  const rows = text => text.split('\n').filter(line => /acme\/api#9|OPS-7/.test(line)).map(line => {
+    const right = line.indexOf('││');
+    return line.slice(right >= 0 ? right + 1 : line.indexOf('│'));
+  });
   assert.deepEqual(rows(seen.linked), rows(seen.plain));
   const written = fs.readFileSync(raw, 'utf8');
   for (const [url, text] of [

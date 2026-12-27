@@ -39,6 +39,10 @@ pub enum FrontendMessage {
         key: String,
         address: Option<String>,
     },
+    Focus {
+        focus: String,
+        key: String,
+    },
     Open {
         tab: String,
         key: String,
