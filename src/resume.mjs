@@ -68,7 +68,7 @@ export function mayReturn(wait, read = readRecord) {
   if (!slug || !isSlug(slug) || !wait.ext?.destination) return false;
   try {
     const record = read(slug);
-    return record?.kind === 'seat' && !['closing', 'closed'].includes(record.phase) && hadPlace(record, wait.ext.destination);
+    return record?.kind === 'seat' && !['closing', 'closed', 'released'].includes(record.phase) && hadPlace(record, wait.ext.destination);
   } catch {
     return false;
   }

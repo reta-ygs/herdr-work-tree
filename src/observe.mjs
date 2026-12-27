@@ -111,6 +111,7 @@ function endedBefore(record, { finished_ms: finished }) {
 }
 
 function whyGone(record, { core, terminals }) {
+  if (record.phase === 'released') return { reason: '完了後に解放', restarted: false };
   const last = record.terminal ?? record.previous.at(-1) ?? null;
   const gone = terminals.filter(terminal => terminal.state !== 'live');
   const launched = !record.terminal && record.launch ? gone.find(terminal => terminal.labels?.['seat.launch'] === record.launch) : null;
@@ -125,7 +126,7 @@ function whyGone(record, { core, terminals }) {
   return { reason: ended.signal ? `シグナル ${ended.signal}` : '終了', restarted: false };
 }
 
-export const isAutomatic = ({ kind, restarted, phase }) => kind === 'seat' && Boolean(restarted) && phase !== 'closing';
+export const isAutomatic = ({ kind, restarted, phase }) => kind === 'seat' && Boolean(restarted) && !['closing', 'released'].includes(phase);
 
 export function findLost(all, records = listRecords()) {
   return records.flatMap(({ slug, record, error }) => {
@@ -220,7 +221,7 @@ export function describeNodes(all, now = Date.now()) {
     nodes,
     limits: summarizeLimits(limits),
     lost,
-    open: records.flatMap(({ slug, record }) => (record?.kind === 'seat' && record.phase !== 'closed' ? [{ slug, parent: record.labels['tree.parent'] ?? null }] : [])),
+    open: records.flatMap(({ slug, record }) => (record?.kind === 'seat' && !['closed', 'released'].includes(record.phase) ? [{ slug, parent: record.labels['tree.parent'] ?? null }] : [])),
     unreadable: records.filter(({ error }) => error).map(({ slug }) => slug),
   };
 }

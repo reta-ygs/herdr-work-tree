@@ -127,7 +127,7 @@ function setApart(lost) {
     ...(seats.length > 0 ? ['止められたか終了した席と、失われた理由が分からない席（まとめての作り直しには含めない）:'] : []),
     ...seats.flatMap(({ slug, agent, reason, phase, cwd, command }) => [
       `  ${slug}  ${agent}  ${phase === 'closing' ? '閉じる途中' : reason}  ${clean(cwd)}`,
-      phase === 'closing' ? `    続き: ${command}` : `    作り直す: ${command}。不要なら: hct close ${slug}`,
+      phase === 'closing' ? `    続き: ${command}` : `    ${phase === 'released' ? '復元' : '作り直す'}: ${command}。不要なら: hct close ${slug}`,
     ]),
   ];
 }

@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { AGENTS, DEFAULT_AGENTS } from './agents.mjs';
+import { autoCloseCompleted } from './auto-close.mjs';
 import { buildBoard, filterBoard, serializeLimit, serializeLost, serializeNode, serializeWait, settleClosable } from './board.mjs';
 import { check, inspectBeforeWait } from './check.mjs';
 import { judgeNow, known as knownFacts, markOf } from './closing.mjs';
@@ -52,7 +53,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       設定の coordinatorName で hc の端末名を変えられる（既定は coord）。新規起動と端末の作り直し・復元で反映し、hct のコマンドでは引き続き coord を使う
   hct up --restore [<slug>...] [--force]
       同じ slug・親・リンクで親から順に作り直し、会話を再開できないときは引き継ぎで新しく始める。基準を超える分は起動しない
-      slug を省くと、再起動などで失われた席をすべて作り直す。hc kill や終了で止まった席と、最後の起動の結果が分からない席は slug で指定する
+      slug を省くと、再起動などで失われた席をすべて作り直す。hc kill や終了、完了後の解放で止まった席と、最後の起動の結果が分からない席は slug で指定する
   hct run <slug> [--agent <${AGENTS.join('|')}>] --cwd <フォルダー> --brief <ファイル>
           [--title <題名>] [--model <モデル>] [--parent <slug>] [--subject <参照>] [--force] [リンク]
       席を作り、指示（brief）を渡してエージェントを起動する。親の既定は実行したセッション
@@ -79,6 +80,10 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       終わった席を閉じる。子・まだ読んでいない結果・待ちが残っているか、確認できなければ閉じない
       席ではないセッションは終了しない。hct view の詳細で、確認してから閉じる
       --force は、上限やエラーで止まったもの、回答待ち、作業中のエージェントを打ち切って閉じる。子・結果・待ちの確認は省かない
+  hct close --auto [--dry-run] [--json]
+      設定 autoCloseCompletedChildren を有効化した後に新規作成した子席のうち、明示的な完了・最新結果の回収・引き継ぎと復元可能性・アイドル継続・残作業なしを確認できた席のプロセスだけを解放する
+      会話履歴・作業場所・結果・引き継ぎは残し、必要時は hct up --restore <slug> で明示的に復元できる。--force は使えない
+      --dry-run は何も終了せずに候補と除外理由を表示する
   hct role [--hook]
       このセッションの役割と、子と待ちの現在の状況を短く表示する。会話の圧縮後や再開時に、フックが自動で実行する
       コーディネーターの席では、handoff.md の場所と最後に書いた時刻も表示する
@@ -132,6 +137,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       時刻の待ちと GitHub の待ちを 1 回確認し、終わったものを「再開できる」に進める。約 2 分ごとに自動でも実行する
       --resume 付きで終わった待ちの指示も、宛先のエージェントが待機中なら送る
       宛先の席が再起動で失われていれば、起動の基準の範囲で、待ちを登録したときの会話のまま 1 席ずつ作り直してから送る
+      設定 autoCloseCompletedChildren が有効なら、条件を満たした完了済みの子席のプロセスも解放する
 
 リンクの指定:
   --pr         org/repo#番号 か GitHub の URL
@@ -637,9 +643,10 @@ async function checkWaits(args) {
     `確認できない ${report.unresolved.length}件`,
     `再開の指示 ${sent}件`,
     ...(report.restored.length > 0 ? [`席の作り直し ${report.restored.length}件`] : []),
+    ...(report.released.length > 0 ? [`解放 ${report.released.length}件`] : []),
   ].join(' ・ ');
   if (options.scheduled) {
-    if (report.triggered.length + report.unresolved.length + report.resumed.length + report.restored.length > 0 || report.error) {
+    if (report.triggered.length + report.unresolved.length + report.resumed.length + report.restored.length + report.released.length > 0 || report.error) {
       const failures = new Map();
       for (const { state, reason } of report.resumed) {
         if (state === 'sent') continue;
@@ -657,6 +664,7 @@ async function checkWaits(args) {
     ...report.triggered.map(({ id, outcome, note }) => `  再開できる: ${clean(id)}（${note ?? outcome}）`),
     ...report.unresolved.map(({ id, reason }) => `  確認できない: ${clean(id)}（${reason}）`),
     ...report.restored.map(slug => `  席を作り直した: ${slug}`),
+    ...report.released.map(slug => `  完了後に解放した: ${slug}（復元: hct up --restore ${slug}）`),
     ...report.resumed.map(({ id, state, reason }) => `  ${RESUMES[state]}: ${clean(id)}${reason ? `（${reason}）` : ''}`),
     '',
   ].join('\n'));
@@ -737,9 +745,9 @@ function whyLines({ slug, node, lost, seat, waitsKnown }) {
   if (lost?.starting) return [`${slug}: 起動中。ほかの hct が席を起動している`];
   if (lost) {
     return [
-      `${slug}: 動いていない（${lost.reason ?? lost.error}）`,
+      lost.phase === 'released' ? `${slug}: 完了後に解放済み（会話履歴と引き継ぎを保持）` : `${slug}: 動いていない（${lost.reason ?? lost.error}）`,
       ...(lost.phase === 'closing' ? [`閉じる途中。続き: ${lost.command}`] : [
-        ...(lost.command ? [`再開: ${lost.command}`] : []),
+        ...(lost.command ? [`${lost.phase === 'released' ? '復元' : '再開'}: ${lost.command}`] : []),
         `不要なら: hct close ${slug}`,
       ]),
     ];
@@ -781,8 +789,47 @@ async function explain(args) {
 }
 
 async function closeSeat(args) {
-  const { options, positionals: [slug] } = parse(args, { force: flag }, ['slug']);
-  const { forgotten } = await close(slug, options);
+  const { values: options, positionals } = parseMany(args, { force: flag, auto: flag, 'dry-run': flag, json: flag });
+  if (options.auto) {
+    if (positionals.length > 0) throw usageError('--auto は slug と同時に使えない');
+    if (options.force) throw usageError('--auto は --force と同時に使えない');
+    const result = await autoCloseCompleted({ dryRun: Boolean(options['dry-run']) });
+    if (options.json) {
+      print(JSON.stringify(result, null, 2));
+      return;
+    }
+    if (!result.enabled) {
+      print(result.error ? `自動解放を実行できない: ${result.error}` : '自動解放は無効（設定 autoCloseCompletedChildren が false）');
+      return;
+    }
+    if (result.error) throw new HctError(result.error);
+    if (result.busy) {
+      print('ほかの自動解放が実行中のため見送った');
+      return;
+    }
+    if (options['dry-run']) {
+      print(`解放候補: ${result.candidates.length}件 ・ 見送り: ${result.skipped.length}件`);
+      for (const { slug, agent, restoreMode, restoreCommand } of result.candidates) {
+        print(`  候補: ${slug}（${agent}、復元方式: ${restoreMode === 'resume' ? '同じ会話を再開' : '引き継ぎから新しい会話'}、復元: ${restoreCommand}）`);
+      }
+      for (const { slug, reasons } of result.skipped) {
+        print(`  見送り: ${slug}（${reasons.join('、')}）`);
+      }
+      return;
+    }
+    print(`解放: ${result.released.length}件 ・ 見送り: ${result.skipped.length}件`);
+    for (const { slug, restoreCommand } of result.released) {
+      print(`  解放した: ${slug}（復元: ${restoreCommand}）`);
+    }
+    for (const { slug, reasons } of result.skipped) {
+      print(`  見送り: ${slug}（${reasons.join('、')}）`);
+    }
+    return;
+  }
+  if (options['dry-run'] || options.json) throw usageError('--dry-run と --json は --auto と一緒に使う');
+  if (positionals.length !== 1) throw usageError('引数は <slug>');
+  const [slug] = positionals;
+  const { forgotten } = await close(slug, { force: options.force });
   print(forgotten ? `${slug} の記録を閉じた` : `${slug} を閉じた。指示・引き継ぎ・結果は ${sharedDirectory(slug)} に残る`);
 }
 

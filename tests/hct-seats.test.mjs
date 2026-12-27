@@ -256,7 +256,7 @@ test('settings of other versions keep working and never allow an agent by accide
     approvalLabels: {}, companyAgents: ['claude', 'codex', 'pi'], maxAgents: 8, maxWorking: 4, memoryMax: '8G', memorySwapMax: '2G',
     minAvailable: '4G', personalAgents: ['claude', 'codex', 'pi'], personalOwners: ['me'],
   };
-  assert.deepEqual(read(first), { ...first, coordinatorName: 'coord', autoSelectPersonalAgent: false, limitAgents: true, recordMemoryRefusals: false });
+  assert.deepEqual(read(first), { ...first, coordinatorName: 'coord', autoSelectPersonalAgent: false, limitAgents: true, recordMemoryRefusals: false, autoCloseCompletedChildren: false, autoCloseIdleSeconds: 300 });
   assert.equal(picksAgent(env), false);
   const run = remotes(['git@github.com:me/tool.git']);
   await assert.rejects(selectAgent(undefined, '/w', { config: read(first), run }), /--agent は必須/);

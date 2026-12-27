@@ -1,3 +1,4 @@
+import { autoCloseCompleted } from './auto-close.mjs';
 import {
   chooseEnding, judgeCommit, judgeOwnReview, judgePullRequest, judgeRelease, judgeReleasePullRequest, judgeRun, lastReview, millis, newTags, tagCommit, tagRuns, tagTime,
 } from './endings.mjs';
@@ -239,11 +240,11 @@ async function checkGitHub({ began, before, checks, watched, pending, report, sc
   }
 }
 
-export async function check({ scheduled = false, run, now = Date.now, send = deliver, restore = revive, startedAt = now() } = {}) {
+export async function check({ scheduled = false, run, now = Date.now, send = deliver, restore = revive, autoClose = autoCloseCompleted, startedAt = now() } = {}) {
   const began = now();
   const pending = await listPending();
   const before = readChecks();
-  const report = { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], error: null };
+  const report = { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], released: [], error: null };
   const watched = pending.filter(wait => wait.state === 'waiting').map(wait => ({ wait, target: githubTarget(wait) })).filter(({ target }) => target);
   const checks = {
     ...before,
@@ -285,5 +286,7 @@ export async function check({ scheduled = false, run, now = Date.now, send = del
     checks.resumes = Object.fromEntries(report.resumed.filter(({ state }) => state === 'pending').map(({ id, reason }) => [id, { reason, ...retries.get(id) }]));
     save();
   }
+  const closed = await autoClose({ now }).catch(() => ({ released: [] }));
+  report.released = (closed?.released ?? []).map(({ slug }) => slug);
   return report;
 }

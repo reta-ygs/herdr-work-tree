@@ -1,0 +1,288 @@
+import fs from 'node:fs';
+import { detectsSession, holdersOf, isSession, locate } from './agents.mjs';
+import { buildBoard } from './board.mjs';
+import { findSharers, inspectNow, isClosable, isCoordinator, jobsIn, judge } from './closing.mjs';
+import { compareIdentity, compareJobs } from './end.mjs';
+import { HctError } from './errors.mjs';
+import { coreIsRunning, currentFolders, readAllSessions } from './hc.mjs';
+import { findTranscript } from './limits.mjs';
+import { isTrusted, ownPullRequests } from './links.mjs';
+import { withLock } from './lock.mjs';
+import { linkFacts } from './lookup.mjs';
+import {
+  conversationOf, ownerOf, placeOf, readRecord, readShared, reportOf, requireOutsideState, requireShared, samePlace, sliceOf, unreadResult,
+} from './nodes.mjs';
+import { describeNodes } from './observe.mjs';
+import { readConfig } from './policy.mjs';
+import { readiness } from './resume.mjs';
+import {
+  assertSeatAgent, dependents, HANDOFF, releaseSeat, requireAllowed, requireSafeProgram, settle, unmanagedChildren, untraceable,
+} from './seats.mjs';
+import { clean } from './text.mjs';
+import { listActive, listReports } from './waits.mjs';
+
+const flatten = nodes => nodes.flatMap(node => [node, ...flatten(node.children)]);
+const isHere = (node, session) => session?.address === node.address && session.created_ms === node.created;
+const isQuietSince = (mark, node) => isHere(node, mark?.session) && Number.isInteger(node.turn) && node.turn <= mark.session.turn;
+
+function cgroupOf(pid) {
+  try { return fs.readFileSync(`/proc/${pid}/cgroup`, 'utf8'); } catch { return ''; }
+}
+
+function checkHandoff(slug, { read = readShared, requireWritable = requireShared } = {}) {
+  try {
+    const text = read(slug, 'handoff.md');
+    if (text === null || !text.trim() || text === HANDOFF) return '引き継ぎ（handoff.md）が書かれていない';
+    requireWritable(slug, 'handoff.md');
+    return '';
+  } catch (error) {
+    return `引き継ぎ（handoff.md）を使えない: ${clean(error.message)}`;
+  }
+}
+
+async function checkRestorable(record, {
+  config, session, find = findTranscript, locateProgram = locate, holders = holdersOf, allowed = requireAllowed,
+  safeProgram = requireSafeProgram, outsideState = requireOutsideState, seatAgent = assertSeatAgent,
+  isDir = place => Boolean(fs.statSync(place, { throwIfNoEntry: false })?.isDirectory()),
+  cgroup = cgroupOf,
+} = {}) {
+  const reasons = [];
+  if (!isDir(record.cwd)) reasons.push('作業フォルダーがない');
+  else {
+    try { outsideState(record.cwd); } catch (error) { reasons.push(clean(error.message)); }
+  }
+  try {
+    seatAgent(record.slug, record.agent);
+    await allowed(record.agent, record, config);
+  } catch (error) {
+    reasons.push(clean(error.message));
+  }
+  const program = locateProgram(record.agent);
+  if (!program) reasons.push(`${record.agent} が見つからない`);
+  else {
+    try { safeProgram(program, record); } catch (error) { reasons.push(clean(error.message)); }
+  }
+  if (detectsSession(record.agent)) {
+    if (!isSession(session)) reasons.push('会話の ID を確認できない');
+    else if (!find(record.agent, session)) reasons.push('会話の履歴が見つからない');
+    else if (holders(record.agent, session).some(pid => !cgroup(pid).includes(`/${sliceOf(record.slug)}/`))) {
+      reasons.push('同じ会話が別のプロセスで開かれている');
+    }
+  }
+  return reasons;
+}
+
+function identityOf(all, terminal, record, session) {
+  return {
+    ...placeOf(all.core, terminal),
+    slug: record.slug,
+    isSeat: true,
+    agent: record.agent,
+    app: clean(terminal.status?.app),
+    session,
+    pid: terminal.foreground?.pid ?? null,
+    cwd: terminal.foreground?.cwd || terminal.cwd,
+    state: terminal.status?.state ?? null,
+    turn: terminal.turn ?? null,
+    changed: terminal.status_ms ?? null,
+  };
+}
+
+export async function evaluateAutoClose(node, {
+  all, terminal, record, config, waits, reports, seats, folder, jobs, sharers = [], dependencies, cwd,
+  now = Date.now(), self = process.env.HC_TERMINAL_ID,
+  latestResult, report, conversation, checkReady = readiness, handoffCheck = checkHandoff, restoreCheck = checkRestorable,
+}) {
+  const reasons = [];
+  if (!config?.autoCloseCompletedChildren) return { eligible: false, tracked: false, reasons: ['自動解放は無効'] };
+  if (!node?.slug || isCoordinator(node) || node.slug === 'coord') return { eligible: false, tracked: false, reasons: ['コーディネーターは対象外'] };
+  if (node.address === self) return { eligible: false, tracked: false, reasons: ['現在の端末は対象外'] };
+  if (!record || record.kind !== 'seat' || node.seat?.kind !== 'seat' || !terminal?.labels?.['seat.launch']) {
+    return { eligible: false, tracked: false, reasons: ['hct 管理の席ではない'] };
+  }
+  const settled = settle(record, all);
+  if (!samePlace(settled.terminal, placeOf(all.core, terminal)) || ownerOf(settled) !== all.core) {
+    return { eligible: false, tracked: false, reasons: ['席の記録とターミナルが一致しない'] };
+  }
+  if (!clean(settled.labels?.['tree.parent'])) return { eligible: false, tracked: false, reasons: ['親のない席は対象外'] };
+  if (settled.auto_close !== true) return { eligible: false, tracked: false, reasons: ['有効化前に作成された席'] };
+
+  if (!isClosable(node, self)) reasons.push('待機中のエージェントではない');
+  if (settled.phase !== 'running' || settled.swap || node.starting || node.seat?.empty) reasons.push('起動・交代・終了の途中');
+  if (node.seat?.limit) reasons.push('利用上限で停止中');
+  const readyProblem = checkReady(terminal);
+  if (readyProblem) reasons.push(readyProblem);
+
+  const idleMs = config.autoCloseIdleSeconds * 1_000;
+  if (!Number.isFinite(terminal.status_ms)) reasons.push('アイドル開始時刻を確認できない');
+  else if (now - terminal.status_ms < idleMs) {
+    const left = Math.ceil((idleMs - (now - terminal.status_ms)) / 1_000);
+    reasons.push(`アイドル継続が足りない（あと ${left}秒）`);
+  }
+
+  if (node.seat?.problem) reasons.push('報告された結果を読めない');
+  else if (node.seat?.unread) reasons.push('最新の結果を親がまだ読んでいない');
+  else if (!latestResult) reasons.push('報告結果（result.md）がない');
+  else if (settled.read !== latestResult.id) reasons.push('最新の結果を親がまだ読んでいない');
+  else if (!report || report.id !== latestResult.id || !isQuietSince(report, node)) {
+    reasons.push('報告結果が今の作業のものと確認できない');
+  }
+
+  if (!reports) {
+    reasons.push('完了の報告を取得できない');
+  } else {
+    const ownDone = reports.find(({ ref }) => ref === `work:${node.slug}`);
+    const hasDone = Boolean(ownDone && ownDone.outcome === 'done' && isQuietSince(ownDone, node));
+    const hasCompletedReport = Boolean(report?.completed && latestResult && report.id === latestResult.id && isQuietSince(report, node));
+    if (!hasDone && !hasCompletedReport) reasons.push('今の作業の明示的な完了（hct done）がない');
+  }
+
+  const liveTerminals = all.terminals.filter(other => other.state === 'live');
+  const closing = judge(node, {
+    waits, reports, terminals: liveTerminals, seats: seats?.open ?? [], unreadable: seats?.unreadable ?? [], folder, jobs, sharers, isWanted: true,
+  });
+  for (const item of closing.remaining) reasons.push(item.text);
+  for (const item of closing.unconfirmed) reasons.push(`確認できない: ${item.text}`);
+
+  const ownPrs = ownPullRequests(node);
+  if (ownPrs.some(({ state }) => state === 'OPEN')) reasons.push('開いている PR がある');
+  if (ownPrs.some(({ state }) => !state || !isTrusted(node, state))) reasons.push('PR の状態を確認できない');
+  if (node.links.pr.some(({ candidate }) => candidate)) reasons.push('推測の PR があり状態を確認できない');
+
+  if (!dependencies || dependencies.unknown) reasons.push('依存関係を確認できない');
+  else if (dependencies.edges.some(({ from, to }) => from.node?.address === node.address || to.node?.address === node.address)) {
+    reasons.push('未処理の依存関係がある');
+  }
+
+  if (dependents(all, node.address).length > 0) reasons.push('一緒に終了する子がある');
+  if (unmanagedChildren(all.terminals, node.address).length > 0) reasons.push('管理外の子ターミナルが動いている');
+  if (cwd && untraceable(all.terminals, cwd).length > 0) reasons.push('同じフォルダーで起動元不明のターミナルが動いている');
+
+  const handoffProblem = handoffCheck(node.slug);
+  if (handoffProblem) reasons.push(handoffProblem);
+
+  const session = conversation?.session ?? settled.sessions[settled.agent] ?? null;
+  reasons.push(...await restoreCheck(settled, { config, session }));
+
+  const unique = [...new Set(reasons)];
+  return {
+    eligible: unique.length === 0,
+    tracked: true,
+    slug: node.slug,
+    address: node.address,
+    agent: settled.agent,
+    restoreMode: detectsSession(settled.agent) ? 'resume' : 'handoff',
+    restoreCommand: `hct up --restore ${node.slug}`,
+    reasons: unique,
+    identity: identityOf(all, terminal, settled, session),
+    jobs,
+    resultId: latestResult?.id ?? null,
+  };
+}
+
+async function snapshot(config, { now, self, readSessions = readAllSessions, readWaits = listActive, readReports = listReports, readFacts = linkFacts, folders = currentFolders, inspect = inspectNow, findJobs = jobsIn, checkReady = readiness } = {}) {
+  const all = await readSessions();
+  const terminals = all.terminals.filter(terminal => terminal.state === 'live');
+  const [waits, reports, facts, places] = await Promise.all([
+    readWaits().catch(() => null),
+    readReports().catch(() => null),
+    readFacts(terminals).catch(() => null),
+    folders(terminals).catch(() => new Map()),
+  ]);
+  const seats = describeNodes(all, now());
+  const board = buildBoard({ terminals, waits, facts, seats, now: now() });
+  const nodes = flatten(board.roots);
+  const byAddress = new Map(terminals.map(terminal => [terminal.address, terminal]));
+  const items = [];
+  for (const node of nodes) {
+    if (!node.slug || node.seat?.kind !== 'seat') continue;
+    let record = null;
+    try { record = readRecord(node.slug); } catch { continue; }
+    if (!record || record.auto_close !== true || record.kind !== 'seat') continue;
+    const terminal = byAddress.get(node.address);
+    const cwd = places.get(node.address) ?? terminal?.cwd ?? record.cwd;
+    const folder = await inspect(node, cwd);
+    const sharers = findSharers(node.address, cwd, terminals, places);
+    const jobs = terminal ? findJobs(terminal) : null;
+    let latestResult = null;
+    try { latestResult = unreadResult(node.slug, null); } catch { latestResult = null; }
+    const report = reportOf(node.slug);
+    const conversation = conversationOf(record);
+    items.push(await evaluateAutoClose(node, {
+      all, terminal, record, config, waits, reports, seats, folder, jobs, sharers, dependencies: board.dependencies, cwd,
+      now: now(), self, latestResult, report, conversation, checkReady,
+    }));
+  }
+  return { all, items };
+}
+
+export async function autoCloseCompleted({ dryRun = false, now = Date.now, self = process.env.HC_TERMINAL_ID, release = releaseSeat, loadConfig = readConfig, coreRunning = coreIsRunning, ...io } = {}) {
+  let config;
+  try {
+    config = loadConfig();
+  } catch (error) {
+    return { enabled: false, error: clean(error.message), candidates: [], released: [], skipped: [] };
+  }
+  if (!config.autoCloseCompletedChildren) {
+    return { enabled: false, candidates: [], released: [], skipped: [] };
+  }
+  if (!await coreRunning()) {
+    return { enabled: true, error: 'hc が動いていない', candidates: [], released: [], skipped: [] };
+  }
+
+  const runPass = async () => {
+    const first = await snapshot(config, { now, self, ...io });
+    const candidates = first.items.filter(item => item.eligible);
+    const skipped = first.items.filter(item => !item.eligible).map(({ slug, address, reasons }) => ({ slug, address, reasons }));
+    if (dryRun) {
+      return {
+        enabled: true,
+        candidates: candidates.map(({ slug, address, agent, restoreMode, restoreCommand }) => ({ slug, address, agent, restoreMode, restoreCommand })),
+        released: [],
+        skipped,
+      };
+    }
+
+    const released = [];
+    for (const candidate of candidates) {
+      const { slug, identity, jobs, resultId, restoreMode, restoreCommand } = candidate;
+      try {
+        await withLock(`end-${identity.core}-${identity.address}`, async () => {
+          await release(slug, {
+            guard: async () => {
+              const latestConfig = loadConfig();
+              if (!latestConfig.autoCloseCompletedChildren) throw new HctError('自動解放が無効になった');
+              const fresh = await snapshot(latestConfig, { now, self, ...io });
+              const again = fresh.items.find(item => item.slug === slug);
+              if (!again) throw new HctError('対象を確認できない');
+              const diff = [
+                ...compareIdentity(identity, again.identity),
+                ...compareJobs(jobs, again.jobs),
+                ...(again.resultId !== resultId ? ['報告結果が更新された'] : []),
+              ];
+              if (diff.length > 0) throw new HctError(`解放直前に状態が変わった: ${diff.join('、')}`);
+              if (!again.eligible) throw new HctError(`解放条件を満たさなくなった: ${again.reasons.join('、')}`);
+            },
+          });
+        }, { limit: 0, busy: 'ほかの処理が同じセッションを操作中' });
+        released.push({ slug, address: identity.address, agent: identity.agent, restoreMode, restoreCommand });
+      } catch (error) {
+        skipped.push({ slug, address: identity.address, reasons: [error instanceof HctError ? clean(error.message) : '解放に失敗した'] });
+      }
+    }
+    return {
+      enabled: true,
+      candidates: candidates.map(({ slug, address, agent, restoreMode, restoreCommand }) => ({ slug, address, agent, restoreMode, restoreCommand })),
+      released,
+      skipped,
+    };
+  };
+
+  if (dryRun) return runPass();
+  try {
+    return await withLock('auto-close', runPass, { limit: 0, busy: 'ほかの自動解放が実行中' });
+  } catch (error) {
+    if (error.busy) return { enabled: true, busy: true, candidates: [], released: [], skipped: [] };
+    throw error;
+  }
+}

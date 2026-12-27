@@ -20,7 +20,7 @@ test('a check without GitHub waits calls nothing and writes nothing', async () =
   const slack = await register('slack', 'C1AB/1700000000.123456', '--slug', 'gate', '--then', 'x');
   const before = checkCalls();
   fs.rmSync(checks, { force: true });
-  assert.deepEqual(await runCheck(), { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], error: null });
+  assert.deepEqual(await runCheck(), { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], released: [], error: null });
   assert.equal(await succeed('check', '--scheduled'), '');
   assert.deepEqual([checkCalls(), fs.existsSync(checks)], [before, false]);
   for (const wait of [id, slack]) await succeed('cancel', wait);

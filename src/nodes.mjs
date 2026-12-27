@@ -144,6 +144,8 @@ function parseRecord(text, slug) {
   const valid = isObject(found) && found.version === VERSION && found.slug === slug && ['seat', 'adopted'].includes(found.kind)
     && typeof found.cwd === 'string' && path.isAbsolute(found.cwd) && isObject(found.labels) && isObject(found.sessions)
     && (found.origins === undefined || (Array.isArray(found.origins) && found.origins.every(place => typeof place === 'string')))
+    && (found.auto_close === undefined || typeof found.auto_close === 'boolean')
+    && (found.released_at === undefined || typeof found.released_at === 'string')
     && isPlace(found.terminal) && Array.isArray(found.previous) && found.previous.every(place => place !== null && isPlace(place));
   if (!valid) throw new HctError(`${controlFile(slug, 'node.json')} の内容を読み取れない`);
   return found;
@@ -367,7 +369,13 @@ export function reportOf(slug) {
     const time = fs.lstatSync(sharedFile(slug, 'result.md')).mtimeMs;
     let mark = null;
     try { mark = JSON.parse(readShared(slug, 'reported.json')); } catch { mark = null; }
-    return { time, session: isObject(mark) && mark.id === found.id && isObject(mark.session) ? mark.session : null };
+    const matched = isObject(mark) && mark.id === found.id;
+    return {
+      id: found.id,
+      time,
+      session: matched && isObject(mark.session) ? mark.session : null,
+      completed: matched && (mark.completed === true || mark.outcome === 'done'),
+    };
   } catch {
     return null;
   }

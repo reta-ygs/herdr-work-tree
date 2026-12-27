@@ -140,8 +140,8 @@ export function childNews({ terminals, nodes, lost }, parent, seen) {
     }
     if (stop && before.stop !== next[slug].stop) news.push({ slug, address: terminal.address, ...stop });
   }
-  for (const { slug, kind, parent: above, reason, starting } of lost) {
-    if (kind !== 'seat' || above !== parent) continue;
+  for (const { slug, kind, parent: above, reason, starting, phase } of lost) {
+    if (kind !== 'seat' || above !== parent || phase === 'released') continue;
     children += 1;
     const before = seen[slug] ?? {};
     if (starting) {
