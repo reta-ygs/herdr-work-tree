@@ -86,12 +86,17 @@ function decode(text) {
 
 function hasSecretFragment(hash) {
   if (!hash || !hash.includes('=')) return false;
-  for (const part of hash.slice(1).split('&')) {
-    const eq = part.indexOf('=');
-    if (eq <= 0) continue;
-    const key = decode(part.slice(0, eq)).trim();
-    const value = decode(part.slice(eq + 1));
-    if (SECRET_PARAM.test(key) || SECRET_TOKEN.test(value)) return true;
+  const body = hash.slice(1);
+  const query = body.indexOf('?');
+  const segments = query >= 0 ? [body.slice(0, query), body.slice(query + 1)] : [body];
+  for (const segment of segments) {
+    for (const part of segment.split('&')) {
+      const eq = part.indexOf('=');
+      if (eq <= 0) continue;
+      const key = decode(part.slice(0, eq)).trim();
+      const value = decode(part.slice(eq + 1));
+      if (SECRET_PARAM.test(key) || SECRET_TOKEN.test(value)) return true;
+    }
   }
   return false;
 }

@@ -39,6 +39,7 @@ test('generic --url keeps exact destinations without service-specific rewriting 
     'https://docs.example.com/specs/a%2Cb?x=1%2C2#s%2C1',
     'https://docs.example.com/guide#auth',
     'https://docs.example.com/guide#key',
+    'https://docs.example.com/app#/callback?tab=overview&page=2',
   ];
   for (const value of urls) {
     assert.deepEqual(parseLink('url', value), { ref: value, url: value });
@@ -64,6 +65,8 @@ test('generic --url keeps exact destinations without service-specific rewriting 
     'https://docs.example.com/spec?api_key=abc',
     'https://docs.example.com/app#access_token=dummy_value_12345',
     'https://docs.example.com/app#state=ok&token=dummy_value_12345',
+    'https://docs.example.com/app#/callback?access_token=dummy_value_12345',
+    'https://docs.example.com/app#/callback?tab=overview&token=dummy_value_12345',
     `https://docs.example.com/spec?x=${'ghp_'}${'a'.repeat(24)}`,
     `https://example.slack.com/archives/C0123ABC?x=${'xoxb-'}${'1'.repeat(12)}`,
     'https://example.slack.com/archives/C0123ABC\u001b[31m',
@@ -333,7 +336,7 @@ test('dependencies confirm --url PRs when lookup is unconfirmed and closing matc
   assert.deepEqual(prOwner.nodes.map(node => node.slug), ['lead']);
 
   const cleanFolder = { status: 'known', changes: 0, hasFilters: false, stashes: 0, unclaimed: 0, unpushed: 0, leftBehind: { count: 0, names: [] }, isInterrupted: false, hasSubmodules: false, isIncluded: true };
-  const cleanJobs = { status: 'known', jobs: [] };
+  const cleanJobs = [];
   const doneLead = [{ ref: 'issue:TSK-711', outcome: 'done', time: NOW + 500, session: { address: 't1', created_ms: NOW, turn: 2 } }];
   const leadJudge = judge(lead, { waits: [], reports: doneLead, terminals, folder: cleanFolder, jobs: cleanJobs });
   assert.equal(leadJudge.isReported, true);
