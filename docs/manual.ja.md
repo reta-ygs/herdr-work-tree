@@ -636,6 +636,27 @@ hct up --agent codex --cwd ~/workspace/shop-api
   引き継げるようにするには、エージェントを終了して `hct up` を実行し、席で動かす。
   それまでは、決めたことを差し替えの前に会話で利用者へ伝えさせる。
 
+### 複数環境でコーディネーターを見分ける
+
+複数環境を並べて使うときに herdr の一覧でコーディネーターを見分けられるよう、`programs.hct.settings.coordinatorName`（設定 JSON の `coordinatorName`）で herdr-core の端末名を指定できる。
+既定値は `coord` である。
+
+```nix
+programs.hct.settings = {
+  coordinatorName = "shop-coord";
+};
+```
+
+- 使える名前は、英小文字・数字で始まり、英小文字・数字と `.`・`_`・`-` から成る 1〜32 文字である。
+  `t7` や `t2k8` のようにターミナル ID と同じ形の名前は使えない。
+- 反映されるのは、コーディネーターの端末を新しく作るときと、端末を作り直す・復元するとき（`hct up`、`hct up --restore`、待ちが終わったときの自動復元）である。
+  すでに動いているコーディネーターへの `hct up` での再接続や、`hct swap coord` によるエージェントの差し替えでは、既存の端末名を変えず、終了も再起動もしない。
+  通常の子セッションの端末名には影響しない。
+- `hc ls` や `hc attach shop-coord` など hc 側の表示・指定では設定した名前（例: `shop-coord`）を使う。
+  一方、`hct swap coord`・`hct why coord`・`hct close coord`・`hct up --restore coord`・`hct wait work coord` など hct のコマンドや、内部の slug（`tree.slug`）、親子関係（`tree.parent`）、待ち（`work:coord`）、引き継ぎと状態ディレクトリ（`~/.local/state/hct/nodes/coord/`）は引き続き `coord` のまま維持する。
+- コーディネーターが動いていない状態で、設定した名前と同じ未管理のターミナルが動いているときは、`hct up` は誤って接続したり上書きしたりせず、`hct adopt <ID> --as coord` を案内して止まる。
+  別の席がすでに同じ端末名を使っているときは、末尾に `-2` などを付けて衝突を避ける。
+
 ## エージェントを席で動かす
 
 ```sh

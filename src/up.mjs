@@ -9,6 +9,7 @@ import { findTranscript } from './limits.mjs';
 import { withLock } from './lock.mjs';
 import { hasRequest, readRecord, readSeat, recoverNode, withNode } from './nodes.mjs';
 import { describeLost, findLost, isAutomatic, observe, parentsFirst } from './observe.mjs';
+import { readConfig } from './policy.mjs';
 import { describeShown, showInsteadOfAttaching } from './rex.mjs';
 import { createSeat, howToCheck, replaceAgent, restoreSeat } from './seats.mjs';
 import { clean } from './text.mjs';
@@ -48,12 +49,13 @@ function chooseFolder(cwd) {
 }
 
 async function find() {
+  const { coordinatorName } = readConfig();
   const terminals = await listTerminals();
   const holders = terminals.filter(terminal => slugOf(terminal) === SLUG);
   if (holders.length > 1) throw new HctError(`${SLUG} が複数ある: ${holders.map(({ address }) => address).join(', ')}`);
-  const unmanaged = terminals.find(terminal => terminal.name === SLUG && !slugOf(terminal));
+  const unmanaged = terminals.find(terminal => terminal.name === coordinatorName && !slugOf(terminal));
   if (holders.length === 0 && unmanaged) {
-    throw new HctError(`${unmanaged.address} が ${SLUG} という名前で動作中。使うなら hct adopt ${unmanaged.address} --as ${SLUG} を実行する`);
+    throw new HctError(`${unmanaged.address} が ${coordinatorName} という名前で動作中。使うなら hct adopt ${unmanaged.address} --as ${SLUG} を実行する`);
   }
   return holders[0];
 }

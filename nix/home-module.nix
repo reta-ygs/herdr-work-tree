@@ -11,6 +11,9 @@ let
     lib.attrNames cfg.settings.approvalLabels
   );
   size = lib.types.strMatching "[1-9][0-9]*[KMGT]";
+  coordinatorName = lib.types.addCheck (lib.types.strMatching "[a-z0-9][a-z0-9._-]{0,31}") (
+    value: builtins.match "t[0-9][0-9a-z]*" value == null
+  );
   defaultAgents = [
     "claude"
     "codex"
@@ -41,6 +44,11 @@ in
   options.programs.hct = {
     enable = lib.mkEnableOption "hct, its skill, the slice of its seats and its timer";
     settings = {
+      coordinatorName = lib.mkOption {
+        type = coordinatorName;
+        default = "coord";
+        description = "herdr-core terminal name for the coordinator seat (`coord`). Must be 1-32 characters of `a-z`, `0-9`, `-`, `_`, `.`, starting with a letter or digit, and not shaped like a terminal ID such as `t7`. Applied when creating or restoring the coordinator terminal; internal slug and state stay `coord`.";
+      };
       memoryMax = lib.mkOption {
         type = size;
         default = "8G";

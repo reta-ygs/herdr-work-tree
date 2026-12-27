@@ -95,6 +95,7 @@ All settings are under `programs.hct.settings`.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
+| `coordinatorName` | `"coord"` | herdr-core terminal name for the coordinator seat (`1-32` of `a-z`, `0-9`, `-`, `_`, `.`, starting with a letter or digit, not shaped like `t7`). Applied when creating or restoring the terminal; `hct` commands and internal state keep using `coord`. |
 | `memoryMax`, `memorySwapMax` | `"8G"`, `"2G"` | Limits of the slice that holds all agents in seats |
 | `minAvailable` | `"4G"` | Available memory below which hct starts no agent |
 | `maxWorking` | `4` | Working agents at which hct starts no other agent |

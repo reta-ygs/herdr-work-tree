@@ -202,6 +202,7 @@ hct done --outcome cancelled --note "Replaced by TSK-720"
 ## Coordinator
 
 This section applies only to the session started by `hct up` (slug `coord`), or when the user tells you to coordinate.
+If `coordinatorName` is set in `programs.hct.settings` (for example, `shop-coord`), `hc` shows that name for the coordinator terminal (applied when creating or restoring the terminal, not when reattaching to a running one), while `hct` commands, `tree.slug`, `work:coord`, and handoff state always use `coord`.
 You split work, hand it to other agents, and collect results. You do not edit repositories yourself.
 A long conversation gets compacted and loses this section. Text starting with `hct role:` arrives after that: read this section again before you continue. Run `hct role` whenever you are unsure what you are.
 
