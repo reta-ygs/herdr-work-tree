@@ -1,6 +1,6 @@
 import { usageError } from './errors.mjs';
 import { clean } from './text.mjs';
-import { parseWhen } from './time.mjs';
+import { isSchedule, parseSchedule, parseWhen } from './time.mjs';
 import { assertSlug, isSlug } from './tree.mjs';
 
 const REPO = '([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)';
@@ -285,8 +285,11 @@ export function endingsOf(wait) {
     : leaves.map(leaf => ({ outcome: leaf.event, leaf }));
 }
 
+export const scheduleOf = wait => (kindOf(wait) === 'time' && wait.recurring === true && isSchedule(wait.ext?.schedule) ? wait.ext.schedule : null);
+export const isRecurringTime = wait => scheduleOf(wait) !== null;
+
 export function dueOf(wait) {
-  if (kindOf(wait) !== 'time' || wait.recurring === true) return null;
+  if (kindOf(wait) !== 'time' || (wait.recurring === true && !isRecurringTime(wait))) return null;
   const [{ leaf } = {}, ...others] = endingsOf(wait) ?? [];
   const at = others.length === 0 && (leaf?.match ?? null) === null ? new Date(TIME_REF.exec(leaf?.ref ?? '')?.[1] ?? NaN).getTime() : NaN;
   return Number.isFinite(at) ? at : null;
@@ -315,13 +318,19 @@ export function githubTarget(wait) {
 
 const MERGE_OUTCOMES = ['merged', 'closed'];
 
-export function expand(kind, reference, { merged = false, now = Date.now() } = {}) {
+export function expand(kind, reference, { merged = false, every = undefined, now = Date.now() } = {}) {
   const definition = Object.hasOwn(KINDS, kind) ? KINDS[kind] : null;
   if (!definition) throw usageError(`待ちの種類が不正: ${kind}（${Object.keys(KINDS).join(' / ')}）`);
   if (merged && kind !== 'pr') throw usageError('--merged は pr の待ちだけに使える');
+  if (every !== undefined && kind !== 'time') throw usageError('--every は time の待ちだけに使える');
   const text = clean(reference);
   if (!text) throw usageError('待つ対象を指定する');
-  const target = definition.parse(text, now);
+  const target = kind === 'time' && every !== undefined
+    ? (() => {
+        const { due, schedule } = parseSchedule(text, every, now);
+        return { ref: `time:${new Date(due).toISOString()}`, url: null, title: TIME_TITLE, schedule };
+      })()
+    : definition.parse(text, now);
   return {
     ...target,
     waitingFor: {

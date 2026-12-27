@@ -34,7 +34,7 @@ export function readChecks(file = checkFile()) {
     waits: pick(usable && found.waits, entry => numbers(entry, ['at', 'next', 'failures']) && texts(entry, ['error', 'notice'])
       && (entry.tags === undefined || (isObject(entry.tags) && [entry.tags.names, entry.tags.open].every(isNames)))
       && [entry.seen, entry.looked].every(times => times === undefined || (isObject(times) && Object.values(times).every(Number.isFinite)))),
-    resumes: pick(usable && found.resumes, entry => texts(entry, ['reason']) && numbers(entry, ['next', 'failures'])),
+    resumes: pick(usable && found.resumes, entry => texts(entry, ['reason', 'key']) && numbers(entry, ['next', 'failures'])),
   };
 }
 

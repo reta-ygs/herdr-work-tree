@@ -59,7 +59,7 @@ function waitRows(board, waits) {
   if (!board.waitsKnown) return ['待ち: 確認できない（hct ls で確認）'];
   if (waits.length === 0) return ['待ち: なし'];
   return [`待ち: ${waits.length}件`, ...rows(waits, wait => (
-    `${idOf(wait)} ${wait.label}${wait.kind === 'question' && wait.category === 'resumable' ? '・回答あり（hct ok <ID> で読む）' : ''} ${quoteData(wait.title)}`))];
+    `${idOf(wait)} ${wait.label}${wait.schedule ? `（${wait.schedule}）` : ''}${wait.kind === 'question' && wait.category === 'resumable' ? '・回答あり（hct ok <ID> で読む）' : ''} ${quoteData(wait.title)}`))];
 }
 
 function parentRows(node, parentListens) {

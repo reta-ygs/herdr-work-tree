@@ -53,7 +53,8 @@ export function awaitedText(wait, now) {
   if (wait.kind === 'time') {
     const next = wait.isNamed ? wait.title : wait.instruction;
     const when = wait.due ? `${formatDue(new Date(wait.due).getTime(), now)} まで待つ` : '時刻が分からない予定';
-    return `${when}${next ? `: ${next}` : ''}`;
+    const every = wait.schedule ? `（${wait.schedule}）` : '';
+    return `${when}${every}${next ? `: ${next}` : ''}`;
   }
   const [other] = wait.blockers ?? [];
   const what = wait.isTitled || !wait.kind ? wait.title : other && other.title !== shortRef(wait.ref) ? other.title : '';
