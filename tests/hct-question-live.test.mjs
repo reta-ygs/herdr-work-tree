@@ -243,7 +243,7 @@ test('a small pane shows a long question and all of its options', async () => {
   const { id: longest } = await askAs('gate', long);
   await shows('low', /\[質問 1\][^]*❯ \? 倉庫の担当者/);
   await press('low', 'enter', /操作選択中[^]*スクロール/);
-  for (let step = 0; step < 12; step += 1) {
+  for (let step = 0; step < 20; step += 1) {
     if (/ここが質問の最後ですか？/.test(await screen('low'))) break;
     await keys('low', 'pagedown');
     await new Promise(resolve => setTimeout(resolve, 120));

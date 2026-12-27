@@ -72,6 +72,7 @@ pub struct App {
     pub pending_request: bool,
     pub cursor_jumped_at: Option<Instant>,
     pub actions_visible: bool,
+    pub detail_page_height: usize,
     last_reported_selection: Option<(String, String)>,
     last_reported_focus: PaneFocus,
 }
@@ -96,6 +97,7 @@ impl App {
             pending_request: false,
             cursor_jumped_at: None,
             actions_visible: true,
+            detail_page_height: 8,
             last_reported_selection: None,
             last_reported_focus: PaneFocus::List,
         }
@@ -524,11 +526,13 @@ impl App {
                     return;
                 }
                 KeyCode::Char('d') => {
-                    self.detail_scroll = self.detail_scroll.saturating_add(6);
+                    let step = self.detail_page_height.min(6).max(1);
+                    self.detail_scroll = self.detail_scroll.saturating_add(step);
                     return;
                 }
                 KeyCode::Char('u') => {
-                    self.detail_scroll = self.detail_scroll.saturating_sub(6);
+                    let step = self.detail_page_height.min(6).max(1);
+                    self.detail_scroll = self.detail_scroll.saturating_sub(step);
                     return;
                 }
                 _ => {}
@@ -627,7 +631,8 @@ impl App {
                 if self.focus == PaneFocus::List {
                     self.move_list(-10, out);
                 } else {
-                    self.detail_scroll = self.detail_scroll.saturating_sub(8);
+                    let step = self.detail_page_height.max(1);
+                    self.detail_scroll = self.detail_scroll.saturating_sub(step);
                 }
             }
             KeyCode::PageDown => {
@@ -635,7 +640,8 @@ impl App {
                 if self.focus == PaneFocus::List {
                     self.move_list(10, out);
                 } else {
-                    self.detail_scroll = self.detail_scroll.saturating_add(8);
+                    let step = self.detail_page_height.max(1);
+                    self.detail_scroll = self.detail_scroll.saturating_add(step);
                 }
             }
             KeyCode::Home | KeyCode::Char('g') if self.focus == PaneFocus::List => {
