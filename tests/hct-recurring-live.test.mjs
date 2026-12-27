@@ -22,54 +22,67 @@ before(async () => {
   for (const name of ['lead', 'gate', 'quiet']) await succeed('adopt', name, '--as', name);
 });
 
-test('a recurring schedule calculates next due, never fires early, deduplicates concurrent checks, avoids overlap and advances on --done', async () => {
-  const firstDue = inSeconds(4);
-  const printed = await succeed('wait', 'time', firstDue.toISOString(), '--every', '30m', '--slug', 'gate', '--resume', '--title', '定期ヘルスチェック', '--then', '状態を確認して報告する');
+test('a recurring schedule shows its plan and refuses hct ok before due time', async () => {
+  const printed = await succeed('wait', 'time', '明後日 9:00', '--every', '30m', '--slug', 'gate', '--resume', '--title', '定期ヘルスチェック', '--then', '状態を確認して報告する');
   const id = /: (\S+)\n/.exec(printed)[1];
-  assert.match(printed, /次回: /);
-  assert.match(printed, /周期: 30分ごと/);
-  assert.match(printed, new RegExp(`hct ok ${shortOf(id)} --done`));
+  try {
+    assert.match(printed, /次回: /);
+    assert.match(printed, /周期: 30分ごと/);
+    assert.match(printed, new RegExp(`hct ok ${shortOf(id)} --done`));
 
-  const initial = await itemOf(id);
-  assert.deepEqual([initial.category, initial.label, initial.wait.recurring, initial.wait.schedule], ['planned', '定期', true, '30分ごと']);
+    const initial = await itemOf(id);
+    assert.deepEqual([initial.category, initial.label, initial.wait.recurring, initial.wait.schedule], ['planned', '定期', true, '30分ごと']);
 
-  const early = await hct('ok', id);
-  assert.deepEqual([early.code, /予定の時刻.*の前には進められない/.test(early.stderr)], [1, true]);
-  assert.deepEqual((await check({ now: () => firstDue.getTime() - 1 })).triggered, []);
-  assert.equal(stored(id).state, 'waiting');
-
-  await pause(firstDue);
-  const reports = await Promise.all([1, 2, 3].map(() => hct('check', '--json')));
-  const triggered = reports.map(({ stdout }) => JSON.parse(stdout)).flatMap(entry => entry.triggered);
-  assert.deepEqual(triggered.map(({ id: found, outcome }) => [found, outcome]), [[id, 'reached']]);
-  const line = await until(async () => /\[hct の自動通知\] 定期予定 time-\w+（定期ヘルスチェック、30分ごと）.*状態を確認して報告する/.exec(await received('gate'))?.[0], '定期予定の自動通知');
-  assert.match(line, /利用者の発言ではない.*許可は含まない.*hct ok time-\w+ --done を実行して次回の予定へ進む/);
-
-  const skippedOverlap = await check({ now: () => firstDue.getTime() + 45 * 60_000 });
-  assert.deepEqual(skippedOverlap.triggered, []);
-  assert.equal((await received('gate')).split('got:[hct の自動通知]').length, 2);
-
-  const [firstDone, secondDone] = await Promise.all([hct('ok', id, '--done'), hct('ok', id, '--done')]);
-  const doneResults = [firstDone, secondDone];
-  assert.equal(doneResults.filter(({ code, stdout }) => code === 0 && /次回の予定へ進めた/.test(stdout)).length, 1);
-  for (const other of doneResults.filter(({ stdout }) => !/次回の予定へ進めた/.test(stdout))) {
-    if (other.code === 0) assert.match(other.stdout, /すでに次回の待機に戻っている/);
-    else assert.match(other.stderr, /再開できる状態の待ちだけを完了にできる/);
+    const early = await hct('ok', id);
+    assert.deepEqual([early.code, /予定の時刻.*の前には進められない/.test(early.stderr)], [1, true]);
+    assert.deepEqual((await check({ now: () => dueOf(stored(id)) - 1 })).triggered, []);
+    assert.equal(stored(id).state, 'waiting');
+  } finally {
+    await hct('cancel', id);
   }
+});
 
-  const rearmed = stored(id);
-  assert.equal(rearmed.state, 'waiting');
-  assert.equal(rearmed.ext.run_count, 1);
-  assert.equal(rearmed.ext.resume.state, 'pending');
-  const waitingDone = await hct('ok', id, '--done');
-  assert.deepEqual([waitingDone.code, /再開できる状態の待ちだけを完了にできる/.test(waitingDone.stderr)], [1, true]);
-  const secondDue = dueOf(rearmed);
-  assert.ok(secondDue > Date.now(), `expected future due, got ${secondDue}`);
+test('a recurring schedule deduplicates concurrent checks, avoids overlap and advances on --done', async () => {
+  const firstDue = inSeconds(6);
+  const id = await register('time', firstDue.toISOString(), '--every', '30m', '--slug', 'gate', '--resume', '--title', '定期ヘルスチェック', '--then', '状態を確認して報告する');
+  try {
+    assert.deepEqual((await check({ now: () => firstDue.getTime() - 1 })).triggered, []);
+    assert.equal(stored(id).state, 'waiting');
 
-  const secondCheck = await check({ now: () => secondDue + 1_000 });
-  assert.deepEqual(secondCheck.triggered.map(({ id: found }) => found), [id]);
-  assert.equal(stored(id).triggered_by.length, 2);
-  await succeed('cancel', id);
+    await pause(firstDue);
+    const reports = await Promise.all([1, 2, 3].map(() => hct('check', '--json')));
+    const triggered = reports.map(({ stdout }) => JSON.parse(stdout)).flatMap(entry => entry.triggered);
+    assert.deepEqual(triggered.map(({ id: found, outcome }) => [found, outcome]), [[id, 'reached']]);
+    const line = await until(async () => /\[hct の自動通知\] 定期予定 time-\w+（定期ヘルスチェック、30分ごと）.*状態を確認して報告する/.exec(await received('gate'))?.[0], '定期予定の自動通知');
+    assert.match(line, /利用者の発言ではない.*許可は含まない.*hct ok time-\w+ --done を実行して次回の予定へ進む/);
+
+    const skippedOverlap = await check({ now: () => firstDue.getTime() + 45 * 60_000 });
+    assert.deepEqual(skippedOverlap.triggered, []);
+    assert.equal((await received('gate')).split('got:[hct の自動通知]').length, 2);
+
+    const [firstDone, secondDone] = await Promise.all([hct('ok', id, '--done'), hct('ok', id, '--done')]);
+    const doneResults = [firstDone, secondDone];
+    assert.equal(doneResults.filter(({ code, stdout }) => code === 0 && /次回の予定へ進めた/.test(stdout)).length, 1);
+    for (const other of doneResults.filter(({ stdout }) => !/次回の予定へ進めた/.test(stdout))) {
+      if (other.code === 0) assert.match(other.stdout, /すでに次回の待機に戻っている/);
+      else assert.match(other.stderr, /再開できる状態の待ちだけを完了にできる/);
+    }
+
+    const rearmed = stored(id);
+    assert.equal(rearmed.state, 'waiting');
+    assert.equal(rearmed.ext.run_count, 1);
+    assert.equal(rearmed.ext.resume.state, 'pending');
+    const waitingDone = await hct('ok', id, '--done');
+    assert.deepEqual([waitingDone.code, /再開できる状態の待ちだけを完了にできる/.test(waitingDone.stderr)], [1, true]);
+    const secondDue = dueOf(rearmed);
+    assert.ok(secondDue > Date.now(), `expected future due, got ${secondDue}`);
+
+    const secondCheck = await check({ now: () => secondDue + 1_000 });
+    assert.deepEqual(secondCheck.triggered.map(({ id: found }) => found), [id]);
+    assert.equal(stored(id).triggered_by.length, 2);
+  } finally {
+    await hct('cancel', id);
+  }
 });
 
 test('a cancelled recurring schedule never triggers again and refuses --done', async () => {
