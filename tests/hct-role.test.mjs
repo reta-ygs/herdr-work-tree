@@ -179,9 +179,8 @@ test('the coordinator closing delegation rule matches role output, launch duties
   }
   const required = [
     /「閉じてよさそう」か「完了を報告済み」のセッションには、終わったかを聞かない[^]*普段は自分で閉じず/,
-    /終了の明示依頼を受けたときだけ[^]*その依頼時の対象に限り[^]*hct close（--force なし）で順に閉じてよい/,
-    /閉じる直前に hct ls と hct why で同一の席・最新の「閉じてよさそう」・結果回収済み・未処理待ち・子・変更・残存プロセス・次の予定がないことを確かめる/,
-    /継続予定のある担当、状態変化・不明、未完、未読、未登録、単に「完了を報告済み」の席、管理外・採用した端末、ユーザー端末、シェル、coord・自身は閉じず、閉じたものと見送った理由をまとめて報告する/,
+    /終了の明示依頼を受けたときだけ[^]*hct ls --json で確認した coord 直下の管理された完了済み子の席に限り[^]*hct why --json で同一性を確かめたうえで hct close の --if-closable（--parent coord、--address、--created、--turn を固定）で順に閉じてよい。--force の併用や通常の hct close への代替はしない/,
+    /孫や別親の子、継続予定のある担当、状態変化・不明、未完、未読、未登録、単に「完了を報告済み」の席、管理外・採用した端末、ユーザー端末、シェル、coord・自身は閉じず、--if-closable が拒否した席も含めて閉じたものと見送った理由をまとめて報告する/,
     /「次の予定が未登録」[^]*hct done を実行してもらう。この確認だけでセッションを自分で終了しない/,
   ];
   for (const pattern of required) {
@@ -194,9 +193,9 @@ test('the coordinator closing delegation rule matches role output, launch duties
   const skill = fs.readFileSync(path.join(root, 'skills/work-tree/SKILL.md'), 'utf8');
   const manual = fs.readFileSync(path.join(root, 'docs/manual.ja.md'), 'utf8');
   const cli = fs.readFileSync(path.join(root, 'src/hct.mjs'), 'utf8');
-  assert.match(skill, /### Closing finished children on user request[^]*hct ls[^]*hct why <slug>[^]*hct close <slug>[^]*without `--force`/);
-  assert.match(manual, /不要なセッションを閉じて[^]*`hct close <slug>`（`--force` なし）[^]*`hct ls` と `hct why <slug>`/);
-  assert.match(cli, /hct close <slug> \[--force\][^]*終了を明示して依頼したときは、コーディネーターが管理下の完了済み子の席を hct ls・hct why で確認のうえ --force なしで順に閉じられる/);
+  assert.match(skill, /### Closing finished children on user request[^]*hct ls --json[^]*hct why <slug> --json[^]*hct close <slug> --if-closable --parent coord --address <address> --created <created_ms> --turn <turn>/);
+  assert.match(manual, /不要なセッションを閉じて[^]*hct close <slug> --if-closable --parent coord --address <端末ID> --created <作成時刻ms> --turn <ターン>[^]*`hct ls --json`[^]*`hct why <slug> --json`/);
+  assert.match(cli, /hct close <slug> --if-closable --parent <親slug> --address <端末ID> --created <作成時刻ms> --turn <ターン>[^]*--force とは同時に使えない/);
 });
 
 test('a session learns to omit --agent only where the settings choose the agent', () => {

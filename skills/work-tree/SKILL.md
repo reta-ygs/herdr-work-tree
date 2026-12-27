@@ -155,7 +155,7 @@ hct close shop-api             # end a finished seat
 - Turning off `limitAgents` removes only the total seat limit. When `recordMemoryRefusals` is enabled, `hct memory-refusals --weeks 8` shows recorded refusals by week starting Monday. A missing or unreadable log gives no count.
 - `hct next` also reports a child that asks for approval while it is still starting. Tell the user which row to open.
 - `hct next` that ends with no news is not a failure. Wait again only while something can move; otherwise end your turn.
-- Read the result and check the actual state (diff, tests, PR) before you call a child done, then `hct close` it. Closing is refused while it has children, an unread result or open waits, and also when these cannot be checked (for example, the wait store is down): fix that and run it again. To give up a child that stopped at a limit, with an error or at a prompt, use `hct close <slug> --force`, after the user agreed. The same command gives up a result that cannot be read (「結果を読めない」); `hct why <slug>` names the file to fix instead.
+- Read the result and check the actual state (diff, tests, PR) before you call a child done, then `hct close` it (if you are the coordinator, follow the "Coordinator" section below instead). Closing is refused while it has children, an unread result or open waits, and also when these cannot be checked (for example, the wait store is down): fix that and run it again. To give up a child that stopped at a limit, with an error or at a prompt, use `hct close <slug> --force`, after the user agreed. The same command gives up a result that cannot be read (「結果を読めない」); `hct why <slug>` names the file to fix instead.
 - Never open a seat's conversation by hand (`claude --resume`, `codex resume`) while you want to keep the seat. `hct swap --resume` and `hct up --restore` refuse a conversation that is open elsewhere.
 - `--cwd` must be a work folder, not the home directory: hct refuses folders that contain its own records.
 
@@ -239,22 +239,25 @@ Merging, releasing and posting need the user's approval, whoever does the work.
 
 ### Closing finished children on user request
 
-When the user explicitly asks you to close unnecessary or finished sessions (for example, 「不要なセッションを閉じて」), you may close eligible managed child seats one by one within the scope of that single request, without asking the user to confirm each row in `hct view`.
+When the user explicitly asks you to close unnecessary or finished sessions (for example, 「不要なセッションを閉じて」), you may close eligible direct managed child seats of `coord` one by one within the scope of that single request, without asking the user to confirm each row in `hct view`.
 
-- **Authority and scope**: Your only authority to close is the user's explicit request. Limit candidates to the seats present at the time of that request. Do not close sessions proactively, unconditionally in bulk, or after the request is finished.
+- **Authority and scope**: Your only authority to close is the user's explicit request. Limit candidates to direct managed child seats of `coord` (`managed: true`, `parent_slug: "coord"`, `seat.kind: "seat"`, `closing.candidate: true`) present in `hct ls --json` at the time of that request. Do not include grandchildren (workers under a lead), and do not close sessions proactively, unconditionally in bulk, or after the request is finished.
 - **No re-querying finished children**: Never send a message to a session marked 「閉じてよさそう」 or 「完了を報告済み」 to ask whether it is finished. Keep the existing check flow (step 7 above) for 「次の予定が未登録」.
-- **Check right before each close**: Use the existing `hct ls`, `hct why <slug>`, and `hct close <slug>` commands. Right before closing each candidate, re-check with `hct ls` and `hct why <slug>` that:
-  - it is a managed child seat under your tree and still the same seat/terminal as when the user asked,
-  - its latest state is 「閉じてよさそう」,
-  - its result has been read and collected,
-  - it has no open waits, no children, no uncommitted or unpushed changes, no remaining processes, and no next plan.
+- **Machine-readable check and dedicated safe close path**: For each candidate from the request-time `hct ls --json` snapshot, record its `address`, `created_ms`, and `turn`. Right before closing each seat, run `hct why <slug> --json` to confirm that `address`, `created_ms`, `turn`, `parent_slug: "coord"`, `seat.kind: "seat"`, and `closing.candidate: true` still match, then run ONLY:
+
+  ```sh
+  hct close <slug> --if-closable --parent coord --address <address> --created <created_ms> --turn <turn>
+  ```
+
+  Under the seat lock, `--if-closable` re-verifies the exact seat identity (`address`, `created_ms`, `turn`), direct `coord` parentage, latest 「閉じてよさそう」 status (including GitHub PR recheck when resting on a PR, waits/awaited waits, unread results, children, folder changes, and slice processes), and refuses on any change or unconfirmable state.
 - **Out of scope (skip and do not close)**:
+  - grandchildren or children of another parent,
   - any seat with continuing or planned work,
-  - any seat whose state changed or cannot be checked,
-  - unfinished sessions, unread results, 「次の予定が未登録」, or seats marked only 「完了を報告済み」,
+  - any seat whose state changed, resumed, was replaced by another seat of the same name, or cannot be checked,
+  - unfinished sessions, unread results, unrecorded file-report `done` awaiting `hct check`, 「次の予定が未登録」, or seats marked only 「完了を報告済み」,
   - unmanaged or adopted (`hct adopt`) terminals, user terminals, shells, `coord`, and yourself.
-- **No `--force` or bypass**: Run `hct close <slug>` without `--force`. Never force-close or bypass safety checks. If `hct close <slug>` refuses or fails, leave the seat open and record the reason.
-- **Summary report**: When done, report in one summary which child seats were closed and why any other candidates were skipped.
+- **No `--force` and no fallback**: Never combine `--force` with `--if-closable` (the command rejects it), and never fall back to plain `hct close <slug>` or `hct close <slug> --force` when `--if-closable` refuses (including when a file-report `done` has not yet been recorded by `hct check`). Leave any refused seat open and record the reason. In Codex, `hct close` remains outside the auto-allowed rules in `hct.rules`, so each `hct close` still requires command approval.
+- **Summary report**: When done, report in one summary which direct child seats were closed and why any other candidates were skipped.
 
 ## Changing the tree
 
