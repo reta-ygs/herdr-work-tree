@@ -157,32 +157,54 @@ pub fn render_prompt_modal(
     }
 
     let mut head_lines: Vec<Line> = Vec::new();
-    let max_about_rows = (inner.height as usize / 3).max(2);
-    let mut about_clipped = false;
-    for (label, value) in state.active_about() {
-        for (lbl, val) in wrap_kv(label, value, limit) {
-            if head_lines.len() >= max_about_rows {
-                about_clipped = true;
-                break;
-            }
-            if let Some(l) = lbl {
-                head_lines.push(Line::from(vec![
-                    Span::styled(format!("{l}: "), styled(None, false, true, no_color)),
-                    Span::raw(val),
-                ]));
-            } else {
-                head_lines.push(Line::raw(val));
-            }
-        }
-        if about_clipped {
+    let about_items = state.active_about();
+    let max_about_rows = (inner.height as usize / 2)
+        .max(about_items.len().min(inner.height.saturating_sub(3) as usize))
+        .max(2);
+    for (idx, (label, value)) in about_items.iter().enumerate() {
+        let remaining_after = about_items.len().saturating_sub(idx + 1);
+        let available = max_about_rows.saturating_sub(head_lines.len());
+        if available == 0 {
             break;
         }
-    }
-    if about_clipped && let Some(last) = head_lines.last_mut() {
-        *last = Line::from(Span::styled(
-            fit_text("…（続きは Esc で戻って詳細で確認）", limit),
-            styled(None, false, true, no_color),
-        ));
+        let budget = available.saturating_sub(remaining_after).max(1);
+        let wrapped = wrap_kv(label, value, limit);
+        if wrapped.len() <= budget {
+            for (lbl, val) in wrapped {
+                if let Some(l) = lbl {
+                    head_lines.push(Line::from(vec![
+                        Span::styled(format!("{l}: "), styled(None, false, true, no_color)),
+                        Span::raw(val),
+                    ]));
+                } else {
+                    head_lines.push(Line::raw(val));
+                }
+            }
+        } else {
+            for (row_idx, (lbl, val)) in wrapped.into_iter().take(budget).enumerate() {
+                let is_last = row_idx + 1 == budget;
+                if let Some(l) = lbl {
+                    let prefix = format!("{l}: ");
+                    let shown = if is_last {
+                        let rem = limit.saturating_sub(display_width(&prefix));
+                        fit_text(&format!("{val}…"), rem)
+                    } else {
+                        val
+                    };
+                    head_lines.push(Line::from(vec![
+                        Span::styled(prefix, styled(None, false, true, no_color)),
+                        Span::raw(shown),
+                    ]));
+                } else {
+                    let shown = if is_last {
+                        fit_text(&format!("{val}…"), limit)
+                    } else {
+                        val
+                    };
+                    head_lines.push(Line::raw(shown));
+                }
+            }
+        }
     }
 
     let mut foot_lines: Vec<Line> = Vec::new();

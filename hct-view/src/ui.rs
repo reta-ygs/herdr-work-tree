@@ -625,10 +625,13 @@ fn format_list_item(
             tail_needed += 2 + display_width(&reason_full);
         }
         let max_tail = second_budget.saturating_sub(14);
+        let sub_w = display_width(&item.subtitle);
         let tail_reserved = if tail_needed <= max_tail {
             tail_needed
+        } else if sub_w <= 22 {
+            second_budget.saturating_sub(sub_w).min(max_tail)
         } else {
-            second_budget.saturating_sub(22).min(max_tail)
+            23.min(max_tail)
         };
         let sub_max = second_budget
             .saturating_sub(tail_reserved)

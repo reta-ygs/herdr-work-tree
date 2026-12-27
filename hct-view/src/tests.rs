@@ -932,6 +932,47 @@ fn reason_unsent_not_truncated_and_attach_wraps_at_word_boundary_and_scroll_in_b
     let gone100 = render_to_string(&mut app, 100, 36);
     assert!(gone100.contains("セッションなし · spare"));
 
+    let mut unsent_long = sample_snapshot();
+    unsent_long.tabs[0].sections[0].items[0].subtitle = "gate · claude · hct.9mrSnY".into();
+    unsent_long.tabs[0].sections[0].items[0].reason = "あなたの回答は未送信（宛先のエージェントが待機中ではない）".into();
+    app.apply_backend(BackendMessage::Snapshot { snapshot: unsent_long }, now);
+    let unsent100 = render_to_string(&mut app, 100, 36);
+    assert!(unsent100.contains("あなたの回答は未送信"));
+
+    app.apply_backend(
+        BackendMessage::Prompt {
+            prompt: PromptData {
+                request_id: "req-small-opt".into(),
+                mode: "input".into(),
+                title: "選択肢で答える（補足は任意）".into(),
+                confirm_title: "送る前の確認".into(),
+                submit_label: "送る".into(),
+                sending_label: "送信中…".into(),
+                waiting_hint: String::new(),
+                empty_label: "（補足なし）".into(),
+                locked_hint: String::new(),
+                armed_hint: String::new(),
+                about: vec![
+                    ("宛先".into(), "gate（t4）  待機中".into()),
+                    ("質問".into(), "1 番の檻と2 番の檻と3 番の檻と4 番の檻と5 番の檻と6 番の檻と7 番の檻のうち、先に直すのはどれですか？".into()),
+                    ("答え".into(), "8 番から直す".into()),
+                ],
+                about_confirm: None,
+                warning: String::new(),
+                initial_text: String::new(),
+                whole_preview_prefix: Some("8 番から直す".into()),
+                fixed_body: None,
+                required: false,
+                max_chars: 3988,
+                count_chars: true,
+            },
+        },
+        now,
+    );
+    let modal60 = render_to_string(&mut app, 60, 15);
+    assert!(modal60.contains("答え: 8 番から直す"));
+    app.modal = None;
+
     let mut small_snap = sample_snapshot();
     small_snap.tabs[0].sections[0].items[0].detail.as_mut().unwrap().actions = vec![
         ActionItem {
