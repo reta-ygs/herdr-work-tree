@@ -28,14 +28,40 @@ function folderOf(terminal) {
   }
 }
 
-function nextObserved(record, terminal) {
-  if (!record.generation || !['idle', 'done'].includes(terminal.status?.state)) return record.observed;
-  if (!Number.isInteger(terminal.turn) || terminal.turn <= 0 || !Number.isFinite(terminal.status_ms) || !Number.isFinite(terminal.created_ms)) {
+export function nextObserved(record, terminal) {
+  const state = terminal.status?.state;
+  if (!record.generation || !Number.isInteger(terminal.turn) || !Number.isFinite(terminal.status_ms) || !Number.isFinite(terminal.created_ms)) {
     return record.observed;
   }
   const previous = record.observed;
   const sameTerminal = previous && previous.address === terminal.address && previous.created_ms === terminal.created_ms && previous.generation === record.generation;
+  if (['working', 'blocked'].includes(state)) {
+    const baseTurn = record.turn ?? 0;
+    if (terminal.turn < baseTurn) return record.observed;
+    const activeTurn = terminal.turn + 1;
+    if (sameTerminal) {
+      if (activeTurn <= previous.turn || (Number.isInteger(previous.activeTurn) && activeTurn < previous.activeTurn)) return previous;
+      if (previous.activeTurn === activeTurn) {
+        const activeSince = Number.isFinite(previous.activeSince) ? Math.min(previous.activeSince, terminal.status_ms) : terminal.status_ms;
+        return activeSince === previous.activeSince ? previous : { ...previous, activeSince };
+      }
+      return { ...previous, activeTurn, activeSince: terminal.status_ms };
+    }
+    return {
+      address: terminal.address,
+      created_ms: terminal.created_ms,
+      generation: record.generation,
+      turn: baseTurn,
+      endedAt: record.requested_ms ?? null,
+      previousTurn: null,
+      previousEndedAt: null,
+      activeTurn,
+      activeSince: terminal.status_ms,
+    };
+  }
+  if (!['idle', 'done'].includes(state) || terminal.turn <= 0) return record.observed;
   if (sameTerminal && terminal.turn <= previous.turn) return previous;
+  const startedAt = sameTerminal && previous.activeTurn === terminal.turn && Number.isFinite(previous.activeSince) ? previous.activeSince : undefined;
   return {
     address: terminal.address,
     created_ms: terminal.created_ms,
@@ -44,6 +70,7 @@ function nextObserved(record, terminal) {
     endedAt: terminal.status_ms,
     previousTurn: sameTerminal ? previous.turn : (record.turn ?? 0),
     previousEndedAt: sameTerminal ? previous.endedAt : (record.requested_ms ?? null),
+    ...(startedAt !== undefined ? { startedAt } : {}),
   };
 }
 
@@ -218,7 +245,12 @@ export function describeNodes(all, now = Date.now()) {
     if (!terminal) continue;
     const seat = record.kind === 'seat' ? readSeat(slug) : null;
     const { id: result, problem } = resultState(slug, record);
-    const marker = record.kind === 'seat' && record.generation ? inspectFileReport(slug, record) : null;
+    const canCheckMarker = record.phase === 'running' && !record.swap && !record.generationRevoked
+      && seat?.alive && seat.phase === 'running' && seat.request === record.request
+      && ['idle', 'done'].includes(terminal.status?.state);
+    const marker = record.kind === 'seat' && record.generation
+      ? inspectFileReport(slug, record, canCheckMarker ? terminal : null)
+      : null;
     nodes.set(terminal.address, {
       slug,
       kind: record.kind,
@@ -236,6 +268,7 @@ export function describeNodes(all, now = Date.now()) {
       result,
       problem,
       markerProblem: marker?.state === 'invalid' ? marker.reason : null,
+      markerUnconfirmed: marker?.state === 'unconfirmed' ? { status: marker.status, reason: marker.reason } : null,
       reported: result === null ? reportOf(slug, record) : null,
       limit: null,
     });

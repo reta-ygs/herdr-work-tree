@@ -37,6 +37,9 @@ export function parseMarker(text) {
   return { ok: true, status: found.status, generation: found.generation };
 }
 
+const isStillQuiet = (terminal, session) => Boolean(session) && terminal.address === session.address
+  && terminal.created_ms === session.created_ms && Number.isInteger(terminal.turn) && terminal.turn <= session.turn;
+
 export function turnFloor(record, terminal) {
   if (!Number.isInteger(terminal?.turn) || terminal.turn <= 0 || !Number.isFinite(terminal.created_ms)) return null;
   if (terminal.turn === (record.turn ?? 0) + 1 && Number.isFinite(record.requested_ms)) {
@@ -52,7 +55,30 @@ export function turnFloor(record, terminal) {
   if (observed.turn === terminal.turn - 1 && Number.isFinite(observed.endedAt)) {
     return { floor: Math.max(observed.endedAt, terminal.created_ms), strict: true };
   }
+  if (observed.turn === terminal.turn && Number.isFinite(observed.startedAt)) {
+    return { floor: Math.max(observed.startedAt, terminal.created_ms), strict: true };
+  }
+  if (observed.activeTurn === terminal.turn && Number.isFinite(observed.activeSince)) {
+    return { floor: Math.max(observed.activeSince, terminal.created_ms), strict: true };
+  }
   return null;
+}
+
+function knownLowerBound(record, terminal) {
+  if (!Number.isInteger(terminal?.turn) || terminal.turn <= 0 || !Number.isFinite(terminal.created_ms)) return null;
+  const observed = record.observed;
+  const sameObserved = observed && observed.address === terminal.address && observed.created_ms === terminal.created_ms && observed.generation === record.generation;
+  const baseTurn = record.turn ?? 0;
+  if (sameObserved && observed.turn < terminal.turn && observed.turn > baseTurn && Number.isFinite(observed.endedAt)) {
+    return { floor: Math.max(observed.endedAt, terminal.created_ms), strict: true };
+  }
+  if (sameObserved && observed.turn === terminal.turn && Number.isInteger(observed.previousTurn) && observed.previousTurn > baseTurn && Number.isFinite(observed.previousEndedAt)) {
+    return { floor: Math.max(observed.previousEndedAt, terminal.created_ms), strict: true };
+  }
+  if (Number.isFinite(record.requested_ms)) {
+    return { floor: Math.max(record.requested_ms, terminal.created_ms), strict: false };
+  }
+  return { floor: terminal.created_ms, strict: false };
 }
 
 const afterFloor = (time, { floor, strict }) => (strict ? time > floor : time >= floor);
@@ -85,8 +111,24 @@ export function inspectFileReport(slug, record, terminal = null) {
     return { state: 'stale', reason: '引き継ぎ前の result.md のまま' };
   }
   if (terminal) {
+    if (record.fileReport?.markerId === markerFile.id && record.fileReport.generation === parsed.generation && !isStillQuiet(terminal, record.fileReport.session)) {
+      return { state: 'stale', reason: '現在のターンより前の報告' };
+    }
     const bound = turnFloor(record, terminal);
-    if (!bound) return { state: 'unconfirmed', reason: '現在のターンの開始時点を確認できない' };
+    if (!bound) {
+      const lower = knownLowerBound(record, terminal);
+      if (lower && (!afterFloor(resultFile.mtimeMs, lower) || !afterFloor(markerFile.mtimeMs, lower))) {
+        return { state: 'stale', reason: '現在のターンより前の報告' };
+      }
+      return {
+        state: 'unconfirmed',
+        status: parsed.status,
+        generation: parsed.generation,
+        resultId: resultFile.id,
+        markerId: markerFile.id,
+        reason: '現在のターンの開始時点を確認できない',
+      };
+    }
     if (!afterFloor(resultFile.mtimeMs, bound) || !afterFloor(markerFile.mtimeMs, bound)) {
       return { state: 'stale', reason: '現在のターンより前の報告' };
     }
@@ -131,9 +173,6 @@ function hasMarkerOrPending(slug, record) {
     return true;
   }
 }
-
-const isStillQuiet = (terminal, session) => Boolean(session) && terminal.address === session.address
-  && terminal.created_ms === session.created_ms && Number.isInteger(terminal.turn) && terminal.turn <= session.turn;
 
 function sweepFileReport(fileReport, latest, at) {
   if (!fileReport) return { fileReport: null, changed: false };
@@ -194,6 +233,7 @@ export async function collectFileReports({
 
         const inspected = inspectFileReport(slug, baseRecord, latest);
         if (inspected.state === 'invalid') return { invalid: inspected.reason };
+        if (inspected.state === 'unconfirmed') return { unconfirmed: inspected.reason, status: inspected.status };
         if (inspected.state !== 'ready') return null;
 
         let current = baseRecord.fileReport;
@@ -222,6 +262,10 @@ export async function collectFileReports({
       if (!prepared) continue;
       if (prepared.invalid) {
         entries.push({ slug, status: 'invalid', done: 'none', reason: prepared.invalid });
+        continue;
+      }
+      if (prepared.unconfirmed) {
+        entries.push({ slug, status: 'unconfirmed', markerStatus: prepared.status, done: 'none', reason: prepared.unconfirmed });
         continue;
       }
 

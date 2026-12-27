@@ -640,7 +640,7 @@ async function checkWaits(args) {
   const reports = report.reports ?? [];
   const reportOnly = reports.filter(({ status }) => status === 'report').length;
   const reportDone = reports.filter(({ done }) => done === 'done').length;
-  const reportPending = reports.filter(({ status, done }) => status === 'invalid' || done === 'pending').length;
+  const reportPending = reports.filter(({ status, done }) => status === 'invalid' || status === 'unconfirmed' || done === 'pending').length;
   const counts = [
     `確認 ${report.checked}件`,
     `終了 ${report.triggered.length}件`,
@@ -664,8 +664,14 @@ async function checkWaits(args) {
     }
     return;
   }
-  const reportLines = reports.flatMap(({ slug, status, done, reason, doneReason }) => {
+  const reportLines = reports.flatMap(({ slug, status, markerStatus, done, reason, doneReason }) => {
     if (status === 'invalid') return [`  報告マーカーを使えない: ${clean(slug)}（${clean(reason)}）`];
+    if (status === 'unconfirmed') {
+      const recover = markerStatus === 'done'
+        ? `hct result ${clean(slug)} で確認し、完了なら hct done ${clean(slug)}`
+        : `hct result ${clean(slug)} で確認し、必要なら hct report で記録`;
+      return [`  報告マーカーを確認できない: ${clean(slug)}（${clean(reason)}。${recover}）`];
+    }
     if (status === 'report') return [`  結果報告を確認した: ${clean(slug)}`];
     if (done === 'done') return [`  作業完了を記録した: ${clean(slug)}`];
     if (done === 'pending') return [`  作業完了は未記録: ${clean(slug)}${doneReason ? `（${clean(doneReason)}）` : ''}`];
@@ -780,6 +786,12 @@ function whyLines({ slug, node, lost, seat, waitsKnown }) {
   if (seat?.problem) lines.push(`  結果: 使えない。${seat.problem}。${howToFixResult(slug)}`);
   else if (seat?.unread) lines.push(`  結果: hct result ${slug}`);
   if (seat?.markerProblem) lines.push(`  報告マーカー: 使えない（${seat.markerProblem}）`);
+  else if (seat?.markerUnconfirmed && !node.closing?.isReported) {
+    const recover = seat.markerUnconfirmed.status === 'done'
+      ? `hct result ${slug} で内容を確認し、完了なら hct done ${slug}`
+      : `hct result ${slug} で内容を確認し、必要なら hct report <ファイル> --slug ${slug}`;
+    lines.push(`  報告マーカー: 未確認（${seat.markerUnconfirmed.reason}。${recover}）`);
+  }
   if (!isSeat) return [...lines, ...(limit && !limit.lifted ? ['席ではないため hct swap は使えない。解除を待つか、引き継ぎを書かせてから席を作る'] : [])];
   if (!isStopped || seat.swapping) return lines;
   lines.push(`  引き継ぎ: ${sharedDirectory(slug)}/handoff.md`);
