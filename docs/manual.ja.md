@@ -339,7 +339,8 @@ hc の画面に接続した直後は、hc が描き直した行からリンク�
 
 - 直接結び付いた PR がすべてマージ済みかクローズ済みで、その後にセッションが動いていない。
   最後のコミットが、終わった PR に入っていることも確かめる。
-- `hct done` か、読み終えた `hct report` の結果で完了を報告していて、その後にセッションが動いていない。
+- `hct done`（または `shared/report.json` の `"status":"done"`）か、読み終えた `hct report` の結果で完了を報告していて、その後にセッションが動いていない。
+  `shared/report.json` の `"status":"report"` や `result.md` の下書きだけでは完了に数えない。
   `--outcome cancelled` は完了に数えない。
   同じ slug でも、別のセッションが報告したものは使わない。
   Issue の完了は、Linear のワークスペースも同じ場合だけ使う。
@@ -680,7 +681,8 @@ hct close shop-api
 | --- | --- |
 | `shared/brief.md` | `--brief` で渡した指示 |
 | `shared/handoff.md` | 引き継ぎ。<br>エージェントが随時更新し、差し替えのたびに `hct` がブランチ・HEAD・未コミットの変更・旧セッションを追記する |
-| `shared/result.md` | `hct report` で保存した結果 |
+| `shared/result.md` | `hct report` または子のファイル書き込みで保存した結果 |
+| `shared/report.json` | 子のファイル書き込み報告の明示マーカー。<br>`version`・`status`（`report` か `done`）・`generation` の 3 項目だけを持つ |
 | `control/` | 起動指定・会話の ID・履歴。<br>エージェントには渡さない。<br>所有者か権限が正しくなければ使わない |
 
 エージェントは通常の権限設定で起動し、確認を省くオプションは付けない。
@@ -791,7 +793,22 @@ hct memory-refusals --weeks 4 --json
 
 ### 結果を受け取る
 
-- 子は `hct report <ファイル>` で結果を保存し、親のエージェントへ知らせる。
+- 子は共有フォルダーの `shared/result.md` に結果を書き、続けて `shared/report.json` に `{"version":1,"status":"report","generation":"<世代>"}`（自分の作業完了も伝えるときは `"status":"done"`）を書くだけでも報告できる。
+  通常のファイル書き込みだけで済むため、Codex や Antigravity の子でシェル実行の許可を増やさずに報告できる。
+  `generation` は起動時の指示と `hct role` に表示され、差し替えや新規会話での作り直しごとに新しくなる。
+  `report.json` には `version`・`status`・`generation` 以外の項目を書けず、任意のパス・送信文・コマンド・宛先・ほかの席や Issue の完了は指定できない。
+  ホスト側の `hct check`（定期確認または手動実行）が、その席が待機中または完了で、作業中・承認待ち・エラー・利用上限・会話変更・下書き（`result.md` が `report.json` より新しい）・過去ターンや前世代の報告でないことを確認してから受理する。
+  現在のターンで書かれたことを確認できない場合は未完了として扱い、受理しない。
+  `"status":"report"` は途中報告として扱い、完了扱いにはしない。
+  親は `hct ls`・`hct next`・`hct view`・`hct result <slug>` で結果を受け取る。
+  `"status":"done"` のときだけ、自分の slug（`work:<slug>`）の作業完了を記録する。
+  `hct check` は共有ファイル報告から親へ直接入力せず、端末への自動入力は明示的に登録された `--resume` 付きの待ちだけに対して 1 回行う。
+  読み取り用のコマンド（`hct ls`・`hct why`・`hct next`・`hct role`・`hct view`）では完了の記録を行わない。
+  待ちの保存先に接続できないときは完了の記録を保留し、次の `hct check` で同じ世代のまま待機していれば再試行する。
+  監視が動いていない環境や対応前の旧ホストでも、`shared/result.md` は `hct ls`・`hct next`・`hct result` でそのまま読める。
+  その場合は従来どおり `hct report <ファイル>` と `hct done` を使う。
+- 従来の `hct report <ファイル>` もそのまま使える。
+  結果を保存してから、親のエージェントへ知らせる。
   親がいない、入力できない、または hc に接続できないときも、結果は保存されて一覧に出る。
   Codex のサンドボックスの中からは hc に接続できないため、親へは知らせず、`hct next` と一覧で伝わる。
 - `hct result <slug>` は結果を表示し、読んだことを記録する。
@@ -829,6 +846,7 @@ hct up --restore shop-api
   アイドルの継続時間は `autoCloseIdleSeconds`（既定 300 秒）で指定する。
 - 事前確認は `hct close --auto --dry-run`（JSON は `--json`）で行う。
   `hct ls` や `hct why` などの読み取りコマンドでは解放しない。
+  一覧で「閉じてよさそう」と表示される席でも自動解放を見送る場合は、その理由も `--dry-run` で確認できる。
 - 自動実行は `hct check`（定期実行を含む）と `hct close --auto` で行う。
   `--force` は使わない。
 - 解放するには、次をすべて満たす必要がある。
@@ -845,7 +863,8 @@ hct up --restore shop-api
 - 解放しても会話履歴・作業フォルダー・`brief.md`・`handoff.md`・`result.md` は削除しない。
   解放済みの席と解放の途中で中断した席は `hct check` や引数なしの `hct up --restore` では自動で再起動しない。
 - 必要になったときは `hct up --restore <slug>` で明示的に復元する。
-  解放の途中で中断した席も同じコマンドで復元でき、完全に不要になったときは `hct close <slug>` で閉じる。
+  解放の途中で中断して端末が消えた席も同じコマンドで復元でき、空の席が残っている場合は `hct why <slug>` の案内に従って `hct swap <slug> <エージェント> --resume`（`agy` は `--resume` なし）で再開する。
+  完全に不要になったときは `hct close <slug>` で閉じる。
 - 無効化は `autoCloseCompletedChildren = false` に戻す。
   無効に戻すと、有効中に作成した子席も含めて自動解放は止まる。
 

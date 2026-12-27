@@ -283,12 +283,12 @@ function openShared(slug, name, flags) {
   requirePrivate(sharedDirectory(slug), 'directory');
   const descriptor = fs.openSync(sharedFile(slug, name), flags | O_NOFOLLOW | O_NONBLOCK, 0o600);
   const found = fs.fstatSync(descriptor);
-  if (found.isFile() && found.uid === process.getuid()) return descriptor;
+  if (found.isFile() && found.nlink === 1 && found.uid === process.getuid()) return descriptor;
   fs.closeSync(descriptor);
   throw unsafe(sharedFile(slug, name));
 }
 
-export function readShared(slug, name) {
+export function readSharedFile(slug, name, { maxBytes = MAX_TEXT_BYTES } = {}) {
   let descriptor;
   try {
     descriptor = openShared(slug, name, O_RDONLY);
@@ -298,11 +298,19 @@ export function readShared(slug, name) {
     throw error;
   }
   try {
-    if (fs.fstatSync(descriptor).size > MAX_TEXT_BYTES) throw new HctError(`${sharedFile(slug, name)} が大きすぎる（上限 1 MiB）`);
-    return fs.readFileSync(descriptor, 'utf8');
+    const stat = fs.fstatSync(descriptor);
+    if (stat.size > maxBytes) {
+      throw new HctError(`${sharedFile(slug, name)} が大きすぎる（上限 ${maxBytes === MAX_TEXT_BYTES ? '1 MiB' : `${maxBytes} バイト`}）`);
+    }
+    const text = fs.readFileSync(descriptor, 'utf8');
+    return { text, mtimeMs: stat.mtimeMs, size: stat.size, id: `${stat.mtimeMs}-${digest(text)}` };
   } finally {
     fs.closeSync(descriptor);
   }
+}
+
+export function readShared(slug, name, options) {
+  return readSharedFile(slug, name, options)?.text ?? null;
 }
 
 export const writeShared = (slug, name, content, { time } = {}) => {
@@ -346,10 +354,17 @@ export function readText(file, name) {
 const digest = text => createHash('sha256').update(text).digest('hex');
 
 export function unreadResult(slug, record) {
-  const text = readShared(slug, 'result.md');
-  if (text === null) return null;
-  const id = `${fs.lstatSync(sharedFile(slug, 'result.md')).mtimeMs}-${digest(text)}`;
-  return record?.read === id ? null : { id, text };
+  const found = readSharedFile(slug, 'result.md');
+  if (found === null) return null;
+  return record?.read === found.id ? null : { id: found.id, text: found.text };
+}
+
+export function currentResultId(slug) {
+  try {
+    return readSharedFile(slug, 'result.md')?.id ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export function resultState(slug, record) {
@@ -364,9 +379,9 @@ export function resultState(slug, record) {
 
 export function reportOf(slug, record = null) {
   try {
-    const found = unreadResult(slug, null);
+    const found = readSharedFile(slug, 'result.md');
     if (!found) return null;
-    const time = fs.lstatSync(sharedFile(slug, 'result.md')).mtimeMs;
+    const time = found.mtimeMs;
     let mark = null;
     try { mark = JSON.parse(readShared(slug, 'reported.json')); } catch { mark = null; }
     if (isObject(mark) && mark.id === found.id && isObject(mark.session)) {

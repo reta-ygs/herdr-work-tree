@@ -2,6 +2,7 @@ import { autoCloseCompleted } from './auto-close.mjs';
 import {
   chooseEnding, judgeCommit, judgeOwnReview, judgePullRequest, judgeRelease, judgeReleasePullRequest, judgeRun, lastReview, millis, newTags, tagCommit, tagRuns, tagTime,
 } from './endings.mjs';
+import { collectFileReports } from './file-report.mjs';
 import { createGitHub } from './github.mjs';
 import { dueOf, endingsOf, githubTarget } from './kinds.mjs';
 import { MIN_DELIVERY_MS, SEND_LIMIT_MS, deliver } from './resume.mjs';
@@ -240,7 +241,7 @@ async function checkGitHub({ began, before, checks, watched, pending, report, sc
   }
 }
 
-export async function check({ scheduled = false, run, now = Date.now, send = deliver, restore = revive, autoClose = autoCloseCompleted, startedAt = now() } = {}) {
+export async function check({ scheduled = false, run, now = Date.now, send = deliver, restore = revive, collect = collectFileReports, autoClose = autoCloseCompleted, startedAt = now() } = {}) {
   const began = now();
   const pending = await listPending();
   const before = readChecks();
@@ -264,6 +265,20 @@ export async function check({ scheduled = false, run, now = Date.now, send = del
   const afterGitHub = async () => {
     await checkGitHub({ began, before, checks, watched, pending, report, scheduled, run, now });
     save();
+    let collected = { entries: [], moved: [] };
+    try {
+      collected = await collect({ now, deadline: Math.min(now() + DELIVERY_LIMIT_MS, lastStart) });
+    } catch {
+      collected = { entries: [], moved: [] };
+    }
+    const entries = collected.entries ?? [];
+    if (entries.length > 0) report.reports = entries;
+    for (const wait of collected.moved ?? []) {
+      report.triggered.push({ id: wait.wait_id, outcome: wait.ext?.outcome ?? 'done' });
+      const existing = pending.findIndex(other => other.wait_id === wait.wait_id);
+      if (existing >= 0) pending[existing] = wait;
+      else if (isUnsent(wait)) pending.push(wait);
+    }
     return deliverAll(pending.filter(wait => isUnsent(wait) && dueOf(wait) === null), Math.min(now() + DELIVERY_LIMIT_MS, lastStart), onTime);
   };
   const batches = await Promise.all([deliverAll(onTime, startedAt + DELIVERY_LIMIT_MS), afterGitHub()]);

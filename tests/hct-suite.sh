@@ -15,7 +15,7 @@ start_script=$HCT_TEST_SURREAL_START
 
 run_isolated() (
   case "$1" in
-    hct-seat-live* | hct-restore-live* | hct-recover-live* | hct-guard-live* | hct-mend-live* | hct-revive-* | hct-closing-seat-live*) export HCT_TEST_SESSIONS=0 ;;
+    hct-seat-live* | hct-restore-live* | hct-recover-live* | hct-guard-live* | hct-mend-live* | hct-revive-* | hct-closing-seat-live* | hct-file-report-live*) export HCT_TEST_SESSIONS=0 ;;
   esac
   WORK=$(mktemp -d /tmp/hct.XXXXXX)
   surreal_pid=''
@@ -76,7 +76,7 @@ suites=(
   closing-live closing-changes-live closing-reports-live
 )
 if [ -S "/run/user/$(id -u)/bus" ] && [ -S "/run/user/$(id -u)/systemd/private" ]; then
-  suites+=(resume-live 'role-live revive-retry-live' 'seat-live guard-live' restore-live 'recover-live mend-live' 'revive-live closing-seat-live')
+  suites+=(resume-live 'role-live revive-retry-live' 'seat-live guard-live' restore-live 'recover-live mend-live' 'revive-live closing-seat-live' file-report-live)
 else
   suites+=('resume-live role-live')
   printf 'SKIP: hct seats need a systemd user session\n'
@@ -97,7 +97,7 @@ if [ "$#" -eq 0 ]; then
     "$TESTS/hct-reply.test.mjs" "$TESTS/hct-role.test.mjs" \
     "$TESTS/hct-time.test.mjs" "$TESTS/hct-hyperlinks.test.mjs" \
     "$TESTS/hct-seats.test.mjs" "$TESTS/hct-rex.test.mjs" "$TESTS/hct-view.test.mjs" \
-    "$TESTS/hct-question.test.mjs" "$TESTS/hct-closing.test.mjs" "$TESTS/hct-auto-close.test.mjs" \
+    "$TESTS/hct-question.test.mjs" "$TESTS/hct-closing.test.mjs" "$TESTS/hct-auto-close.test.mjs" "$TESTS/hct-file-report.test.mjs" \
     >"$LOGS/unit" 2>&1 &
   pids=("$!")
 fi

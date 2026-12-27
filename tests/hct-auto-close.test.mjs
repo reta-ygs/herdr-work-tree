@@ -120,6 +120,7 @@ function makeFixture({
   latestResult = { id: RESULT_ID, text: 'done' },
   report = { id: RESULT_ID, time: STOPPED - 10, session: { address: 't2', created_ms: CREATED, turn: 4 }, completed: false },
   conversation = { agent: rec.agent ?? 'claude', session: rec.session ?? SESSION },
+  unrecordedDone = false,
   handoffProblem = '',
   restoreReasons = [],
   readyProblem = '',
@@ -164,6 +165,7 @@ function makeFixture({
     latestResult,
     report,
     conversation,
+    unrecordedDone,
     checkReady: () => readyProblem,
     handoffCheck: () => handoffProblem,
     restoreCheck: async () => restoreReasons,
@@ -230,6 +232,10 @@ test('host-confirmed fileReport is accepted only when settled and refuses pendin
   const markerBad = await makeFixture({ seat: { markerProblem: 'invalid json' } });
   assert.equal(markerBad.eligible, false);
   assert.match(markerBad.reasons.join('、'), /報告マーカー/);
+
+  const unrecorded = await makeFixture({ rec: { generation: 'gen-1' }, unrecordedDone: true });
+  assert.equal(unrecorded.eligible, false);
+  assert.match(unrecorded.reasons.join('、'), /完了報告がまだ記録されていない/);
 });
 
 test('excludes disabled config, existing seats, coord, root, adopted, unmanaged, and self', async () => {
@@ -542,6 +548,62 @@ test('autoCloseCompleted supports dry-run, rejects mid-flight state changes, and
       },
     });
     assert.deepEqual(multi.released.map(({ slug: s }) => s), [slug, slug2]);
+
+    const legacySlug = 'shop-legacy';
+    writeRecord(makeRecord({ slug: legacySlug, auto_close: false, terminal: { core: CORE, address: 't4', created_ms: CREATED }, launch: 'l3' }));
+    const dryWithLegacy = await autoCloseCompleted({
+      ...io,
+      readSessions: async () => ({
+        core: CORE,
+        terminals: [
+          parentTerm,
+          makeTerminal({ address: 't4', slug: legacySlug, launch: 'l3', state: 'idle', turn: 4, status_ms: STOPPED }),
+        ],
+      }),
+      readReports: async () => [
+        { ref: `work:${legacySlug}`, outcome: 'done', time: STOPPED - 50, session: { address: 't4', created_ms: CREATED, turn: 4 } },
+      ],
+      readFacts: async targets => new Map(targets.map(({ address }) => [address, { status: 'known', issue: null, teams: new Set(), checked: new Date(NOW).toISOString(), stale: false, failed: false, outdated: false, prs: [] }])),
+      folders: async () => new Map([['t1', CWD], ['t4', CWD]]),
+      dryRun: true,
+    });
+    assert.equal(dryWithLegacy.candidates.length, 0);
+    assert.equal(dryWithLegacy.skipped.some(entry => entry.slug === legacySlug && entry.reasons.includes('有効化前に作成された席')), true);
+
+    const changedRecordGen = await autoCloseCompleted({
+      ...io,
+      readSessions: async () => ({
+        core: CORE,
+        terminals: [parentTerm, makeTerminal({ address: 't3', slug: slug2, launch: 'l2', state: 'idle', turn: 4, status_ms: STOPPED })],
+      }),
+      readReports: async () => [
+        { ref: `work:${slug2}`, outcome: 'done', time: STOPPED - 50, session: { address: 't3', created_ms: CREATED, turn: 4 } },
+      ],
+      readFacts: async targets => new Map(targets.map(({ address }) => [address, { status: 'known', issue: null, teams: new Set(), checked: new Date(NOW).toISOString(), stale: false, failed: false, outdated: false, prs: [] }])),
+      folders: async () => new Map([['t1', CWD], ['t3', CWD]]),
+      dryRun: false,
+      release: async (_slug, { guard }) => {
+        writeRecord(makeRecord({
+          slug: slug2,
+          terminal: { core: CORE, address: 't3', created_ms: CREATED },
+          launch: 'l2',
+          generation: 'g2',
+          read: latest2.id,
+          fileReport: {
+            resultId: latest2.id,
+            markerId: 'm-1',
+            generation: 'g2',
+            status: 'done',
+            done: 'done',
+            notified: 'sent',
+            session: { address: 't3', created_ms: CREATED, turn: 4 },
+          },
+        }));
+        await guard();
+      },
+    });
+    assert.equal(changedRecordGen.released.length, 0);
+    assert.match(changedRecordGen.skipped[0].reasons[0], /作業世代が変わった/);
   } finally {
     if (prevState === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prevState;

@@ -3,12 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_AGENTS, assertAgent, assertModel, buildArguments, choosesSession, detectsSession, holdersOf, isSession, requireProgram, sessionOf, swapCommand } from './agents.mjs';
 import { HctError, notFound, usageError } from './errors.mjs';
+import { hasUnrecordedDone } from './file-report.mjs';
 import { describeFolder } from './folder.mjs';
 import { attachCommand, readAllSessions, readSession, rpc, setLabels } from './hc.mjs';
 import { findTranscript, hasConversation } from './limits.mjs';
 import { withLock } from './lock.mjs';
 import {
-  appendHistory, appendShared, archiveNode, conversationOf, createNode, dropRequest, fitsShared, hasRequest, isLive, keptLabels, listRecords, newId, newRecord, nodeDirectory, ownerOf, passesThrough,
+  appendHistory, appendShared, archiveNode, conversationOf, createNode, currentResultId, dropRequest, fitsShared, hasRequest, isLive, keptLabels, listRecords, newId, newRecord, nodeDirectory, ownerOf, passesThrough,
   placeOf, readRecord, readSeat, readShared, readSupervisorConfig, readText, requireOutsideState, requireShared, resultState, samePlace, setAside, sharedDirectory, sharedFile, sliceOf, stateDirectory, takeRequest,
   UNWRITTEN, withNode, writeRecord, writeRequest, writeShared, writeSupervisorConfig,
 } from './nodes.mjs';
@@ -234,7 +235,17 @@ const environment = () => ({
 });
 
 function requestFor(record, { program, resume, prompt }) {
-  return { id: record.request, slug: record.slug, agent: record.agent, program, resume, session: record.sessions[record.agent] ?? null, model: record.model, prompt };
+  return {
+    id: record.request,
+    slug: record.slug,
+    agent: record.agent,
+    program,
+    resume,
+    session: record.sessions[record.agent] ?? null,
+    model: record.model,
+    prompt,
+    generation: record.generation ?? null,
+  };
 }
 
 function requireSupervisor() {
@@ -315,7 +326,12 @@ async function finishStart(record, event) {
     if (!session) await pause(POLL_MS);
   }
   const { swap, swapped, ...rest } = record;
-  const done = writeRecord({ ...rest, phase: 'running', sessions: session ? { ...record.sessions, [record.agent]: session } : record.sessions });
+  const done = writeRecord({
+    ...rest,
+    phase: 'running',
+    sessions: session ? { ...record.sessions, [record.agent]: session } : record.sessions,
+    ...(record.generation ? { generationSession: record.generationSession ?? session ?? null } : {}),
+  });
   appendHistory(record.slug, { ...event, agent: record.agent, model: record.model, session });
   await setLabels(record.terminal.address, { 'agent.name': record.agent, 'agent.session': session ?? '' });
   return done;
@@ -433,12 +449,19 @@ export async function createSeat({ slug, agent: requested, model, cwd, brief, pr
     writeShared(slug, 'brief.md', brief);
     writeShared(slug, 'handoff.md', HANDOFF, { time: UNWRITTEN });
     const autoClose = config.autoCloseCompletedChildren === true && slug !== 'coord' && !adopted && Boolean(clean(labels?.['tree.parent']));
+    const initialSessions = adopted ? { [agent]: adopted.session } : sessionFor(agent);
     const created = newRecord(slug, {
       agent, model: model ?? null, cwd, labels: keptLabels(labels),
-      sessions: adopted ? { [agent]: adopted.session } : sessionFor(agent),
+      sessions: initialSessions,
       previous: adopted ? [adopted.terminal] : [], origins,
       personal: !adopted && personal && (!origins.length || notes.personal),
       ...(autoClose ? { auto_close: true } : {}),
+      ...(slug !== 'coord' ? {
+        generation: newId(),
+        generationResult: null,
+        generationSession: initialSessions[agent] ?? null,
+        generationRevoked: false,
+      } : {}),
     });
     const passed = notes ? await passOn(created, existing, notes, folder) : '';
     return { all: sessions, handover: passed, record: await launch(created, sessions, { program, resume: Boolean(adopted), prompt }, { config }) };
@@ -597,9 +620,18 @@ export async function replaceAgent(slug, agent, { resume = false, model, force =
         ]);
         await onStep('handoff');
         const { turn = 0 } = after.terminals.find(({ address }) => address === terminal.address) ?? {};
+        const nextSessions = resume ? sessions : { ...withoutSession(sessions, agent), ...sessionFor(agent) };
         next = writeRecord({
           ...next, swap: { ...next.swap, switched: true }, agent, model: wanted.model, phase: 'starting', request: newId(), requested_ms: Date.now(), turn,
-          sessions: resume ? sessions : { ...withoutSession(sessions, agent), ...sessionFor(agent) },
+          sessions: nextSessions,
+          ...(slug !== 'coord' ? {
+            generation: newId(),
+            generationResult: currentResultId(slug),
+            generationSession: nextSessions[agent] ?? null,
+            generationRevoked: false,
+            fileReport: undefined,
+            observed: undefined,
+          } : {}),
         });
         await onStep('recorded');
         writeRequest(slug, requestFor(next, { program, resume, prompt: resume ? 'continue' : slug === 'coord' ? 'coordinator' : 'handoff' }));
@@ -661,12 +693,21 @@ export async function restoreSeat(slug, { force = false, unattended = null } = {
         ...describeInterrupted(before),
       ], { isQuiet: isUnattended });
       const { swap: ignored, swapped, terminal, released_at: releasedAt, ...rest } = before;
+      const nextSessions = resume ? before.sessions : { ...withoutSession(before.sessions, agent), ...sessionFor(agent) };
       const next = {
         ...rest,
         personal,
         terminal: null,
         previous: [...before.previous, ...(terminal ? [terminal] : [])].slice(-MAX_PREVIOUS),
-        sessions: resume ? before.sessions : { ...withoutSession(before.sessions, agent), ...sessionFor(agent) },
+        sessions: nextSessions,
+        ...(slug !== 'coord' ? {
+          generation: resume ? before.generation : newId(),
+          generationResult: currentResultId(slug),
+          generationSession: resume ? (before.generationSession ?? before.sessions?.[agent] ?? null) : (nextSessions[agent] ?? null),
+          generationRevoked: resume ? Boolean(before.generationRevoked) : false,
+          fileReport: undefined,
+          observed: undefined,
+        } : {}),
         revivals,
       };
       const prompt = isUnattended ? null : slug === 'coord' ? 'coordinator' : resume ? null : 'handoff';
@@ -719,6 +760,9 @@ export async function close(slug, { force = false, guard = async () => {} } = {}
     const seat = readSeat(slug);
     if (!force && terminal && record.phase !== 'closing' && seat?.phase !== 'empty' && !['idle', 'done'].includes(terminal.status?.state)) {
       throw new HctError(`${slug} のエージェントは作業を終えていない（${UNFINISHED[terminal.status?.state] ?? '状態不明'}）。打ち切って閉じるなら hct close ${slug} --force`);
+    }
+    if (!force && hasUnrecordedDone(slug, record, terminal)) {
+      throw new HctError(`${slug} の完了報告がまだ記録されていない。hct check を実行してから閉じる`);
     }
     let waits;
     try {
@@ -781,6 +825,9 @@ export async function releaseSeat(slug, { guard = async () => {} } = {}) {
     if (!seat?.alive || seat.pid !== terminal.pid || seat.phase !== 'running' || !['idle', 'done'].includes(terminal.status?.state)) {
       throw new HctError(`${slug} のエージェントは待機中ではない`);
     }
+    if (hasUnrecordedDone(slug, record, terminal)) {
+      throw new HctError(`${slug} の完了報告がまだ記録されていない`);
+    }
     let waits;
     try {
       waits = (await listActive()).filter(wait => isMeantFor(wait, { address: record.terminal?.address, created: record.terminal?.created_ms, slug, previous: record.previous }));
@@ -794,7 +841,10 @@ export async function releaseSeat(slug, { guard = async () => {} } = {}) {
     writeRecord({ ...record, sessions, phase: 'releasing' });
     await stopAgent(slug);
     const late = dependents(await readAllSessions(), terminal.address);
-    if (late.length > 0) throw new HctError(`${slug} のエージェントを止めている間に、席と一緒に終了する子が増えた: ${named(late)}。席のターミナルは残した。子を終えてから hct up --restore ${slug} で復元するか、不要なら hct close ${slug} を実行する`);
+    if (late.length > 0) {
+      const resumeFlag = findTranscript(record.agent, session) ? ' --resume' : '';
+      throw new HctError(`${slug} のエージェントを止めている間に、席と一緒に終了する子が増えた: ${named(late)}。席のターミナルは残した。子を終えてから hct swap ${slug} ${record.agent}${resumeFlag} で再開するか、不要なら hct close ${slug} を実行する`);
+    }
     await rpc('terminal.kill', { terminal: terminal.address });
     await rpc('terminal.wait', { terminal: terminal.address });
     await rpc('terminal.rm', { terminal: terminal.address });
@@ -816,9 +866,10 @@ export async function plan(directory) {
   if (nodeDirectory(slug) !== directory) throw new HctError('席のフォルダーが正しくない');
   const record = requireSeat(slug);
   const request = takeRequest(slug);
-  const { id, agent, program, resume, session, model, prompt } = request;
+  const { id, agent, program, resume, session, model, prompt, generation = null } = request;
   const isExpected = request.slug === slug && id === record.request && record.phase === 'starting' && agent === record.agent
-    && typeof resume === 'boolean' && (session === null || isSession(session));
+    && typeof resume === 'boolean' && (session === null || isSession(session))
+    && (generation === null || (typeof generation === 'string' && generation === record.generation));
   if (!isExpected) throw new HctError('起動の指示が記録と一致しない');
   assertSeatAgent(slug, agent);
   writeSupervisorConfig(record, configFile());
@@ -828,7 +879,9 @@ export async function plan(directory) {
   requireOutsideState(record.cwd);
   await requireLimit(stateDirectory());
   if (!await sliceIsEmpty(sliceOf(slug))) throw new HctError('前のエージェントのプロセスが残っている');
-  const argv = buildArguments({ agent, resume, session, model, prompt, shared: sharedDirectory(slug), duty: slug === 'coord' ? 'coordinator' : 'seat', picksAgent: picksAgent() });
+  const argv = buildArguments({
+    agent, resume, session, model, prompt, shared: sharedDirectory(slug), duty: slug === 'coord' ? 'coordinator' : 'seat', picksAgent: picksAgent(), generation,
+  });
   const words = [id, sliceOf(slug), record.cwd, program, ...argv];
   if (words.some(word => word.includes('\0'))) throw new HctError('起動指定に使えない文字がある');
   return `${words.join('\0')}\0`;
