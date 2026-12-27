@@ -339,7 +339,8 @@ hc の画面に接続した直後は、hc が描き直した行からリンク�
 
 - 直接結び付いた PR がすべてマージ済みかクローズ済みで、その後にセッションが動いていない。
   最後のコミットが、終わった PR に入っていることも確かめる。
-- `hct done` か、読み終えた `hct report` の結果で完了を報告していて、その後にセッションが動いていない。
+- `hct done`（または `shared/report.json` の `"status":"done"`）か、読み終えた `hct report` の結果で完了を報告していて、その後にセッションが動いていない。
+  `shared/report.json` の `"status":"report"` や `result.md` の下書きだけでは完了に数えない。
   `--outcome cancelled` は完了に数えない。
   同じ slug でも、別のセッションが報告したものは使わない。
   Issue の完了は、Linear のワークスペースも同じ場合だけ使う。
@@ -680,7 +681,8 @@ hct close shop-api
 | --- | --- |
 | `shared/brief.md` | `--brief` で渡した指示 |
 | `shared/handoff.md` | 引き継ぎ。<br>エージェントが随時更新し、差し替えのたびに `hct` がブランチ・HEAD・未コミットの変更・旧セッションを追記する |
-| `shared/result.md` | `hct report` で保存した結果 |
+| `shared/result.md` | `hct report` または子のファイル書き込みで保存した結果 |
+| `shared/report.json` | 子のファイル書き込み報告の明示マーカー。<br>`version`・`status`（`report` か `done`）・`generation` の 3 項目だけを持つ |
 | `control/` | 起動指定・会話の ID・履歴。<br>エージェントには渡さない。<br>所有者か権限が正しくなければ使わない |
 
 エージェントは通常の権限設定で起動し、確認を省くオプションは付けない。
@@ -791,7 +793,19 @@ hct memory-refusals --weeks 4 --json
 
 ### 結果を受け取る
 
-- 子は `hct report <ファイル>` で結果を保存し、親のエージェントへ知らせる。
+- 子は共有フォルダーの `shared/result.md` に結果を書き、続けて `shared/report.json` に `{"version":1,"status":"report","generation":"<世代>"}`（自分の作業完了も伝えるときは `"status":"done"`）を書くだけでも報告できる。
+  通常のファイル書き込みだけで済むため、Codex や Antigravity の子でシェル実行の許可を増やさずに報告できる。
+  `generation` は起動時の指示と `hct role` に表示され、差し替えや新規会話での作り直しごとに新しくなる。
+  `report.json` には `version`・`status`・`generation` 以外の項目を書けず、任意のパス・送信文・コマンド・宛先・ほかの席や Issue の完了は指定できない。
+  ホスト側の `hct check`（定期確認または手動実行）が、その席が待機中または完了で、作業中・承認待ち・エラー・利用上限・会話変更・下書き（`result.md` が `report.json` より新しい）・前世代の報告でないことを確認してから、親へ定型文だけを通知する。
+  `"status":"report"` は親への通知だけを行い、完了扱いにはしない。
+  `"status":"done"` のときだけ、自分の slug（`work:<slug>`）の作業完了も記録する。
+  読み取り用のコマンド（`hct ls`・`hct why`・`hct next`・`hct role`・`hct view`）では親への通知や完了の記録を行わない。
+  待ちの保存先に接続できないときは完了の記録を保留し、次の `hct check` で同じ世代のまま待機していれば再試行する。
+  監視が動いていない環境や対応前の旧ホストでも、`shared/result.md` は `hct ls`・`hct next`・`hct result` でそのまま読める。
+  その場合は従来どおり `hct report <ファイル>` と `hct done` を使う。
+- 従来の `hct report <ファイル>` もそのまま使える。
+  結果を保存してから、親のエージェントへ知らせる。
   親がいない、入力できない、または hc に接続できないときも、結果は保存されて一覧に出る。
   Codex のサンドボックスの中からは hc に接続できないため、親へは知らせず、`hct next` と一覧で伝わる。
 - `hct result <slug>` は結果を表示し、読んだことを記録する。

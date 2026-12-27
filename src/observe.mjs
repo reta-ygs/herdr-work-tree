@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { agentName, resumeCommand, sessionOf, swapCommand } from './agents.mjs';
+import { inspectFileReport } from './file-report.mjs';
 import { readSession, setLabels } from './hc.mjs';
 import { assess, findTranscript, outcomeOf, summarizeLimits } from './limits.mjs';
 import { appendHistory, archiveNode, conversationOf, isBusy, isLive, keptLabels, listRecords, newRecord, ownerOf, placeOf, readRecord, readSeat, reportOf, resultState, samePlace, withNode, writeRecord } from './nodes.mjs';
@@ -188,6 +189,7 @@ export function describeNodes(all, now = Date.now()) {
     if (!terminal) continue;
     const seat = record.kind === 'seat' ? readSeat(slug) : null;
     const { id: result, problem } = resultState(slug, record);
+    const marker = record.kind === 'seat' && record.generation ? inspectFileReport(slug, record) : null;
     nodes.set(terminal.address, {
       slug,
       kind: record.kind,
@@ -204,7 +206,8 @@ export function describeNodes(all, now = Date.now()) {
       unread: result !== null,
       result,
       problem,
-      reported: result === null ? reportOf(slug) : null,
+      markerProblem: marker?.state === 'invalid' ? marker.reason : null,
+      reported: result === null ? reportOf(slug, record) : null,
       limit: null,
     });
     for (const [agent, session] of Object.entries(record.sessions)) {

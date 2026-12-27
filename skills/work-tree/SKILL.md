@@ -112,14 +112,20 @@ If your first instruction named a `brief.md` and a `handoff.md`, you are in a se
    - **before and after every external action** (push, PR, comment, release, deploy): first the intention, then the result.
    Keep it a regular file and well under 1 MiB: link to long logs instead of pasting them. `hct swap` refuses a larger one.
 3. If you took over and `handoff.md` has an intention without a result, look at the real state first. Never repeat the action on a guess.
-4. Report when you are finished, or stuck on something your parent must decide:
+4. Report when you are finished, or stuck on something your parent must decide. If your first instruction or `hct role` gave you a `generation` value, write your result to `result.md` next to `brief.md`, then write `report.json` next to it:
+
+   ```json
+   {"version":1,"status":"report","generation":"<generation>"}
+   ```
+
+   Use `"status":"report"` when reporting without finishing the whole task (or when stuck), and `"status":"done"` only when your own work is explicitly finished so `work:<your-slug>` waits may advance. Write `result.md` first, then `report.json`, and include no other keys. Host-side `hct check` verifies that your seat is idle/done on the current generation and sends the fixed notice to your parent (and records completion of your own slug for `"done"`), so you do not need shell execution approval to report. On an older host or where `hct check` is not running, `result.md` is still visible to `hct ls`, `hct next` and `hct result`, and you can fall back to:
 
    ```sh
    hct report /path/to/result.md
    ```
 
-   It saves the file first, then tells the parent. If it says the parent was not told, the result is still saved, and the parent sees it through `hct next` and the board; end your turn. This is normal inside the Codex sandbox, which cannot reach herdr-core: do not ask for more permissions to report again. Say in the result what is done, what is not, how you checked it, and what needs the user's approval.
-5. Work only in the folder you were started in. Write nothing next to `brief.md` except `handoff.md` and `result.md`, and leave the `hct` records in `handoff.md` as they are. No credentials in any of them.
+   `hct report` saves the file first, then tells the parent. If it says the parent was not told, the result is still saved, and the parent sees it through `hct next` and the board; end your turn. This is normal inside the Codex sandbox, which cannot reach herdr-core: do not ask for more permissions to report again. Say in the result what is done, what is not, how you checked it, and what needs the user's approval.
+5. Work only in the folder you were started in. Write nothing next to `brief.md` except `handoff.md`, `result.md` and `report.json`, and leave the `hct` records in `handoff.md` as they are. No credentials in any of them.
 
 You may have children of your own: start them with `hct run` as described in the next section. Do not start agents or long jobs with a bare `hc run`: `hct swap` refuses to replace you while such a terminal is running.
 

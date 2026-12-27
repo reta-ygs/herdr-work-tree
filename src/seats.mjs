@@ -8,7 +8,7 @@ import { attachCommand, readAllSessions, readSession, rpc, setLabels } from './h
 import { findTranscript, hasConversation } from './limits.mjs';
 import { withLock } from './lock.mjs';
 import {
-  appendHistory, appendShared, archiveNode, createNode, dropRequest, fitsShared, hasRequest, isLive, keptLabels, listRecords, newId, newRecord, nodeDirectory, ownerOf, passesThrough,
+  appendHistory, appendShared, archiveNode, createNode, currentResultId, dropRequest, fitsShared, hasRequest, isLive, keptLabels, listRecords, newId, newRecord, nodeDirectory, ownerOf, passesThrough,
   placeOf, readRecord, readSeat, readShared, readSupervisorConfig, readText, requireOutsideState, requireShared, resultState, samePlace, setAside, sharedDirectory, sharedFile, sliceOf, stateDirectory, takeRequest,
   UNWRITTEN, withNode, writeRecord, writeRequest, writeShared, writeSupervisorConfig,
 } from './nodes.mjs';
@@ -234,7 +234,17 @@ const environment = () => ({
 });
 
 function requestFor(record, { program, resume, prompt }) {
-  return { id: record.request, slug: record.slug, agent: record.agent, program, resume, session: record.sessions[record.agent] ?? null, model: record.model, prompt };
+  return {
+    id: record.request,
+    slug: record.slug,
+    agent: record.agent,
+    program,
+    resume,
+    session: record.sessions[record.agent] ?? null,
+    model: record.model,
+    prompt,
+    generation: record.generation ?? null,
+  };
 }
 
 function requireSupervisor() {
@@ -437,6 +447,7 @@ export async function createSeat({ slug, agent: requested, model, cwd, brief, pr
       sessions: adopted ? { [agent]: adopted.session } : sessionFor(agent),
       previous: adopted ? [adopted.terminal] : [], origins,
       personal: !adopted && personal && (!origins.length || notes.personal),
+      ...(slug !== 'coord' ? { generation: newId(), generationResult: null } : {}),
     });
     const passed = notes ? await passOn(created, existing, notes, folder) : '';
     return { all: sessions, handover: passed, record: await launch(created, sessions, { program, resume: Boolean(adopted), prompt }, { config }) };
@@ -598,6 +609,7 @@ export async function replaceAgent(slug, agent, { resume = false, model, force =
         next = writeRecord({
           ...next, swap: { ...next.swap, switched: true }, agent, model: wanted.model, phase: 'starting', request: newId(), requested_ms: Date.now(), turn,
           sessions: resume ? sessions : { ...withoutSession(sessions, agent), ...sessionFor(agent) },
+          ...(slug !== 'coord' ? { generation: newId(), generationResult: currentResultId(slug), fileReport: undefined } : {}),
         });
         await onStep('recorded');
         writeRequest(slug, requestFor(next, { program, resume, prompt: resume ? 'continue' : slug === 'coord' ? 'coordinator' : 'handoff' }));
@@ -665,6 +677,7 @@ export async function restoreSeat(slug, { force = false, unattended = null } = {
         terminal: null,
         previous: [...before.previous, ...(terminal ? [terminal] : [])].slice(-MAX_PREVIOUS),
         sessions: resume ? before.sessions : { ...withoutSession(before.sessions, agent), ...sessionFor(agent) },
+        ...(slug !== 'coord' && !resume ? { generation: newId(), generationResult: currentResultId(slug), fileReport: undefined } : {}),
         revivals,
       };
       const prompt = isUnattended ? null : slug === 'coord' ? 'coordinator' : resume ? null : 'handoff';
@@ -753,9 +766,10 @@ export async function plan(directory) {
   if (nodeDirectory(slug) !== directory) throw new HctError('席のフォルダーが正しくない');
   const record = requireSeat(slug);
   const request = takeRequest(slug);
-  const { id, agent, program, resume, session, model, prompt } = request;
+  const { id, agent, program, resume, session, model, prompt, generation = null } = request;
   const isExpected = request.slug === slug && id === record.request && record.phase === 'starting' && agent === record.agent
-    && typeof resume === 'boolean' && (session === null || isSession(session));
+    && typeof resume === 'boolean' && (session === null || isSession(session))
+    && (generation === null || (typeof generation === 'string' && generation === record.generation));
   if (!isExpected) throw new HctError('起動の指示が記録と一致しない');
   assertSeatAgent(slug, agent);
   writeSupervisorConfig(record, configFile());
@@ -765,7 +779,9 @@ export async function plan(directory) {
   requireOutsideState(record.cwd);
   await requireLimit(stateDirectory());
   if (!await sliceIsEmpty(sliceOf(slug))) throw new HctError('前のエージェントのプロセスが残っている');
-  const argv = buildArguments({ agent, resume, session, model, prompt, shared: sharedDirectory(slug), duty: slug === 'coord' ? 'coordinator' : 'seat', picksAgent: picksAgent() });
+  const argv = buildArguments({
+    agent, resume, session, model, prompt, shared: sharedDirectory(slug), duty: slug === 'coord' ? 'coordinator' : 'seat', picksAgent: picksAgent(), generation,
+  });
   const words = [id, sliceOf(slug), record.cwd, program, ...argv];
   if (words.some(word => word.includes('\0'))) throw new HctError('起動指定に使えない文字がある');
   return `${words.join('\0')}\0`;

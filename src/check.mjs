@@ -1,6 +1,7 @@
 import {
   chooseEnding, judgeCommit, judgeOwnReview, judgePullRequest, judgeRelease, judgeReleasePullRequest, judgeRun, lastReview, millis, newTags, tagCommit, tagRuns, tagTime,
 } from './endings.mjs';
+import { collectFileReports } from './file-report.mjs';
 import { createGitHub } from './github.mjs';
 import { dueOf, endingsOf, githubTarget } from './kinds.mjs';
 import { MIN_DELIVERY_MS, SEND_LIMIT_MS, deliver } from './resume.mjs';
@@ -239,11 +240,12 @@ async function checkGitHub({ began, before, checks, watched, pending, report, sc
   }
 }
 
-export async function check({ scheduled = false, run, now = Date.now, send = deliver, restore = revive, startedAt = now() } = {}) {
+export async function check({ scheduled = false, run, now = Date.now, send = deliver, restore = revive, collect = collectFileReports, startedAt = now() } = {}) {
   const began = now();
+  const collected = await collect({ now, deadline: startedAt + SEND_LIMIT_MS });
   const pending = await listPending();
   const before = readChecks();
-  const report = { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], error: null };
+  const report = { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], reports: collected.entries, error: null };
   const watched = pending.filter(wait => wait.state === 'waiting').map(wait => ({ wait, target: githubTarget(wait) })).filter(({ target }) => target);
   const checks = {
     ...before,
