@@ -68,7 +68,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       agy は子の席の新しい会話だけで使え、--resume は使えない
       途中で止まったときは、同じコマンドをもう一度実行する
   hct report <ファイル> [--slug <slug>]
-      結果を保存してから、親のエージェントへ知らせる
+      結果を保存してから、親のエージェントへ知らせる。席の子は共有フォルダーの result.md と report.json への書き込みでも報告・完了できる
   hct result <slug>
       報告された結果を表示し、読んだことを記録する
   hct next [--parent <slug>] [--timeout <秒>] [--json]
@@ -131,6 +131,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       不要になった待ちを取り消す
   hct check [--json]
       時刻の待ちと GitHub の待ちを 1 回確認し、終わったものを「再開できる」に進める。約 2 分ごとに自動でも実行する
+      席の共有フォルダーに書かれた result.md と report.json も確認し、完了マーカー（"status":"done"）の作業完了を記録する
       --resume 付きで終わった待ちの指示も、宛先のエージェントが待機中なら送る
       宛先の席が再起動で失われていれば、起動の基準の範囲で、待ちを登録したときの会話のまま 1 席ずつ作り直してから送る
 
@@ -636,15 +637,22 @@ async function checkWaits(args) {
     return;
   }
   const sent = report.resumed.filter(({ state }) => state === 'sent').length;
+  const reports = report.reports ?? [];
+  const reportOnly = reports.filter(({ status }) => status === 'report').length;
+  const reportDone = reports.filter(({ done }) => done === 'done').length;
+  const reportPending = reports.filter(({ status, done }) => status === 'invalid' || done === 'pending').length;
   const counts = [
     `確認 ${report.checked}件`,
     `終了 ${report.triggered.length}件`,
     `確認できない ${report.unresolved.length}件`,
     `再開の指示 ${sent}件`,
     ...(report.restored.length > 0 ? [`席の作り直し ${report.restored.length}件`] : []),
+    ...(reportOnly > 0 ? [`結果の報告 ${reportOnly}件`] : []),
+    ...(reportDone > 0 ? [`作業完了 ${reportDone}件`] : []),
+    ...(reportPending > 0 ? [`結果処理の保留 ${reportPending}件`] : []),
   ].join(' ・ ');
   if (options.scheduled) {
-    if (report.triggered.length + report.unresolved.length + report.resumed.length + report.restored.length > 0 || report.error) {
+    if (report.triggered.length + report.unresolved.length + report.resumed.length + report.restored.length + reports.length > 0 || report.error) {
       const failures = new Map();
       for (const { state, reason } of report.resumed) {
         if (state === 'sent') continue;
@@ -656,6 +664,13 @@ async function checkWaits(args) {
     }
     return;
   }
+  const reportLines = reports.flatMap(({ slug, status, done, reason, doneReason }) => {
+    if (status === 'invalid') return [`  報告マーカーを使えない: ${clean(slug)}（${clean(reason)}）`];
+    if (status === 'report') return [`  結果報告を確認した: ${clean(slug)}`];
+    if (done === 'done') return [`  作業完了を記録した: ${clean(slug)}`];
+    if (done === 'pending') return [`  作業完了は未記録: ${clean(slug)}${doneReason ? `（${clean(doneReason)}）` : ''}`];
+    return [];
+  });
   process.stdout.write([
     counts,
     ...(report.error ? [`GitHub を確認できない: ${report.error}`] : []),
@@ -663,6 +678,7 @@ async function checkWaits(args) {
     ...report.unresolved.map(({ id, reason }) => `  確認できない: ${clean(id)}（${reason}）`),
     ...report.restored.map(slug => `  席を作り直した: ${slug}`),
     ...report.resumed.map(({ id, state, reason }) => `  ${RESUMES[state]}: ${clean(id)}${reason ? `（${reason}）` : ''}`),
+    ...reportLines,
     '',
   ].join('\n'));
 }
@@ -763,6 +779,7 @@ function whyLines({ slug, node, lost, seat, waitsKnown }) {
   if (!waitsKnown) lines.push('  待ち: 取得できない');
   if (seat?.problem) lines.push(`  結果: 使えない。${seat.problem}。${howToFixResult(slug)}`);
   else if (seat?.unread) lines.push(`  結果: hct result ${slug}`);
+  if (seat?.markerProblem) lines.push(`  報告マーカー: 使えない（${seat.markerProblem}）`);
   if (!isSeat) return [...lines, ...(limit && !limit.lifted ? ['席ではないため hct swap は使えない。解除を待つか、引き継ぎを書かせてから席を作る'] : [])];
   if (!isStopped || seat.swapping) return lines;
   lines.push(`  引き継ぎ: ${sharedDirectory(slug)}/handoff.md`);

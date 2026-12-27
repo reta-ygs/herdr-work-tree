@@ -41,21 +41,26 @@ export function requireProgram(agent) {
   return program;
 }
 
-const COMMON = shared => [
+const COMMON = (shared, generation) => [
   `指示は ${shared}/brief.md、引き継ぎは ${shared}/handoff.md にある。`,
   'work-tree スキルの「Seats」に従い、コミット・判断・外部への操作の前後に handoff.md を更新する。',
-  '終わったとき、または進めなくなったときは、結果をファイルに書いて hct report <ファイル> を実行する。',
+  ...(generation
+    ? [
+      `終わったとき、または進めなくなったときは、${shared}/result.md に結果を書き、続けて ${shared}/report.json に {"version":1,"status":"report","generation":"${generation}"}（自分の作業完了も伝えるときは "status":"done"）を書く。`,
+      '監視が動いていない環境や旧ホストでは、従来どおり結果をファイルに書いて hct report <ファイル>（完了時は hct done）を実行する。',
+    ]
+    : ['終わったとき、または進めなくなったときは、結果をファイルに書いて hct report <ファイル> を実行する。']),
 ];
 
 export const PROMPTS = {
-  brief: shared => ['次の作業を担当してください。', ...COMMON(shared), 'まず brief.md を読んで始める。'],
-  handoff: shared => [
-    '別のエージェントが途中まで進めた作業を引き継いでください。', ...COMMON(shared),
+  brief: (shared, generation = null) => ['次の作業を担当してください。', ...COMMON(shared, generation), 'まず brief.md を読んで始める。'],
+  handoff: (shared, generation = null) => [
+    '別のエージェントが途中まで進めた作業を引き継いでください。', ...COMMON(shared, generation),
     'まず brief.md と handoff.md を読み、git の状態と照らし合わせてから続ける。',
     'handoff.md に結果のない外部への操作があれば、やり直す前に実際の状態を確認する。',
   ],
-  continue: shared => [
-    '利用上限などで中断した作業を、この会話の続きから再開してください。', ...COMMON(shared),
+  continue: (shared, generation = null) => [
+    '利用上限などで中断した作業を、この会話の続きから再開してください。', ...COMMON(shared, generation),
     '先に git の状態と、途中だった外部への操作の結果を確認する。',
   ],
   coordinator: shared => [
@@ -117,17 +122,27 @@ const contract = agent => AGENTS.includes(agent) ? CONTRACTS[agent] : null;
 export const choosesSession = agent => Boolean(contract(agent)?.assignsSession);
 export const detectsSession = agent => Boolean(contract(agent)?.detect);
 
-export function buildArguments({ agent, resume, session, model, prompt, shared, duty, picksAgent }) {
+export function buildArguments({ agent, resume, session, model, prompt, shared, duty, picksAgent, generation = null }) {
   assertAgent(agent);
   assertModel(model);
   if (prompt !== null && !Object.hasOwn(PROMPTS, prompt)) throw new HctError('起動の指示の種類が正しくない');
   if (!Object.hasOwn(DUTIES, duty)) throw new HctError('役割の種類が正しくない');
   if ((resume || choosesSession(agent)) && !isSession(session)) throw new HctError('セッション ID が正しくない');
   if (!path.isAbsolute(shared)) throw new HctError('共有フォルダーが正しくない');
+  if (generation !== null && (typeof generation !== 'string' || !/^[0-9a-f]{16}$/.test(generation))) {
+    throw new HctError('作業世代の指定が正しくない');
+  }
   if (!detectsSession(agent) && (resume || session != null || !['brief', 'handoff'].includes(prompt) || duty !== 'seat')) {
     throw new HctError(`${agent} は子の席の新しい会話でのみ使える`);
   }
-  return CONTRACTS[agent].build({ resume, session, model, prompt: prompt && PROMPTS[prompt](shared).join(' '), shared, duty: dutyFor(duty, { picksAgent }) });
+  return CONTRACTS[agent].build({
+    resume,
+    session,
+    model,
+    prompt: prompt && PROMPTS[prompt](shared, generation).join(' '),
+    shared,
+    duty: dutyFor(duty, { picksAgent }),
+  });
 }
 
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
