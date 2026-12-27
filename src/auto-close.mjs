@@ -296,8 +296,18 @@ export async function autoCloseCompleted({
   const checkReady = io.checkReady ?? readiness;
 
   const verifyRightBeforeStop = async ({ slug, identity, jobs, resultId, generation }) => {
+    let latestWaits;
+    try {
+      latestWaits = await readWaits();
+    } catch {
+      throw new HctError('解放直前に待ちを確認できない');
+    }
+    if (!Array.isArray(latestWaits)) throw new HctError('解放直前に待ちを確認できない');
     const latestConfig = loadConfig();
     if (!latestConfig.autoCloseCompletedChildren) throw new HctError('自動解放が無効になった');
+    if (!latestConfig.approvalLabels || typeof latestConfig.approvalLabels !== 'object' || Array.isArray(latestConfig.approvalLabels)) {
+      throw new HctError('解放直前に承認待ち設定を確認できない');
+    }
     const latestAll = await readSessions();
     const liveTerminals = latestAll.terminals.filter(terminal => terminal.state === 'live');
     const terminal = liveTerminals.find(other => other.address === identity.address && other.created_ms === identity.created_ms);
@@ -308,6 +318,13 @@ export async function autoCloseCompleted({
     }
     const record = settle(stored, latestAll);
     if ((record.generation ?? null) !== generation) throw new HctError('解放直前に作業世代が変わった');
+    const holder = { address: identity.address, created: identity.created_ms, slug, previous: record.previous };
+    if (latestWaits.some(wait => isMeantFor(wait, holder) || workRef(wait) === `work:${slug}`)) {
+      throw new HctError('解放直前に待ちが増えた');
+    }
+    if (Object.values(latestConfig.approvalLabels).some(({ label, value }) => terminal.labels?.[label] === value)) {
+      throw new HctError('解放直前に承認待ちが増えた');
+    }
     const readyProblem = checkReady(terminal);
     if (readyProblem) throw new HctError(`解放直前に状態が変わった: ${readyProblem}`);
     const latestSession = conversationOf(record)?.session ?? record.sessions[record.agent] ?? null;
@@ -333,17 +350,8 @@ export async function autoCloseCompleted({
     if (result.problem || result.id || !latestResult || latestResult.id !== resultId || record.read !== resultId || hasUnrecordedDone(slug, record, terminal)) {
       throw new HctError('解放直前に報告結果が変わった');
     }
-    let latestWaits;
-    try {
-      latestWaits = await readWaits();
-    } catch {
-      throw new HctError('解放直前に待ちを確認できない');
-    }
-    if (!Array.isArray(latestWaits)) throw new HctError('解放直前に待ちを確認できない');
-    const holder = { address: identity.address, created: identity.created_ms, slug, previous: record.previous };
-    if (latestWaits.some(wait => isMeantFor(wait, holder) || workRef(wait) === `work:${slug}`)) {
-      throw new HctError('解放直前に待ちが増えた');
-    }
+    const handoffProblem = checkHandoff(slug);
+    if (handoffProblem) throw new HctError(`解放直前に引き継ぎを使えなくなった: ${handoffProblem}`);
   };
 
   const runPass = async () => {

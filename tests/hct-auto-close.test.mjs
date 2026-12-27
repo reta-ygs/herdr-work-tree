@@ -767,6 +767,91 @@ test('autoCloseCompleted supports dry-run, rejects mid-flight state changes, and
     });
     assert.equal(lateReportRes.released.length, 0);
     assert.match(lateReportRes.skipped[0].reasons[0], /報告結果/);
+
+    writeShared(slug, 'result.md', 'all done\n');
+    const restoredLatest = reportOf(slug);
+    writeShared(slug, 'reported.json', `${JSON.stringify({ id: restoredLatest.id, session: { address: 't2', created_ms: CREATED, turn: 4 } })}\n`);
+    writeRecord(makeRecord({ slug, read: restoredLatest.id }));
+
+    let waitCalls = 0;
+    let extraLabels = {};
+    const dbRaceRes = await autoCloseCompleted({
+      ...raceIo,
+      readSessions: async () => ({
+        core: CORE,
+        terminals: [
+          parentTerm,
+          makeTerminal({ address: 't2', slug, state: targetState, turn: targetTurn, created_ms: targetCreated, status_ms: STOPPED, labels: extraLabels }),
+          ...lateChildren,
+        ],
+      }),
+      readWaits: async () => {
+        waitCalls += 1;
+        if (waitCalls === 3) {
+          targetState = 'working';
+          targetTurn = 5;
+          lateChildren = [makeTerminal({ address: 't10', slug: 'sub-child', parent: slug, launch: 'l10' })];
+          writeShared(slug, 'result.md', 'unread during db wait\n');
+        }
+        return [];
+      },
+      inspect: async () => CLEAN,
+      dryRun: false,
+      release: async (_slug, { guard }) => { await guard(); },
+    });
+    assert.equal(dbRaceRes.released.length, 0);
+    assert.match(dbRaceRes.skipped[0].reasons[0], /解放直前に状態が変わった/);
+
+    targetState = 'idle';
+    targetTurn = 4;
+    lateChildren = [];
+    writeShared(slug, 'result.md', 'all done\n');
+    const restoredLatest2 = reportOf(slug);
+    writeShared(slug, 'reported.json', `${JSON.stringify({ id: restoredLatest2.id, session: { address: 't2', created_ms: CREATED, turn: 4 } })}\n`);
+    writeRecord(makeRecord({ slug, read: restoredLatest2.id }));
+
+    let approvalInspect = 0;
+    const approvalConfig = {
+      ...CONFIG,
+      approvalLabels: { deploy: { label: 'deploy.request', value: 'pending', name: 'Deploy', action: 'Approve' } },
+    };
+    const lateApprovalRes = await autoCloseCompleted({
+      ...raceIo,
+      loadConfig: () => approvalConfig,
+      readSessions: async () => ({
+        core: CORE,
+        terminals: [
+          parentTerm,
+          makeTerminal({ address: 't2', slug, state: 'idle', turn: 4, created_ms: CREATED, status_ms: STOPPED, labels: extraLabels }),
+        ],
+      }),
+      readWaits: async () => [],
+      inspect: async () => {
+        approvalInspect += 1;
+        if (approvalInspect === 2) extraLabels = { 'deploy.request': 'pending' };
+        return CLEAN;
+      },
+      dryRun: false,
+      release: async (_slug, { guard }) => { await guard(); },
+    });
+    assert.equal(lateApprovalRes.released.length, 0);
+    assert.match(lateApprovalRes.skipped[0].reasons[0], /解放直前に承認待ちが増えた/);
+
+    extraLabels = {};
+    waitCalls = 0;
+    const lateHandoffRes = await autoCloseCompleted({
+      ...raceIo,
+      readWaits: async () => {
+        waitCalls += 1;
+        if (waitCalls === 3) writeShared(slug, 'handoff.md', HANDOFF, { time: UNWRITTEN });
+        return [];
+      },
+      inspect: async () => CLEAN,
+      dryRun: false,
+      release: async (_slug, { guard }) => { await guard(); },
+    });
+    assert.equal(lateHandoffRes.released.length, 0);
+    assert.match(lateHandoffRes.skipped[0].reasons[0], /解放直前に引き継ぎを使えなくなった/);
   } finally {
     if (prevState === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prevState;
