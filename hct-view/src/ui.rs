@@ -1,14 +1,24 @@
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph};
 
-use crate::app::{App, FilterMode, Modal, PaneFocus, PromptState};
-use crate::protocol::{DetailData, ListItem, ResultData};
-use crate::text::{display_width, fit_text, row_at_offset, wrap_kv, wrap_text};
+use crate::app::{App, FilterMode, Modal, PaneFocus};
+use crate::modal_ui::{render_busy_modal, render_prompt_modal, render_result_modal};
+use crate::protocol::{DetailData, LinkSpan, ListItem, StyledText};
+use crate::text::{display_width, fit_text, wrap_kv, wrap_text};
 
 const SIDE_BY_SIDE_MIN_COLS: u16 = 100;
+const STACKED_MIN_BODY_HEIGHT: u16 = 14;
+
+#[derive(Debug, Clone)]
+pub struct RenderedLink {
+    pub x: u16,
+    pub y: u16,
+    pub text: String,
+    pub url: String,
+}
 
 fn map_color(name: Option<&str>, no_color: bool) -> Option<Color> {
     if no_color {
@@ -25,7 +35,7 @@ fn map_color(name: Option<&str>, no_color: bool) -> Option<Color> {
     }
 }
 
-fn styled(color: Option<&str>, bold: bool, dim: bool, no_color: bool) -> Style {
+pub fn styled(color: Option<&str>, bold: bool, dim: bool, no_color: bool) -> Style {
     let mut style = Style::default();
     if let Some(c) = map_color(color, no_color) {
         style = style.fg(c);
@@ -39,18 +49,58 @@ fn styled(color: Option<&str>, bold: bool, dim: bool, no_color: bool) -> Style {
     style
 }
 
-pub fn render(frame: &mut Frame, app: &mut App) {
+fn tabs_width(app: &App) -> usize {
+    let mut used = 0usize;
+    for (i, tab) in app.snapshot.tabs.iter().enumerate() {
+        if i > 0 {
+            used += 1;
+        }
+        let label = if i == app.tab_index {
+            format!("[{}]", tab.label)
+        } else {
+            format!(" {} ", tab.label)
+        };
+        used += display_width(&label);
+    }
+    used
+}
+
+pub fn render(frame: &mut Frame, app: &mut App) -> Vec<RenderedLink> {
     let area = frame.area();
+    let mut rendered_links = Vec::new();
     if area.width < 10 || area.height < 6 {
         let msg = Paragraph::new(fit_text("画面が小さすぎる", area.width as usize));
         frame.render_widget(msg, area);
-        return;
+        app.actions_visible = false;
+        return rendered_links;
+    }
+
+    let limit_in_tabs = !app.snapshot.limits_text.is_empty()
+        && (area.width as usize).saturating_sub(tabs_width(app) + 2) >= 12;
+
+    let mut effective_alerts: Vec<StyledText> = app.snapshot.alerts.clone();
+    if !app.snapshot.limits_text.is_empty()
+        && !limit_in_tabs
+        && !effective_alerts
+            .iter()
+            .any(|a| a.text == app.snapshot.limits_text)
+    {
+        effective_alerts.push(StyledText {
+            text: app.snapshot.limits_text.clone(),
+            color: Some("red".into()),
+            bold: false,
+            dim: false,
+        });
     }
 
     let has_search_bar =
         app.search_editing || !app.search_query.is_empty() || app.filter_mode != FilterMode::All;
-    let alert_count = app.snapshot.alerts.len().min(2);
-    let has_notice = app.notice.is_some();
+    let alert_count = effective_alerts.len().min(2);
+    let notice_rows = app
+        .notice
+        .as_ref()
+        .map(|n| wrap_text(&n.text, area.width as usize).len().clamp(1, 3))
+        .unwrap_or(0);
 
     let mut constraints = vec![Constraint::Length(1), Constraint::Length(1)];
     if alert_count > 0 {
@@ -59,8 +109,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     if has_search_bar {
         constraints.push(Constraint::Length(1));
     }
-    if has_notice {
-        constraints.push(Constraint::Length(1));
+    if notice_rows > 0 {
+        constraints.push(Constraint::Length(notice_rows as u16));
     }
     constraints.push(Constraint::Min(4));
     constraints.push(Constraint::Length(1));
@@ -74,11 +124,11 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     render_counts(frame, chunks[idx], app);
     idx += 1;
 
-    render_tabs(frame, chunks[idx], app);
+    render_tabs(frame, chunks[idx], app, limit_in_tabs);
     idx += 1;
 
     if alert_count > 0 {
-        render_alerts(frame, chunks[idx], app, alert_count);
+        render_alerts(frame, chunks[idx], &effective_alerts, alert_count, app.no_color);
         idx += 1;
     }
 
@@ -87,8 +137,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         idx += 1;
     }
 
-    if has_notice {
-        render_notice(frame, chunks[idx], app);
+    if notice_rows > 0 {
+        render_notice(frame, chunks[idx], app, notice_rows);
         idx += 1;
     }
 
@@ -105,20 +155,30 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             .constraints([Constraint::Length(left_width), Constraint::Min(30)])
             .split(body_area);
         render_list_pane(frame, panes[0], app);
-        render_detail_pane(frame, panes[1], app);
+        render_detail_pane(frame, panes[1], app, &mut rendered_links);
+    } else if body_area.height < STACKED_MIN_BODY_HEIGHT {
+        if app.focus == PaneFocus::Detail {
+            render_detail_pane(frame, body_area, app, &mut rendered_links);
+        } else {
+            app.actions_visible = false;
+            render_list_pane(frame, body_area, app);
+        }
     } else {
-        let list_height = ((body_area.height as f32) * 0.48).round().max(4.0) as u16;
+        let list_height = ((body_area.height as f32) * 0.45)
+            .round()
+            .clamp(5.0, body_area.height.saturating_sub(6) as f32) as u16;
         let panes = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(list_height), Constraint::Min(4)])
+            .constraints([Constraint::Length(list_height), Constraint::Min(6)])
             .split(body_area);
         render_list_pane(frame, panes[0], app);
-        render_detail_pane(frame, panes[1], app);
+        render_detail_pane(frame, panes[1], app, &mut rendered_links);
     }
 
     render_footer(frame, footer_area, app);
 
     if let Some(modal) = app.modal.clone() {
+        rendered_links.clear();
         match modal {
             Modal::Busy(text) => render_busy_modal(frame, area, &text, app.no_color),
             Modal::Result { data, scroll } => {
@@ -131,6 +191,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             }
         }
     }
+
+    rendered_links
 }
 
 fn render_counts(frame: &mut Frame, area: Rect, app: &App) {
@@ -172,7 +234,7 @@ fn render_counts(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn render_tabs(frame: &mut Frame, area: Rect, app: &App) {
+fn render_tabs(frame: &mut Frame, area: Rect, app: &App, show_limits: bool) {
     let mut spans = Vec::new();
     let mut used = 0usize;
     for (i, tab) in app.snapshot.tabs.iter().enumerate() {
@@ -195,7 +257,7 @@ fn render_tabs(frame: &mut Frame, area: Rect, app: &App) {
         spans.push(Span::styled(label, style));
     }
 
-    if !app.snapshot.limits_text.is_empty() {
+    if show_limits {
         let rem = (area.width as usize).saturating_sub(used + 2);
         if rem >= 12 {
             spans.push(Span::raw("  "));
@@ -209,17 +271,21 @@ fn render_tabs(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn render_alerts(frame: &mut Frame, area: Rect, app: &App, count: usize) {
+fn render_alerts(
+    frame: &mut Frame,
+    area: Rect,
+    alerts: &[StyledText],
+    count: usize,
+    no_color: bool,
+) {
     let limit = area.width as usize;
-    let lines: Vec<Line> = app
-        .snapshot
-        .alerts
+    let lines: Vec<Line> = alerts
         .iter()
         .take(count)
         .map(|a| {
             Line::from(Span::styled(
                 fit_text(&a.text, limit),
-                styled(a.color.as_deref(), a.bold, a.dim, app.no_color),
+                styled(a.color.as_deref(), a.bold, a.dim, no_color),
             ))
         })
         .collect();
@@ -254,13 +320,22 @@ fn render_search_bar(frame: &mut Frame, area: Rect, app: &App) {
         ));
         spans.push(Span::raw(app.search_query.clone()));
         if app.search_editing {
-            spans.push(Span::styled("▏", styled(Some("cyan"), true, false, app.no_color)));
+            spans.push(Span::styled(
+                "▏",
+                styled(Some("cyan"), true, false, app.no_color),
+            ));
         }
+    }
+    if app.snapshot.unmanaged_count > 0 && !app.snapshot.show_unmanaged {
+        spans.push(Span::styled(
+            format!("  未管理 {}件隠蔽中 (u)", app.snapshot.unmanaged_count),
+            styled(None, false, true, app.no_color),
+        ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn render_notice(frame: &mut Frame, area: Rect, app: &App) {
+fn render_notice(frame: &mut Frame, area: Rect, app: &App, max_rows: usize) {
     if let Some(notice) = &app.notice {
         let color = if notice.is_error {
             Some("red")
@@ -269,12 +344,19 @@ fn render_notice(frame: &mut Frame, area: Rect, app: &App) {
         } else {
             Some("yellow")
         };
-        let line = Line::from(Span::styled(
-            fit_text(&notice.text, area.width as usize),
-            styled(color, true, false, app.no_color),
-        ));
-        frame.render_widget(Paragraph::new(line), area);
+        let style = styled(color, true, false, app.no_color);
+        let lines: Vec<Line> = wrap_text(&notice.text, area.width as usize)
+            .into_iter()
+            .take(max_rows)
+            .map(|row| Line::from(Span::styled(row.text, style)))
+            .collect();
+        frame.render_widget(Paragraph::new(lines), area);
     }
+}
+
+struct ListRow {
+    line: Line<'static>,
+    item_index: Option<usize>,
 }
 
 fn render_list_pane(frame: &mut Frame, area: Rect, app: &App) {
@@ -284,13 +366,12 @@ fn render_list_pane(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         styled(None, false, true, app.no_color)
     };
-    let title = format!(
-        " 一覧 ({}) ",
-        app.visible_items()
-            .iter()
-            .filter(|i| i.group != "toggle")
-            .count()
-    );
+    let item_count = app
+        .visible_items()
+        .iter()
+        .filter(|i| i.group != "toggle")
+        .count();
+    let title = format!(" 一覧 ({item_count}) ");
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(border_style)
@@ -310,9 +391,10 @@ fn render_list_pane(frame: &mut Frame, area: Rect, app: &App) {
     let selected_key = app.selected_item().map(|item| item.key.as_str());
     let limit = inner.width as usize;
 
-    let mut rows: Vec<(Line, bool)> = Vec::new();
+    let mut rows: Vec<ListRow> = Vec::new();
     let mut selected_row_start: Option<usize> = None;
     let mut selected_row_end: usize = 0;
+    let mut total_items = 0usize;
 
     for section in &tab.sections {
         let matched: Vec<&ListItem> = section
@@ -325,22 +407,30 @@ fn render_list_pane(frame: &mut Frame, area: Rect, app: &App) {
         }
         if let Some(title) = &section.title {
             if !rows.is_empty() {
-                rows.push((Line::raw(""), false));
+                rows.push(ListRow {
+                    line: Line::raw(""),
+                    item_index: None,
+                });
             }
-            rows.push((
-                Line::from(Span::styled(
+            rows.push(ListRow {
+                line: Line::from(Span::styled(
                     fit_text(title, limit),
                     styled(section.color.as_deref(), !section.dim, section.dim, app.no_color),
                 )),
-                false,
-            ));
+                item_index: None,
+            });
         }
         for item in matched {
+            let item_idx = total_items;
+            total_items += 1;
             let is_selected = selected_key == Some(item.key.as_str());
             let start_idx = rows.len();
             let item_lines = format_list_item(item, is_selected, limit, app.no_color);
             for line in item_lines {
-                rows.push((line, is_selected));
+                rows.push(ListRow {
+                    line,
+                    item_index: Some(item_idx),
+                });
             }
             if is_selected {
                 selected_row_start = Some(start_idx);
@@ -371,7 +461,7 @@ fn render_list_pane(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     let height = inner.height as usize;
-    let scroll = if let Some(sel_start) = selected_row_start {
+    let mut scroll = if let Some(sel_start) = selected_row_start {
         if selected_row_end <= height {
             0
         } else {
@@ -383,13 +473,56 @@ fn render_list_pane(frame: &mut Frame, area: Rect, app: &App) {
         0
     };
 
-    let visible: Vec<Line> = rows
-        .into_iter()
-        .skip(scroll)
-        .take(height)
-        .map(|(line, _)| line)
-        .collect();
-    frame.render_widget(Paragraph::new(visible), inner);
+    let has_above = scroll > 0;
+    let has_below = scroll + height < rows.len();
+    let reserve_top = usize::from(has_above && height >= 3);
+    let reserve_bottom = usize::from(has_below && height >= 3);
+    let body_height = height.saturating_sub(reserve_top + reserve_bottom).max(1);
+
+    if let Some(sel_start) = selected_row_start {
+        if sel_start < scroll {
+            scroll = sel_start;
+        } else if selected_row_end > scroll + body_height {
+            scroll = selected_row_end
+                .saturating_sub(body_height)
+                .min(rows.len().saturating_sub(body_height));
+        }
+    }
+
+    let slice_end = (scroll + body_height).min(rows.len());
+    let first_visible_item = rows[scroll..slice_end]
+        .iter()
+        .filter_map(|r| r.item_index)
+        .min();
+    let last_visible_item = rows[scroll..slice_end]
+        .iter()
+        .filter_map(|r| r.item_index)
+        .max();
+
+    let hidden_above = first_visible_item.unwrap_or(0);
+    let hidden_below = last_visible_item
+        .map(|last| total_items.saturating_sub(last + 1))
+        .unwrap_or(0);
+
+    let mut out_lines = Vec::with_capacity(height);
+    if reserve_top > 0 {
+        let label = format!("↑ {}", hidden_above.max(1));
+        out_lines.push(Line::from(Span::styled(
+            label,
+            styled(None, false, true, app.no_color),
+        )));
+    }
+    for row in rows.into_iter().skip(scroll).take(body_height) {
+        out_lines.push(row.line);
+    }
+    if reserve_bottom > 0 && hidden_below > 0 {
+        let label = format!("↓ {hidden_below}");
+        out_lines.push(Line::from(Span::styled(
+            label,
+            styled(None, false, true, app.no_color),
+        )));
+    }
+    frame.render_widget(Paragraph::new(out_lines), inner);
 }
 
 fn format_list_item(
@@ -519,7 +652,12 @@ fn format_list_item(
     vec![Line::from(line1), Line::from(line2)]
 }
 
-fn render_detail_pane(frame: &mut Frame, area: Rect, app: &App) {
+fn render_detail_pane(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    rendered_links: &mut Vec<RenderedLink>,
+) {
     let is_focused = app.focus == PaneFocus::Detail && app.modal.is_none();
     let border_style = if is_focused {
         styled(Some("cyan"), true, false, app.no_color)
@@ -527,22 +665,24 @@ fn render_detail_pane(frame: &mut Frame, area: Rect, app: &App) {
         styled(None, false, true, app.no_color)
     };
     let title = if is_focused {
-        " 詳細・操作 [操作選択中] "
+        " 詳細・操作 [操作選択中 / Esc で一覧へ] "
     } else {
         " 詳細・次の操作 "
     };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(border_style)
-        .title(title);
+        .title(fit_text(title, area.width.saturating_sub(2) as usize));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     if inner.width < 6 || inner.height < 2 {
+        app.actions_visible = false;
         return;
     }
 
-    let Some(item) = app.selected_item() else {
+    let Some(item) = app.selected_item().cloned() else {
+        app.actions_visible = false;
         let empty = Paragraph::new(Line::from(Span::styled(
             "項目を選ぶと詳細と操作を表示する",
             styled(None, false, true, app.no_color),
@@ -552,6 +692,7 @@ fn render_detail_pane(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let Some(detail) = &item.detail else {
+        app.actions_visible = false;
         let msg = if item.group == "toggle" {
             "Enter または u で未管理セッションの表示を切り替える"
         } else {
@@ -568,13 +709,18 @@ fn render_detail_pane(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let actions_len = detail.actions.len();
+    let max_actions_h = if is_focused {
+        (inner.height / 2).max(3)
+    } else {
+        (inner.height * 2 / 5).max(3)
+    };
     let actions_height = if actions_len == 0 {
         0
     } else {
-        (actions_len as u16 + 1).min((inner.height / 2).max(3))
+        (actions_len as u16 + 1).min(max_actions_h).min(inner.height.saturating_sub(2))
     };
 
-    let (info_area, actions_area) = if actions_height > 0 && inner.height > actions_height + 2 {
+    let (info_area, actions_area) = if actions_height >= 2 && inner.height >= actions_height + 2 {
         let split = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(2), Constraint::Length(actions_height)])
@@ -584,11 +730,34 @@ fn render_detail_pane(frame: &mut Frame, area: Rect, app: &App) {
         (inner, None)
     };
 
-    render_detail_lines(frame, info_area, detail, app.detail_scroll, app.no_color);
+    app.actions_visible = actions_area.is_some();
+
+    render_detail_lines(
+        frame,
+        info_area,
+        detail,
+        app.detail_scroll,
+        app.no_color,
+        app.snapshot.links_enabled,
+        rendered_links,
+    );
 
     if let Some(act_area) = actions_area {
-        render_actions(frame, act_area, detail, app.action_index, is_focused, app.no_color);
+        render_actions(
+            frame,
+            act_area,
+            detail,
+            app.action_index,
+            is_focused,
+            app.no_color,
+        );
     }
+}
+
+struct RenderedDetailRow {
+    line: Line<'static>,
+    raw_text: String,
+    links: Vec<LinkSpan>,
 }
 
 fn render_detail_lines(
@@ -597,76 +766,125 @@ fn render_detail_lines(
     detail: &DetailData,
     scroll: usize,
     no_color: bool,
+    links_enabled: bool,
+    rendered_links: &mut Vec<RenderedLink>,
 ) {
     let limit = area.width as usize;
-    let mut lines: Vec<Line> = Vec::new();
+    let mut rows: Vec<RenderedDetailRow> = Vec::new();
 
     for row in wrap_text(&detail.heading, limit) {
-        lines.push(Line::from(Span::styled(
-            row.text,
-            Style::default().add_modifier(Modifier::BOLD),
-        )));
+        rows.push(RenderedDetailRow {
+            raw_text: row.text.clone(),
+            line: Line::from(Span::styled(
+                row.text,
+                Style::default().add_modifier(Modifier::BOLD),
+            )),
+            links: Vec::new(),
+        });
     }
     if !detail.status_text.is_empty() {
         for row in wrap_text(&detail.status_text, limit) {
-            lines.push(Line::from(Span::styled(
-                row.text,
-                styled(detail.status_color.as_deref(), false, false, no_color),
-            )));
+            rows.push(RenderedDetailRow {
+                raw_text: row.text.clone(),
+                line: Line::from(Span::styled(
+                    row.text,
+                    styled(detail.status_color.as_deref(), false, false, no_color),
+                )),
+                links: Vec::new(),
+            });
         }
     }
 
     for entry in &detail.lines {
         match entry.kind.as_str() {
-            "blank" => lines.push(Line::raw("")),
+            "blank" => rows.push(RenderedDetailRow {
+                line: Line::raw(""),
+                raw_text: String::new(),
+                links: Vec::new(),
+            }),
             "kv" => {
                 let label = entry.label.as_deref().unwrap_or("");
                 for (lbl, val) in wrap_kv(label, &entry.value, limit) {
-                    if let Some(l) = lbl {
-                        lines.push(Line::from(vec![
-                            Span::styled(format!("{l}: "), styled(None, false, true, no_color)),
+                    let (raw_text, line) = if let Some(l) = lbl {
+                        let prefix = format!("{l}: ");
+                        let full = format!("{prefix}{val}");
+                        let line = Line::from(vec![
+                            Span::styled(prefix, styled(None, false, true, no_color)),
                             Span::styled(
                                 val,
                                 styled(entry.color.as_deref(), entry.bold, entry.dim, no_color),
                             ),
-                        ]));
+                        ]);
+                        (full, line)
                     } else {
-                        lines.push(Line::from(Span::styled(
-                            val,
+                        let line = Line::from(Span::styled(
+                            val.clone(),
                             styled(entry.color.as_deref(), entry.bold, entry.dim, no_color),
-                        )));
-                    }
+                        ));
+                        (val, line)
+                    };
+                    rows.push(RenderedDetailRow {
+                        line,
+                        raw_text,
+                        links: entry.links.clone(),
+                    });
                 }
             }
             _ => {
                 for row in wrap_text(&entry.value, limit) {
-                    lines.push(Line::from(Span::styled(
-                        row.text,
-                        styled(entry.color.as_deref(), entry.bold, entry.dim, no_color),
-                    )));
+                    rows.push(RenderedDetailRow {
+                        raw_text: row.text.clone(),
+                        line: Line::from(Span::styled(
+                            row.text,
+                            styled(entry.color.as_deref(), entry.bold, entry.dim, no_color),
+                        )),
+                        links: entry.links.clone(),
+                    });
                 }
             }
         }
     }
 
     let height = area.height as usize;
-    let max_scroll = lines.len().saturating_sub(height);
+    let total = rows.len();
+    let needs_scroll = total > height && height >= 2;
+    let body_height = if needs_scroll { height - 1 } else { height };
+    let max_scroll = total.saturating_sub(body_height);
     let clamped = scroll.min(max_scroll);
 
-    let mut visible: Vec<Line> = lines.into_iter().skip(clamped).take(height).collect();
-    if max_scroll > 0 && height >= 2 {
+    let mut visible: Vec<Line> = Vec::with_capacity(height);
+    for (offset, row) in rows.into_iter().skip(clamped).take(body_height).enumerate() {
+        if links_enabled && !row.links.is_empty() {
+            for link in &row.links {
+                if let Some(byte_pos) = row.raw_text.find(&link.text) {
+                    let col = display_width(&row.raw_text[..byte_pos]) as u16;
+                    let link_w = display_width(&link.text) as u16;
+                    if col + link_w <= area.width {
+                        rendered_links.push(RenderedLink {
+                            x: area.x + col,
+                            y: area.y + offset as u16,
+                            text: link.text.clone(),
+                            url: link.url.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        visible.push(row.line);
+    }
+
+    if needs_scroll {
+        let shown_end = (clamped + visible.len()).min(total);
         let indicator = format!(
             "── スクロール {}-{}/{} 行（Ctrl+D/U）──",
             clamped + 1,
-            (clamped + visible.len()).min(clamped + height),
-            max_scroll + height
+            shown_end,
+            total
         );
-        if let Some(last) = visible.last_mut() {
-            *last = Line::from(Span::styled(
-                fit_text(&indicator, limit),
-                styled(None, false, true, no_color),
-            ));
-        }
+        visible.push(Line::from(Span::styled(
+            fit_text(&indicator, limit),
+            styled(None, false, true, no_color),
+        )));
     }
     frame.render_widget(Paragraph::new(visible), area);
 }
@@ -680,19 +898,37 @@ fn render_actions(
     no_color: bool,
 ) {
     let limit = area.width as usize;
-    let mut lines = Vec::new();
-    let header = fit_text("── 操作（キーで即実行 / Enter で選択）──", limit);
-    lines.push(Line::from(Span::styled(
-        header,
-        styled(if is_focused { Some("cyan") } else { None }, is_focused, !is_focused, no_color),
-    )));
-
+    let total = detail.actions.len();
     let body_rows = area.height.saturating_sub(1) as usize;
     let start = if action_index >= body_rows && body_rows > 0 {
         action_index + 1 - body_rows
     } else {
         0
     };
+    let hidden_above = start;
+    let hidden_below = total.saturating_sub(start + body_rows);
+
+    let mut scroll_hint = String::new();
+    if hidden_above > 0 {
+        scroll_hint.push_str(&format!(" ↑{hidden_above}"));
+    }
+    if hidden_below > 0 {
+        scroll_hint.push_str(&format!(" ↓{hidden_below}"));
+    }
+    let header_text = if scroll_hint.is_empty() {
+        "── 操作（キーで即実行 / Enter で選択）──".to_string()
+    } else {
+        format!("── 操作{scroll_hint} ──")
+    };
+    let mut lines = vec![Line::from(Span::styled(
+        fit_text(&header_text, limit),
+        styled(
+            if is_focused { Some("cyan") } else { None },
+            is_focused,
+            !is_focused,
+            no_color,
+        ),
+    ))];
 
     for (idx, action) in detail
         .actions
@@ -725,7 +961,12 @@ fn render_actions(
         lines.push(Line::from(vec![
             Span::styled(
                 marker,
-                styled(if selected { Some("cyan") } else { None }, selected, false, no_color),
+                styled(
+                    if selected { Some("cyan") } else { None },
+                    selected,
+                    false,
+                    no_color,
+                ),
             ),
             Span::styled(key_badge, styled(Some("yellow"), true, false, no_color)),
             Span::styled(label, label_style),
@@ -739,9 +980,9 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     let text = if app.search_editing {
         "入力: 絞り込み  Enter: 確定  Esc: 解除  Ctrl+C: 終了"
     } else if app.focus == PaneFocus::Detail {
-        "↑↓: 操作を選ぶ  Enter: 実行  PgUp/PgDn: 詳細スクロール  o: 開く  Esc/Tab: 一覧へ  q: 終了"
+        "↑↓: 操作を選ぶ  Enter: 実行  PgUp/PgDn: 詳細スクロール  o: Rex で表示  Esc/Tab: 一覧へ  q: 終了"
     } else {
-        "↑↓/jk: 移動  ←→: タブ  Enter/Tab: 操作  /: 検索  f: 要対応絞込  u: 未管理  o: 開く  q: 終了"
+        "↑↓/jk: 移動  ←→: タブ  Enter/Tab: 操作  /: 検索  f: 要対応絞込  u: 未管理  o: Rex で表示  q: 終了"
     };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
@@ -750,278 +991,4 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
         ))),
         area,
     );
-}
-
-fn centered_rect(area: Rect, width_pct: u16, height_pct: u16) -> Rect {
-    let w = ((area.width as u32 * width_pct as u32) / 100)
-        .clamp(36.min(area.width as u32), area.width as u32) as u16;
-    let h = ((area.height as u32 * height_pct as u32) / 100)
-        .clamp(10.min(area.height as u32), area.height as u32) as u16;
-    let x = area.x + (area.width.saturating_sub(w)) / 2;
-    let y = area.y + (area.height.saturating_sub(h)) / 2;
-    Rect::new(x, y, w, h)
-}
-
-fn render_busy_modal(frame: &mut Frame, area: Rect, text: &str, no_color: bool) {
-    let rect = centered_rect(area, 50, 20);
-    frame.render_widget(Clear, rect);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(styled(Some("cyan"), true, false, no_color))
-        .title(" 処理中 ");
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            fit_text(text, inner.width as usize),
-            Style::default().add_modifier(Modifier::BOLD),
-        ))),
-        inner,
-    );
-}
-
-fn render_result_modal(
-    frame: &mut Frame,
-    area: Rect,
-    result: &ResultData,
-    scroll: usize,
-    no_color: bool,
-) {
-    let rect = centered_rect(area, 80, 65);
-    frame.render_widget(Clear, rect);
-    let border_color = if result.ok { Some("green") } else { Some("red") };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(styled(border_color, true, false, no_color))
-        .title(if result.ok { " 結果 " } else { " 確認が必要 " });
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-
-    if inner.width < 4 || inner.height < 2 {
-        return;
-    }
-
-    let limit = inner.width as usize;
-    let mut lines = Vec::new();
-    for row in wrap_text(&result.title, limit) {
-        lines.push(Line::from(Span::styled(
-            row.text,
-            styled(border_color, true, false, no_color),
-        )));
-    }
-    lines.push(Line::raw(""));
-    for (label, value) in &result.lines {
-        for (lbl, val) in wrap_kv(label, value, limit) {
-            if let Some(l) = lbl {
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{l}: "), styled(None, false, true, no_color)),
-                    Span::raw(val),
-                ]));
-            } else {
-                lines.push(Line::raw(val));
-            }
-        }
-    }
-    if let Some(attach) = &result.attach {
-        for (lbl, val) in wrap_kv("開く", attach, limit) {
-            if let Some(l) = lbl {
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{l}: "), styled(None, false, true, no_color)),
-                    Span::styled(val, styled(Some("cyan"), true, false, no_color)),
-                ]));
-            } else {
-                lines.push(Line::styled(val, styled(Some("cyan"), true, false, no_color)));
-            }
-        }
-    }
-
-    let body_height = inner.height.saturating_sub(2) as usize;
-    let max_scroll = lines.len().saturating_sub(body_height);
-    let clamped = scroll.min(max_scroll);
-    let mut shown: Vec<Line> = lines.into_iter().skip(clamped).take(body_height).collect();
-    shown.push(Line::raw(""));
-    shown.push(Line::from(Span::styled(
-        fit_text("Enter / Esc: 一覧へ戻る  ↑↓: スクロール", limit),
-        styled(None, false, true, no_color),
-    )));
-    frame.render_widget(Paragraph::new(shown), inner);
-}
-
-fn render_prompt_modal(frame: &mut Frame, area: Rect, state: &mut PromptState, no_color: bool) {
-    let rect = centered_rect(area, 86, 82);
-    frame.render_widget(Clear, rect);
-    let is_danger = state.is_close_confirm();
-    let border_color = if is_danger {
-        Some("red")
-    } else if state.confirming {
-        Some("yellow")
-    } else {
-        Some("cyan")
-    };
-    let modal_title = if state.confirming {
-        format!(" {}（{}） ", state.data.title, state.data.confirm_title)
-    } else {
-        format!(" {} ", state.data.title)
-    };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(styled(border_color, true, false, no_color))
-        .title(fit_text(&modal_title, rect.width.saturating_sub(2) as usize));
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-
-    if inner.width < 6 || inner.height < 4 {
-        return;
-    }
-
-    let limit = inner.width as usize;
-    state.editor_width = limit.max(4);
-
-    if state.submitting {
-        let mut lines = vec![Line::from(Span::styled(
-            fit_text(&state.data.sending_label, limit),
-            Style::default().add_modifier(Modifier::BOLD),
-        ))];
-        if !state.data.waiting_hint.is_empty() {
-            for row in wrap_text(&state.data.waiting_hint, limit) {
-                lines.push(Line::from(Span::styled(
-                    row.text,
-                    styled(None, false, true, no_color),
-                )));
-            }
-        }
-        frame.render_widget(Paragraph::new(lines), inner);
-        return;
-    }
-
-    let mut head_lines: Vec<Line> = Vec::new();
-    let max_about_rows = (inner.height as usize / 3).max(2);
-    for (label, value) in &state.data.about {
-        for (lbl, val) in wrap_kv(label, value, limit) {
-            if head_lines.len() >= max_about_rows {
-                break;
-            }
-            if let Some(l) = lbl {
-                head_lines.push(Line::from(vec![
-                    Span::styled(format!("{l}: "), styled(None, false, true, no_color)),
-                    Span::raw(val),
-                ]));
-            } else {
-                head_lines.push(Line::raw(val));
-            }
-        }
-    }
-
-    let mut foot_lines: Vec<Line> = Vec::new();
-    if !state.notice.is_empty() {
-        for row in wrap_text(&state.notice, limit) {
-            foot_lines.push(Line::from(Span::styled(
-                row.text,
-                styled(Some("yellow"), true, false, no_color),
-            )));
-        }
-    }
-    if !state.data.warning.is_empty() {
-        for row in wrap_text(&state.data.warning, limit) {
-            foot_lines.push(Line::from(Span::styled(
-                row.text,
-                styled(Some("yellow"), false, false, no_color),
-            )));
-        }
-    }
-    let key_help = if state.is_close_confirm() {
-        format!("y を 1回だけ押す: {}  ↑↓: 読む  Esc: やめる", state.data.submit_label)
-    } else if state.confirming {
-        if state.is_fixed() {
-            format!("Enter: {}  ↑↓: 読む  Esc: やめる", state.data.submit_label)
-        } else {
-            format!(
-                "Enter: {}  ↑↓: 読む  Esc: 書き直す  Ctrl+C: やめる",
-                state.data.submit_label
-            )
-        }
-    } else {
-        "Enter: 内容を確かめる  Ctrl+J / Shift+Enter: 改行  Esc: やめる".to_string()
-    };
-    foot_lines.push(Line::from(Span::styled(
-        fit_text(&key_help, limit),
-        styled(None, false, true, no_color),
-    )));
-
-    let body_room = (inner.height as usize)
-        .saturating_sub(head_lines.len() + foot_lines.len() + 1)
-        .max(1);
-
-    let shown_text = if state.confirming {
-        state.preview_text()
-    } else {
-        state.text.clone()
-    };
-    let wrapped = wrap_text(&shown_text, limit);
-    let current_row = if state.confirming {
-        0
-    } else {
-        row_at_offset(&wrapped, state.cursor)
-    };
-    let max_scroll = wrapped.len().saturating_sub(body_room);
-    let top = if state.confirming {
-        state.scroll = state.scroll.min(max_scroll);
-        state.scroll
-    } else {
-        current_row
-            .saturating_sub(body_room / 2)
-            .min(max_scroll)
-    };
-
-    let visible_rows = &wrapped[top..(top + body_room).min(wrapped.len())];
-    let range_text = if wrapped.len() > body_room {
-        format!("  {}-{} / {} 行", top + 1, top + visible_rows.len(), wrapped.len())
-    } else {
-        String::new()
-    };
-    let divider = if state.data.count_chars && state.data.max_chars > 0 {
-        format!(
-            "── {} / {} 文字{} ──",
-            state.trimmed().chars().count(),
-            state.data.max_chars,
-            range_text
-        )
-    } else if range_text.is_empty() {
-        "────────────────".to_string()
-    } else {
-        format!("──{} ──", range_text)
-    };
-
-    let mut all_lines = head_lines;
-    let body_start_y = all_lines.len() + 1;
-    all_lines.push(Line::from(Span::styled(
-        fit_text(&divider, limit),
-        styled(None, false, true, no_color),
-    )));
-
-    for row in visible_rows {
-        if shown_text.is_empty() && state.confirming {
-            all_lines.push(Line::from(Span::styled(
-                fit_text(&state.data.empty_label, limit),
-                styled(None, false, true, no_color),
-            )));
-        } else {
-            all_lines.push(Line::raw(row.text.clone()));
-        }
-    }
-    while all_lines.len() + foot_lines.len() < inner.height as usize {
-        all_lines.push(Line::raw(""));
-    }
-    all_lines.extend(foot_lines);
-
-    frame.render_widget(Paragraph::new(all_lines), inner);
-
-    if !state.confirming {
-        let cursor_y = inner.y + (body_start_y + current_row.saturating_sub(top)) as u16;
-        let col = display_width(&state.text[wrapped[current_row].start..state.cursor]);
-        let cursor_x = inner.x + (col as u16).min(inner.width.saturating_sub(1));
-        if cursor_y < inner.y + inner.height {
-            frame.set_cursor_position(Position::new(cursor_x, cursor_y));
-        }
-    }
 }

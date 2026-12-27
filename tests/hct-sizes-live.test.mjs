@@ -27,10 +27,10 @@ test('o works on every tab and in the details, narrow and wide', async () => {
       assert.match(await screen(board), /o: Rex で表示/);
       await open();
       assert.match(await screen(board), new RegExp(`\\[${tab} \\d+\\][^]*❯ [^│\\n]*${row}`));
-      await press(board, 'enter', /❯ 一覧へ戻る[^]*o: Rex で表示/);
+      await press(board, 'enter', /操作選択中[^]*o: Rex で表示/);
       await open();
-      await shows(board, /❯ 一覧へ戻る/);
-      await press(board, 'enter', new RegExp(`\\[${tab} \\d+\\]`));
+      await shows(board, /操作選択中/);
+      await press(board, 'esc', new RegExp(`\\[${tab} \\d+\\]`));
     }
     await press(board, 'ctrl+c', /./).catch(() => {});
   }

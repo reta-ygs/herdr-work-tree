@@ -97,7 +97,7 @@ if [ "$#" -eq 0 ]; then
     "$TESTS/hct-reply.test.mjs" "$TESTS/hct-role.test.mjs" \
     "$TESTS/hct-time.test.mjs" "$TESTS/hct-hyperlinks.test.mjs" \
     "$TESTS/hct-seats.test.mjs" "$TESTS/hct-rex.test.mjs" "$TESTS/hct-view.test.mjs" \
-    "$TESTS/hct-view-ratatui.test.mjs" \
+    "$TESTS/hct-view-ratatui.test.mjs" "$TESTS/hct-view-pty.test.mjs" \
     "$TESTS/hct-question.test.mjs" "$TESTS/hct-closing.test.mjs" "$TESTS/hct-file-report.test.mjs" \
     >"$LOGS/unit" 2>&1 &
   pids=("$!")

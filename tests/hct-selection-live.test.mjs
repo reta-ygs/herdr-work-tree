@@ -28,7 +28,7 @@ test('an open detail does not move to another session that takes the slug', asyn
   const wait = await register('time', '明日 9:00', '--slug', 'pinned', '--then', '見直す', '--resume');
   await openBoard('pins', 80, 24, '--all', inRex);
   await choose('pins', 'pinned');
-  await press('pins', 'enter', new RegExp(`hc attach ${address}[^]*❯ 一覧へ戻る`));
+  await press('pins', 'enter', new RegExp(`hc attach ${address}[^]*操作選択中`));
   await rpc('terminal.kill', { terminal: 'first' });
   await shows('pins', /動作中のセッションなし/);
   await fake('second', 'claude', 'idle');
@@ -36,7 +36,7 @@ test('an open detail does not move to another session that takes the slug', asyn
   await until(async () => (await rpc('terminal.get', { terminal: 'second' })).labels['tree.slug'] === 'pinned', '新しいセッション');
   const seen = calls('session.create').length;
   await press('pins', 'o', /開けるセッションがない[^]*動作中のセッションなし/);
-  await press('pins', 'enter', /Enter: 詳細/);
+  await press('pins', 'esc', /Enter\/Tab: 操作/);
   await shows('pins', /pinned[^]*pinned/);
   assert.match(await screen('pins'), /❯ ◔ pinned[^\n]*\n +セッションなし/);
   await press('pins', 'enter', /動作中のセッションなし/);
@@ -80,10 +80,10 @@ test('a small pane shows the whole command and keeps the list and the keys', asy
   const complete = async () => (await screen('small')).replaceAll(/\s/g, '').includes(whole);
   await openBoard('small', 60, 15);
   await choose('small', 'lead');
-  await press('small', 'o', /hc attach[^]*❯ [^│\n]*lead[^]*Ctrl\+C: 終了/);
+  await press('small', 'o', /hc attach[^]*❯ [^│\n]*lead/);
   await until(complete, '一覧の案内');
-  await press('small', 'enter', /❯ 一覧へ戻る/);
-  await press('small', 'o', /hc attach[^]*❯ 一覧へ戻る[^]*Ctrl\+C: 終了/);
+  await press('small', 'enter', /操作選択中/);
+  await press('small', 'o', /hc attach[^]*操作選択中/);
   await until(complete, '詳細の案内');
   await press('small', 'ctrl+c', /view exit 0/);
 });

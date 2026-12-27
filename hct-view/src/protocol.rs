@@ -17,6 +17,10 @@ pub enum BackendMessage {
     PromptWarning {
         request_id: String,
         warning: String,
+        #[serde(default)]
+        about: Option<Vec<(String, String)>>,
+        #[serde(default)]
+        about_confirm: Option<Vec<(String, String)>>,
     },
     Result {
         result: ResultData,
@@ -64,10 +68,22 @@ pub enum FrontendMessage {
     Quit,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct StateDump {
+    pub tab: String,
+    pub key: String,
+    pub focus: String,
+    pub modal: String,
+    pub revision: u64,
+    pub text: String,
+}
+
 #[allow(dead_code)]
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Snapshot {
     pub revision: u64,
+    #[serde(default)]
+    pub links_enabled: bool,
     #[serde(default)]
     pub counts: Vec<CountItem>,
     #[serde(default)]
@@ -174,6 +190,12 @@ pub struct DetailData {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct LinkSpan {
+    pub text: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct DetailLine {
     pub kind: String,
     pub label: Option<String>,
@@ -184,6 +206,8 @@ pub struct DetailLine {
     pub bold: bool,
     #[serde(default)]
     pub dim: bool,
+    #[serde(default)]
+    pub links: Vec<LinkSpan>,
 }
 
 #[allow(dead_code)]
@@ -218,6 +242,8 @@ pub struct PromptData {
     pub armed_hint: String,
     #[serde(default)]
     pub about: Vec<(String, String)>,
+    #[serde(default)]
+    pub about_confirm: Option<Vec<(String, String)>>,
     #[serde(default)]
     pub warning: String,
     #[serde(default)]

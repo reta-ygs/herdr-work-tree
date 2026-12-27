@@ -3,19 +3,14 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::prompt::{PromptOutcome, PromptState};
 use crate::protocol::{
-    ActionItem, BackendMessage, FrontendMessage, ListItem, PromptData, ResultData, Snapshot,
-    TabData,
+    ActionItem, BackendMessage, FrontendMessage, ListItem, ResultData, Snapshot, StateDump, TabData,
 };
-use crate::text::{
-    display_width, next_grapheme_boundary, prev_grapheme_boundary, row_at_offset, sanitize_text,
-    wrap_text,
-};
+use crate::text::{prev_grapheme_boundary, sanitize_text};
 
-pub const CONFIRM_WAIT: Duration = Duration::from_millis(700);
-pub const PASTE_GAP: Duration = Duration::from_millis(300);
-const MAX_TYPED_CHARS: usize = 100_000;
-const RETURNED_NOTICE: &str = "書き足したため、入力に戻した。もう一度 Enter で確かめる";
+pub const CURSOR_JUMP_GUARD: Duration = Duration::from_millis(700);
+const JUMP_GUARD_NOTICE: &str = "一覧が更新されたため操作を中止した。対象を確認してもう一度押す";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneFocus {
@@ -53,398 +48,6 @@ pub struct Notice {
 }
 
 #[derive(Debug, Clone)]
-pub struct PromptState {
-    pub data: PromptData,
-    pub text: String,
-    pub cursor: usize,
-    pub confirming: bool,
-    pub entered_at: Instant,
-    pub returned_at: Option<Instant>,
-    pub armed_at: Option<Instant>,
-    pub scroll: usize,
-    pub notice: String,
-    pub submitting: bool,
-    pub editor_width: usize,
-}
-
-impl PromptState {
-    pub fn new(data: PromptData, now: Instant) -> Self {
-        let text = sanitize_text(&data.initial_text);
-        let cursor = text.len();
-        let confirming = data.mode != "input";
-        Self {
-            data,
-            text,
-            cursor,
-            confirming,
-            entered_at: now,
-            returned_at: None,
-            armed_at: None,
-            scroll: 0,
-            notice: String::new(),
-            submitting: false,
-            editor_width: 72,
-        }
-    }
-
-    pub fn is_close_confirm(&self) -> bool {
-        self.data.mode == "close_confirm"
-    }
-
-    pub fn is_fixed(&self) -> bool {
-        self.data.mode != "input"
-    }
-
-    pub fn trimmed(&self) -> &str {
-        self.text.trim()
-    }
-
-    pub fn preview_text(&self) -> String {
-        if let Some(fixed) = &self.data.fixed_body {
-            return fixed.clone();
-        }
-        let body = self.trimmed();
-        if let Some(prefix) = &self.data.whole_preview_prefix {
-            if body.is_empty() {
-                prefix.clone()
-            } else {
-                format!("{prefix}\n補足: {body}")
-            }
-        } else {
-            body.to_string()
-        }
-    }
-
-    fn insert(&mut self, added: &str) {
-        let clean = sanitize_text(added);
-        if clean.is_empty() {
-            return;
-        }
-        if self.text.chars().count() + clean.chars().count() > MAX_TYPED_CHARS {
-            self.notice = format!(
-                "長すぎるため、いまの {} 文字は入れていない",
-                clean.chars().count()
-            );
-            return;
-        }
-        self.text.insert_str(self.cursor, &clean);
-        self.cursor += clean.len();
-    }
-
-    fn remove_range(&mut self, from: usize, to: usize) {
-        if from < to && to <= self.text.len() {
-            self.text.replace_range(from..to, "");
-            self.cursor = from;
-        }
-    }
-
-    fn line_start(&self) -> usize {
-        self.text[..self.cursor]
-            .rfind('\n')
-            .map(|idx| idx + 1)
-            .unwrap_or(0)
-    }
-
-    fn line_end(&self) -> usize {
-        self.text[self.cursor..]
-            .find('\n')
-            .map(|rel| self.cursor + rel)
-            .unwrap_or(self.text.len())
-    }
-
-    fn move_vertical(&mut self, delta: isize) {
-        let rows = wrap_text(&self.text, self.editor_width.max(4));
-        let idx = row_at_offset(&rows, self.cursor);
-        let next = idx as isize + delta;
-        if next < 0 || next as usize >= rows.len() {
-            return;
-        }
-        let target = &rows[next as usize];
-        let wanted_col = display_width(&self.text[rows[idx].start..self.cursor]);
-        let mut used = 0;
-        let mut new_offset = target.start;
-        for ch in target.text.chars() {
-            let mut buf = [0u8; 4];
-            let w = display_width(ch.encode_utf8(&mut buf));
-            if used + w > wanted_col {
-                break;
-            }
-            used += w;
-            new_offset += ch.len_utf8();
-        }
-        self.cursor = new_offset.min(self.text.len());
-    }
-
-    pub fn handle_paste(&mut self, pasted: &str, now: Instant) {
-        if self.submitting {
-            return;
-        }
-        if self.is_close_confirm() {
-            self.armed_at = None;
-            self.entered_at = now;
-            self.notice = self.data.locked_hint.clone();
-            return;
-        }
-        if self.is_fixed() {
-            self.entered_at = now;
-            self.notice = self.data.locked_hint.clone();
-            return;
-        }
-        if self.confirming {
-            self.confirming = false;
-            self.returned_at = Some(now);
-            self.notice = RETURNED_NOTICE.to_string();
-        }
-        self.insert(pasted);
-    }
-
-    pub fn handle_key(&mut self, key: KeyEvent, now: Instant) -> Option<PromptOutcome> {
-        if self.submitting {
-            return None;
-        }
-        if key.kind == KeyEventKind::Release {
-            return None;
-        }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            return Some(PromptOutcome::Cancel);
-        }
-        if key.code == KeyCode::Esc {
-            if self.is_close_confirm() {
-                self.armed_at = None;
-                return Some(PromptOutcome::Cancel);
-            }
-            if self.confirming && !self.is_fixed() {
-                self.confirming = false;
-                self.notice.clear();
-                return None;
-            }
-            return Some(PromptOutcome::Cancel);
-        }
-
-        if self.is_close_confirm() {
-            return self.handle_close_confirm_key(key, now);
-        }
-
-        let since = now.saturating_duration_since(self.entered_at);
-        let is_newline_key = (key.code == KeyCode::Char('j')
-            && key.modifiers.contains(KeyModifiers::CONTROL))
-            || (key.code == KeyCode::Enter
-                && (key.modifiers.contains(KeyModifiers::SHIFT)
-                    || key.modifiers.contains(KeyModifiers::ALT)));
-
-        if self.is_fixed() {
-            match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    self.scroll = self.scroll.saturating_sub(1);
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    self.scroll = self.scroll.saturating_add(1);
-                }
-                KeyCode::PageUp => {
-                    self.scroll = self.scroll.saturating_sub(8);
-                }
-                KeyCode::PageDown => {
-                    self.scroll = self.scroll.saturating_add(8);
-                }
-                KeyCode::Enter => {
-                    self.entered_at = now;
-                    if since >= CONFIRM_WAIT {
-                        self.submitting = true;
-                        return Some(PromptOutcome::Submit);
-                    }
-                }
-                KeyCode::Char(_) => {
-                    self.entered_at = now;
-                    self.notice = self.data.locked_hint.clone();
-                }
-                _ => {}
-            }
-            return None;
-        }
-
-        let is_plain_char = matches!(key.code, KeyCode::Char(_))
-            && !key.modifiers.contains(KeyModifiers::CONTROL)
-            && !key.modifiers.contains(KeyModifiers::ALT);
-        let is_split_paste = since < PASTE_GAP;
-
-        if (is_plain_char || is_newline_key) && (self.confirming || is_split_paste) {
-            if self.confirming {
-                self.confirming = false;
-                self.returned_at = Some(now);
-                self.notice = RETURNED_NOTICE.to_string();
-            }
-            if is_split_paste && !self.text.is_empty() && !self.text.ends_with('\n') {
-                self.insert("\n");
-            }
-            if let KeyCode::Char(ch) = key.code {
-                if is_plain_char {
-                    let mut buf = [0u8; 4];
-                    self.insert(ch.encode_utf8(&mut buf));
-                } else {
-                    self.insert("\n");
-                }
-            } else {
-                self.insert("\n");
-            }
-            return None;
-        }
-
-        if self.confirming {
-            match key.code {
-                KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
-                KeyCode::Down => self.scroll = self.scroll.saturating_add(1),
-                KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(8),
-                KeyCode::PageDown => self.scroll = self.scroll.saturating_add(8),
-                KeyCode::Enter => {
-                    self.entered_at = now;
-                    if since >= CONFIRM_WAIT {
-                        self.submitting = true;
-                        return Some(PromptOutcome::Submit);
-                    }
-                }
-                _ => {}
-            }
-            return None;
-        }
-
-        let just_returned = self
-            .returned_at
-            .map(|t| now.saturating_duration_since(t) < CONFIRM_WAIT)
-            .unwrap_or(false);
-        if key.code == KeyCode::Enter && !is_newline_key && just_returned {
-            self.entered_at = now;
-            return None;
-        }
-        if !just_returned {
-            self.notice.clear();
-        }
-
-        if is_newline_key {
-            self.insert("\n");
-            return None;
-        }
-
-        match key.code {
-            KeyCode::Enter => {
-                self.entered_at = now;
-                let char_len = self.trimmed().chars().count();
-                if self.data.max_chars > 0 && char_len > self.data.max_chars {
-                    self.notice = format!(
-                        "長すぎる。あと {} 文字減らす",
-                        char_len - self.data.max_chars
-                    );
-                } else if self.data.required && self.trimmed().is_empty() {
-                    self.notice = "文章を入力する".to_string();
-                } else {
-                    self.confirming = true;
-                    self.scroll = 0;
-                }
-            }
-            KeyCode::Backspace => {
-                let prev = prev_grapheme_boundary(&self.text, self.cursor);
-                self.remove_range(prev, self.cursor);
-            }
-            KeyCode::Delete => {
-                let next = next_grapheme_boundary(&self.text, self.cursor);
-                self.remove_range(self.cursor, next);
-            }
-            KeyCode::Left => {
-                self.cursor = prev_grapheme_boundary(&self.text, self.cursor);
-            }
-            KeyCode::Right => {
-                self.cursor = next_grapheme_boundary(&self.text, self.cursor);
-            }
-            KeyCode::Up => self.move_vertical(-1),
-            KeyCode::Down => self.move_vertical(1),
-            KeyCode::Home => self.cursor = self.line_start(),
-            KeyCode::End => self.cursor = self.line_end(),
-            KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.cursor = self.line_start();
-            }
-            KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.cursor = self.line_end();
-            }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let start = self.line_start();
-                self.remove_range(start, self.cursor);
-            }
-            KeyCode::Char(ch) if is_plain_char => {
-                let mut buf = [0u8; 4];
-                self.insert(ch.encode_utf8(&mut buf));
-            }
-            _ => {}
-        }
-        None
-    }
-
-    fn handle_close_confirm_key(&mut self, key: KeyEvent, now: Instant) -> Option<PromptOutcome> {
-        let since = now.saturating_duration_since(self.entered_at);
-        match key.code {
-            KeyCode::Up => {
-                self.armed_at = None;
-                self.entered_at = now;
-                self.scroll = self.scroll.saturating_sub(1);
-                self.notice.clear();
-            }
-            KeyCode::Down => {
-                self.armed_at = None;
-                self.entered_at = now;
-                self.scroll = self.scroll.saturating_add(1);
-                self.notice.clear();
-            }
-            KeyCode::PageUp => {
-                self.armed_at = None;
-                self.entered_at = now;
-                self.scroll = self.scroll.saturating_sub(8);
-                self.notice.clear();
-            }
-            KeyCode::PageDown => {
-                self.armed_at = None;
-                self.entered_at = now;
-                self.scroll = self.scroll.saturating_add(8);
-                self.notice.clear();
-            }
-            KeyCode::Char('y')
-                if key.modifiers.is_empty()
-                    && key.kind == KeyEventKind::Press
-                    && self.armed_at.is_none()
-                    && since >= CONFIRM_WAIT =>
-            {
-                self.armed_at = Some(now);
-                self.entered_at = now;
-                self.notice = self.data.armed_hint.clone();
-            }
-            _ => {
-                self.armed_at = None;
-                self.entered_at = now;
-                self.notice = self.data.locked_hint.clone();
-            }
-        }
-        None
-    }
-
-    pub fn tick(&mut self, now: Instant) -> Option<PromptOutcome> {
-        if self.submitting {
-            return None;
-        }
-        if let Some(armed_at) = self.armed_at
-            && now.saturating_duration_since(armed_at) >= CONFIRM_WAIT
-        {
-            self.armed_at = None;
-            self.submitting = true;
-            return Some(PromptOutcome::Submit);
-        }
-        None
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptOutcome {
-    Submit,
-    Cancel,
-}
-
-#[derive(Debug, Clone)]
 pub enum Modal {
     Prompt(PromptState),
     Result { data: ResultData, scroll: usize },
@@ -466,6 +69,9 @@ pub struct App {
     pub modal: Option<Modal>,
     pub should_quit: bool,
     pub no_color: bool,
+    pub pending_request: bool,
+    pub cursor_jumped_at: Option<Instant>,
+    pub actions_visible: bool,
     last_reported_selection: Option<(String, String)>,
 }
 
@@ -486,6 +92,9 @@ impl App {
             modal: None,
             should_quit: false,
             no_color,
+            pending_request: false,
+            cursor_jumped_at: None,
+            actions_visible: true,
             last_reported_selection: None,
         }
     }
@@ -557,7 +166,60 @@ impl App {
             .unwrap_or(&[])
     }
 
-    fn reconcile_cursors(&mut self) {
+    pub fn state_dump(&self) -> StateDump {
+        let tab = self.current_tab_id().to_string();
+        let key = self.selected_key().unwrap_or("").to_string();
+        let focus = match self.focus {
+            PaneFocus::List => "list",
+            PaneFocus::Detail => "detail",
+        }
+        .to_string();
+        let modal = match &self.modal {
+            None => "none",
+            Some(Modal::Busy(_)) => "busy",
+            Some(Modal::Result { .. }) => "result",
+            Some(Modal::Prompt(s)) if s.is_close_confirm() => "close_confirm",
+            Some(Modal::Prompt(s)) if s.confirming => "confirm",
+            Some(Modal::Prompt(_)) => "input",
+        }
+        .to_string();
+        let text = if self.focus == PaneFocus::Detail && self.modal.is_none() {
+            self.selected_actions()
+                .iter()
+                .enumerate()
+                .map(|(idx, a)| {
+                    let prefix = if idx == self.action_index { "❯ " } else { "  " };
+                    format!("{prefix}{}", a.label)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            self.visible_items()
+                .into_iter()
+                .map(|item| {
+                    let prefix = if item.key == key { "❯ " } else { "  " };
+                    let icon = if item.icon.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} ", item.icon)
+                    };
+                    format!("{prefix}{}{icon}{} {}", item.lead, item.title, item.subtitle)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        StateDump {
+            tab,
+            key,
+            focus,
+            modal,
+            revision: self.snapshot.revision,
+            text,
+        }
+    }
+
+    fn reconcile_cursors(&mut self, now: Instant, from_snapshot: bool) {
+        let active_tab = self.current_tab_id().to_string();
         let tabs: Vec<(String, Vec<String>)> = self
             .snapshot
             .tabs
@@ -577,6 +239,9 @@ impl App {
             let next_key = match chosen {
                 Some(ref key) if current_keys.contains(key) => Some(key.clone()),
                 Some(ref key) => {
+                    if from_snapshot && tab_id == active_tab {
+                        self.cursor_jumped_at = Some(now);
+                    }
                     let prev_keys = self
                         .last_visible_keys
                         .get(&tab_id)
@@ -620,6 +285,12 @@ impl App {
         }
     }
 
+    fn is_jump_guarded(&self, now: Instant) -> bool {
+        self.cursor_jumped_at
+            .map(|t| now.saturating_duration_since(t) < CURSOR_JUMP_GUARD)
+            .unwrap_or(false)
+    }
+
     pub fn apply_backend(&mut self, msg: BackendMessage, now: Instant) -> Vec<FrontendMessage> {
         let mut out = Vec::new();
         match msg {
@@ -628,10 +299,11 @@ impl App {
                 if self.tab_index >= self.snapshot.tabs.len() {
                     self.tab_index = 0;
                 }
-                self.reconcile_cursors();
+                self.reconcile_cursors(now, true);
                 self.emit_selection_if_changed(&mut out);
             }
             BackendMessage::Notice { text, is_error } => {
+                self.pending_request = false;
                 if matches!(self.modal, Some(Modal::Busy(_))) {
                     self.modal = None;
                 }
@@ -642,19 +314,23 @@ impl App {
                 });
             }
             BackendMessage::Prompt { prompt } => {
+                self.pending_request = false;
                 self.modal = Some(Modal::Prompt(PromptState::new(prompt, now)));
             }
             BackendMessage::PromptWarning {
                 request_id,
                 warning,
+                about,
+                about_confirm,
             } => {
                 if let Some(Modal::Prompt(state)) = &mut self.modal
                     && state.data.request_id == request_id
                 {
-                    state.data.warning = warning;
+                    state.apply_update(warning, about, about_confirm, now);
                 }
             }
             BackendMessage::Result { result } => {
+                self.pending_request = false;
                 if result.ok && result.lines.is_empty() && result.attach.is_none() {
                     self.modal = None;
                     self.focus = PaneFocus::List;
@@ -702,7 +378,8 @@ impl App {
                 } else if self.search_editing {
                     let clean = sanitize_text(&pasted).replace('\n', " ");
                     self.search_query.push_str(&clean);
-                    self.reconcile_cursors();
+                    self.cursor_jumped_at = None;
+                    self.reconcile_cursors(now, false);
                     self.emit_selection_if_changed(&mut out);
                 }
             }
@@ -779,8 +456,12 @@ impl App {
             return;
         }
 
+        if self.pending_request {
+            return;
+        }
+
         if self.search_editing {
-            self.handle_search_key(key, out);
+            self.handle_search_key(key, now, out);
             return;
         }
 
@@ -810,11 +491,13 @@ impl App {
             KeyCode::Char('/') => {
                 self.search_editing = true;
                 self.focus = PaneFocus::List;
+                self.cursor_jumped_at = None;
                 self.notice = None;
             }
             KeyCode::Char('f') => {
                 self.filter_mode = self.filter_mode.next();
-                self.reconcile_cursors();
+                self.cursor_jumped_at = None;
+                self.reconcile_cursors(now, false);
                 self.emit_selection_if_changed(out);
             }
             KeyCode::Char('u') => {
@@ -822,39 +505,43 @@ impl App {
                 out.push(FrontendMessage::ToggleUnmanaged);
             }
             KeyCode::Char('o') => {
-                self.trigger_open(out);
+                self.trigger_open(now, out);
             }
             KeyCode::Tab => {
+                self.cursor_jumped_at = None;
                 self.focus = match self.focus {
                     PaneFocus::List => PaneFocus::Detail,
                     PaneFocus::Detail => PaneFocus::List,
                 };
             }
             KeyCode::BackTab => {
+                self.cursor_jumped_at = None;
                 self.focus = PaneFocus::List;
             }
             KeyCode::Esc => {
+                self.cursor_jumped_at = None;
                 if self.focus == PaneFocus::Detail {
                     self.focus = PaneFocus::List;
                 } else if !self.search_query.is_empty() {
                     self.search_query.clear();
-                    self.reconcile_cursors();
+                    self.reconcile_cursors(now, false);
                     self.emit_selection_if_changed(out);
                 } else if self.filter_mode != FilterMode::All {
                     self.filter_mode = FilterMode::All;
-                    self.reconcile_cursors();
+                    self.reconcile_cursors(now, false);
                     self.emit_selection_if_changed(out);
                 } else {
                     self.notice = None;
                 }
             }
             KeyCode::Left | KeyCode::Char('h') if self.focus == PaneFocus::List => {
-                self.switch_tab(-1, out);
+                self.switch_tab(-1, now, out);
             }
             KeyCode::Right | KeyCode::Char('l') if self.focus == PaneFocus::List => {
-                self.switch_tab(1, out);
+                self.switch_tab(1, now, out);
             }
             KeyCode::Up | KeyCode::Char('k') => {
+                self.cursor_jumped_at = None;
                 if self.focus == PaneFocus::List {
                     self.move_list(-1, out);
                 } else if !self.selected_actions().is_empty() {
@@ -864,6 +551,7 @@ impl App {
                 }
             }
             KeyCode::Down | KeyCode::Char('j') => {
+                self.cursor_jumped_at = None;
                 if self.focus == PaneFocus::List {
                     self.move_list(1, out);
                 } else {
@@ -876,6 +564,7 @@ impl App {
                 }
             }
             KeyCode::PageUp => {
+                self.cursor_jumped_at = None;
                 if self.focus == PaneFocus::List {
                     self.move_list(-10, out);
                 } else {
@@ -883,6 +572,7 @@ impl App {
                 }
             }
             KeyCode::PageDown => {
+                self.cursor_jumped_at = None;
                 if self.focus == PaneFocus::List {
                     self.move_list(10, out);
                 } else {
@@ -890,24 +580,26 @@ impl App {
                 }
             }
             KeyCode::Home | KeyCode::Char('g') if self.focus == PaneFocus::List => {
+                self.cursor_jumped_at = None;
                 self.jump_list(true, out);
             }
             KeyCode::End | KeyCode::Char('G') if self.focus == PaneFocus::List => {
+                self.cursor_jumped_at = None;
                 self.jump_list(false, out);
             }
             KeyCode::Enter => {
-                self.handle_enter(out);
+                self.handle_enter(now, out);
             }
             KeyCode::Char(ch) if key.modifiers.is_empty() => {
                 let mut buf = [0u8; 4];
                 let s = ch.encode_utf8(&mut buf);
-                self.trigger_shortcut(s, out);
+                self.trigger_shortcut(s, now, out);
             }
             _ => {}
         }
     }
 
-    fn handle_search_key(&mut self, key: KeyEvent, out: &mut Vec<FrontendMessage>) {
+    fn handle_search_key(&mut self, key: KeyEvent, now: Instant, out: &mut Vec<FrontendMessage>) {
         match key.code {
             KeyCode::Enter => {
                 self.search_editing = false;
@@ -915,18 +607,18 @@ impl App {
             KeyCode::Esc => {
                 self.search_editing = false;
                 self.search_query.clear();
-                self.reconcile_cursors();
+                self.reconcile_cursors(now, false);
                 self.emit_selection_if_changed(out);
             }
             KeyCode::Backspace => {
                 let prev = prev_grapheme_boundary(&self.search_query, self.search_query.len());
                 self.search_query.truncate(prev);
-                self.reconcile_cursors();
+                self.reconcile_cursors(now, false);
                 self.emit_selection_if_changed(out);
             }
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.search_query.clear();
-                self.reconcile_cursors();
+                self.reconcile_cursors(now, false);
                 self.emit_selection_if_changed(out);
             }
             KeyCode::Char(ch)
@@ -934,22 +626,23 @@ impl App {
                     && !key.modifiers.contains(KeyModifiers::ALT) =>
             {
                 self.search_query.push(ch);
-                self.reconcile_cursors();
+                self.reconcile_cursors(now, false);
                 self.emit_selection_if_changed(out);
             }
             _ => {}
         }
     }
 
-    fn switch_tab(&mut self, delta: isize, out: &mut Vec<FrontendMessage>) {
+    fn switch_tab(&mut self, delta: isize, now: Instant, out: &mut Vec<FrontendMessage>) {
         let len = self.snapshot.tabs.len();
         if len == 0 {
             return;
         }
         let next = (self.tab_index as isize + delta).rem_euclid(len as isize) as usize;
         self.tab_index = next;
+        self.cursor_jumped_at = None;
         self.notice = None;
-        self.reconcile_cursors();
+        self.reconcile_cursors(now, false);
         self.emit_selection_if_changed(out);
     }
 
@@ -995,7 +688,23 @@ impl App {
         }
     }
 
-    fn handle_enter(&mut self, out: &mut Vec<FrontendMessage>) {
+    fn block_if_jumped(&mut self, now: Instant) -> bool {
+        if self.is_jump_guarded(now) {
+            self.cursor_jumped_at = None;
+            self.notice = Some(Notice {
+                text: JUMP_GUARD_NOTICE.to_string(),
+                is_error: false,
+                is_ok: false,
+            });
+            return true;
+        }
+        false
+    }
+
+    fn handle_enter(&mut self, now: Instant, out: &mut Vec<FrontendMessage>) {
+        if self.block_if_jumped(now) {
+            return;
+        }
         let Some(item) = self.selected_item().cloned() else {
             return;
         };
@@ -1005,15 +714,13 @@ impl App {
             return;
         }
         if self.focus == PaneFocus::List {
-            if item
-                .detail
-                .as_ref()
-                .map(|d| !d.actions.is_empty())
-                .unwrap_or(false)
-            {
+            if item.detail.is_some() {
                 self.focus = PaneFocus::Detail;
                 self.action_index = 0;
             }
+            return;
+        }
+        if !self.actions_visible {
             return;
         }
         if let Some(action) = item
@@ -1025,7 +732,10 @@ impl App {
         }
     }
 
-    fn trigger_shortcut(&mut self, shortcut: &str, out: &mut Vec<FrontendMessage>) {
+    fn trigger_shortcut(&mut self, shortcut: &str, now: Instant, out: &mut Vec<FrontendMessage>) {
+        if self.block_if_jumped(now) {
+            return;
+        }
         let Some(item) = self.selected_item().cloned() else {
             return;
         };
@@ -1046,6 +756,7 @@ impl App {
 
     fn send_action(&mut self, item: &ListItem, action: &ActionItem, out: &mut Vec<FrontendMessage>) {
         self.notice = None;
+        self.pending_request = true;
         out.push(FrontendMessage::Action {
             tab: self.current_tab_id().to_string(),
             key: item.key.clone(),
@@ -1057,7 +768,10 @@ impl App {
         });
     }
 
-    fn trigger_open(&mut self, out: &mut Vec<FrontendMessage>) {
+    fn trigger_open(&mut self, now: Instant, out: &mut Vec<FrontendMessage>) {
+        if self.block_if_jumped(now) {
+            return;
+        }
         let Some(item) = self.selected_item().cloned() else {
             return;
         };
@@ -1065,6 +779,7 @@ impl App {
             return;
         }
         self.notice = None;
+        self.pending_request = true;
         out.push(FrontendMessage::Open {
             tab: self.current_tab_id().to_string(),
             key: item.key.clone(),

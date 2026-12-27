@@ -9,6 +9,7 @@ import { createInspector, judgeAll, known } from './closing.mjs';
 import { describeEnding, describeRefusal, endSession, endingPrompt, endingText, prepareEnding } from './end.mjs';
 import { HctError } from './errors.mjs';
 import { attachCommand, currentFolders, follow, readAllSessions, readSession } from './hc.mjs';
+import { supportsLinks } from './hyperlinks.mjs';
 import { buildEntries } from './entries.mjs';
 import { createLookup } from './lookup.mjs';
 import { describeNodes } from './observe.mjs';
@@ -22,6 +23,7 @@ const DEBOUNCE_MS = 150;
 const WAIT_REFRESH_MS = 15_000;
 const LINK_DEBOUNCE_MS = 1_000;
 const LINK_REFRESH_MS = 15_000;
+const GRACEFUL_EXIT_MS = 400;
 const CHILD_EXIT_MS = 1_000;
 const LEAVE_SCREEN = '\u001b[?2004l\u001b[?25h\u001b[0m\u001b[?1049l';
 const CLEAR_STATUS = '\u001b]7501;state=clear\u001b\\';
@@ -83,8 +85,12 @@ async function openTab(item) {
 
 export async function view({ all = false } = {}) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new HctError('hct view は端末で実行する');
+  const runtime = process.env.XDG_RUNTIME_DIR || os.tmpdir();
+  const directory = fs.mkdtempSync(path.join(runtime, 'hct-view-'));
+  const stateFile = process.env.HCT_VIEW_STATE_FILE || path.join(directory, 'state.json');
   const saved = spawnSync('stty', ['-g'], { stdio: ['inherit', 'pipe', 'ignore'], encoding: 'utf8' }).stdout?.trim();
   const self = process.env.HC_TERMINAL_ID || null;
+  const links = supportsLinks(process.stdout);
   const binary = resolveViewBinary();
 
   let terminals = null;
@@ -109,9 +115,10 @@ export async function view({ all = false } = {}) {
   let child = null;
   let ipcIn = null;
   let closing = false;
+  let userQuit = false;
 
   const send = message => {
-    if (closing || !ipcIn || ipcIn.destroyed || !ipcIn.writable) return;
+    if (!ipcIn || ipcIn.destroyed || !ipcIn.writable) return;
     try {
       ipcIn.write(`${JSON.stringify(message)}\n`);
     } catch {}
@@ -121,9 +128,16 @@ export async function view({ all = false } = {}) {
     const current = child;
     if (!current) return;
     send({ type: 'shutdown' });
-    current.kill('SIGTERM');
-    const timer = setTimeout(() => current.kill('SIGKILL'), CHILD_EXIT_MS);
-    current.once('close', () => clearTimeout(timer));
+    const soft = setTimeout(() => {
+      if (child === current) current.kill('SIGTERM');
+    }, GRACEFUL_EXIT_MS);
+    const hard = setTimeout(() => {
+      if (child === current) current.kill('SIGKILL');
+    }, GRACEFUL_EXIT_MS + CHILD_EXIT_MS);
+    current.once('close', () => {
+      clearTimeout(soft);
+      clearTimeout(hard);
+    });
   };
 
   const loadPast = async node => {
@@ -149,14 +163,14 @@ export async function view({ all = false } = {}) {
   };
 
   const redraw = () => {
-    if (closing) return;
+    if (closing || userQuit) return;
     const seats = sessions && describeNodes(sessions);
     const whole = buildBoard({ terminals, waits, checks, facts: terminals && factsOf(terminals), hide: self, seats });
     markClosable(whole, seats);
     const board = showUnmanaged ? whole : hideUnmanaged(whole);
     const entries = buildEntries(board, Date.now(), entryKeys);
     revision += 1;
-    const built = buildSnapshot(board, { revision, now: Date.now(), errors, showUnmanaged, past, entries });
+    const built = buildSnapshot(board, { revision, now: Date.now(), errors, showUnmanaged, past, links, entries });
     targets = built.targets;
     const selectedTarget = selectedKey ? targets.get(selectedKey) : null;
     if (selectedTarget?.node && isUnplanned(selectedTarget.node) && past?.address !== selectedTarget.address) {
@@ -168,6 +182,8 @@ export async function view({ all = false } = {}) {
         type: 'prompt_warning',
         request_id: activePrompt.requestId,
         warning: activePrompt.options.warning?.() ?? '',
+        about: (activePrompt.options.about?.(false) ?? []).map(([label, value]) => [String(label), String(value)]),
+        about_confirm: (activePrompt.options.about?.(true) ?? []).map(([label, value]) => [String(label), String(value)]),
       });
     }
   };
@@ -208,13 +224,17 @@ export async function view({ all = false } = {}) {
   const verifyTarget = msg => {
     const target = targets.get(msg.key);
     if (!target) return null;
-    if (msg.address && target.address !== msg.address) return null;
+    if (msg.address !== undefined && msg.address !== null) {
+      if (target.address !== msg.address) return null;
+    } else if (target.address && msg.revision !== revision) {
+      return null;
+    }
     if (msg.created_ms !== null && msg.created_ms !== undefined && target.node?.created !== msg.created_ms) return null;
     return target;
   };
 
   const handleFrontend = async msg => {
-    if (closing) return;
+    if (closing || userQuit) return;
     switch (msg.type) {
       case 'select': {
         selectedKey = msg.key || '';
@@ -262,6 +282,10 @@ export async function view({ all = false } = {}) {
         }
         if (msg.wait_id && action.item.wait?.id !== msg.wait_id) {
           send({ type: 'notice', text: '対象の待ちが変わったため中止した。一覧を確認する', is_error: true });
+          return;
+        }
+        if (msg.revision !== revision && !msg.wait_id && !msg.address) {
+          send({ type: 'notice', text: '一覧が更新されたため操作を中止した。対象を確認してもう一度選ぶ', is_error: true });
           return;
         }
         const requestId = `req-${++requestSeq}`;
@@ -321,6 +345,7 @@ export async function view({ all = false } = {}) {
         return;
       }
       case 'quit': {
+        userQuit = true;
         stopChild();
         return;
       }
@@ -350,6 +375,7 @@ export async function view({ all = false } = {}) {
     terminalRefresh.stop();
     waitRefresh.stop();
     try { ipcIn?.end(); } catch {}
+    fs.rmSync(directory, { recursive: true, force: true });
     restore();
   };
   const terminate = (code, message = '') => {
@@ -361,7 +387,7 @@ export async function view({ all = false } = {}) {
     if (!child) exit();
     child.once('close', exit);
     stopChild();
-    setTimeout(exit, CHILD_EXIT_MS * 2);
+    setTimeout(exit, GRACEFUL_EXIT_MS + CHILD_EXIT_MS * 2);
   };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => terminate(128 + os.constants.signals[signal]));
@@ -387,7 +413,7 @@ export async function view({ all = false } = {}) {
     interval = setInterval(waitRefresh.soon, WAIT_REFRESH_MS);
     linkInterval = setInterval(linkRefresh.soon, LINK_REFRESH_MS);
 
-    child = spawn(binary, ['--ipc-in-fd', '3', '--ipc-out-fd', '4'], {
+    child = spawn(binary, ['--ipc-in-fd', '3', '--ipc-out-fd', '4', '--state-out', stateFile], {
       stdio: ['inherit', 'inherit', 'inherit', 'pipe', 'pipe'],
     });
     ipcIn = child.stdio[3];
@@ -415,7 +441,7 @@ export async function view({ all = false } = {}) {
       });
     });
     rl.close();
-    if (code !== 0 && !closing) {
+    if (code !== 0 && !closing && !userQuit) {
       throw new HctError(`hct-view が終了した（${signal ?? code}）`);
     }
   } finally {

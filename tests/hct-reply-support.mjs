@@ -20,7 +20,7 @@ export const count = async (name, title) => (await received(name)).split('got:')
 export const review = (title, ...options) => register('review', title, '--slug', 'gate', '--then', `${title}を反映`, ...options);
 
 const GATE = '受付の作業';
-export const LIST = /Enter: 詳細と開き方/;
+export const LIST = /Enter\/Tab: 操作/;
 export const EDITING = /Enter: 内容を確かめる/;
 export const CHECKING = /（送る前の確認）/;
 export const choose = async (label, screenAfter) => {
@@ -29,7 +29,7 @@ export const choose = async (label, screenAfter) => {
 };
 export const open = async (short, title = GATE) => {
   await shows('desk', LIST);
-  await choose(title, /❯ 一覧へ戻る/);
+  await choose(title, /操作選択中/);
   return shows('desk', new RegExp(`hct ok ${short}`));
 };
 export const paste = async (text, pattern) => {

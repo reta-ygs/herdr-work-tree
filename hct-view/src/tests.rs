@@ -4,10 +4,11 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, Ke
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
-use crate::app::{App, CONFIRM_WAIT, FilterMode, Modal, PaneFocus};
+use crate::app::{App, CURSOR_JUMP_GUARD, FilterMode, Modal, PaneFocus};
+use crate::prompt::CONFIRM_WAIT;
 use crate::protocol::{
-    ActionItem, BackendMessage, CountItem, DetailData, DetailLine, FrontendMessage, ListItem,
-    PromptData, ResultData, SectionData, Snapshot, StyledText, TabData,
+    ActionItem, BackendMessage, CountItem, DetailData, DetailLine, FrontendMessage, LinkSpan,
+    ListItem, PromptData, ResultData, SectionData, Snapshot, TabData,
 };
 use crate::text::{display_width, fit_text, wrap_kv, wrap_text};
 use crate::ui;
@@ -32,6 +33,7 @@ fn key_repeat(code: KeyCode) -> Event {
 fn sample_snapshot() -> Snapshot {
     Snapshot {
         revision: 1,
+        links_enabled: true,
         counts: vec![
             CountItem {
                 key: "user".into(),
@@ -61,12 +63,7 @@ fn sample_snapshot() -> Snapshot {
                 dim: false,
             },
         ],
-        alerts: vec![StyledText {
-            text: "利用上限: codex あと 1時間".into(),
-            color: Some("red".into()),
-            bold: false,
-            dim: false,
-        }],
+        alerts: vec![],
         limits_text: "利用上限: codex あと 1時間".into(),
         show_unmanaged: false,
         unmanaged_count: 1,
@@ -112,6 +109,19 @@ fn sample_snapshot() -> Snapshot {
                                             color: None,
                                             bold: false,
                                             dim: false,
+                                            links: vec![],
+                                        },
+                                        DetailLine {
+                                            kind: "kv".into(),
+                                            label: Some("PR".into()),
+                                            value: "acme/shop#41".into(),
+                                            color: None,
+                                            bold: false,
+                                            dim: false,
+                                            links: vec![LinkSpan {
+                                                text: "acme/shop#41".into(),
+                                                url: "https://github.com/acme/shop/pull/41".into(),
+                                            }],
                                         },
                                         DetailLine {
                                             kind: "kv".into(),
@@ -120,6 +130,7 @@ fn sample_snapshot() -> Snapshot {
                                             color: None,
                                             bold: false,
                                             dim: false,
+                                            links: vec![],
                                         },
                                         DetailLine {
                                             kind: "kv".into(),
@@ -128,6 +139,7 @@ fn sample_snapshot() -> Snapshot {
                                             color: None,
                                             bold: false,
                                             dim: false,
+                                            links: vec![],
                                         },
                                     ],
                                     actions: vec![
@@ -156,6 +168,15 @@ fn sample_snapshot() -> Snapshot {
                                             shortcut: Some("r".into()),
                                             wait_id: Some("me/pay/q1".into()),
                                             requires_text: true,
+                                            is_dangerous: false,
+                                        },
+                                        ActionItem {
+                                            id: "x:approve:r2".into(),
+                                            label: "承認する 2/2: 仕様確認".into(),
+                                            kind: "approve".into(),
+                                            shortcut: None,
+                                            wait_id: Some("me/pay/r2".into()),
+                                            requires_text: false,
                                             is_dangerous: false,
                                         },
                                         ActionItem {
@@ -253,11 +274,23 @@ fn sample_snapshot() -> Snapshot {
     }
 }
 
-fn render_to_string(app: &mut App, cols: u16, rows: u16) -> String {
+fn render_with_links(app: &mut App, cols: u16, rows: u16) -> (String, Vec<ui::RenderedLink>) {
     let backend = TestBackend::new(cols, rows);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| ui::render(f, app)).unwrap();
-    crate::buffer_to_string(terminal.backend().buffer(), cols, rows)
+    let mut links = Vec::new();
+    terminal
+        .draw(|f| {
+            links = ui::render(f, app);
+        })
+        .unwrap();
+    (
+        crate::buffer_to_string(terminal.backend().buffer(), cols, rows),
+        links,
+    )
+}
+
+fn render_to_string(app: &mut App, cols: u16, rows: u16) -> String {
+    render_with_links(app, cols, rows).0
 }
 
 #[test]
@@ -275,7 +308,7 @@ fn japanese_wrapping_and_fitting_respect_display_width() {
 }
 
 #[test]
-fn wide_and_narrow_layouts_render_list_and_detail_together() {
+fn wide_narrow_and_tiny_layouts_keep_actions_accessible_and_emit_links() {
     let mut app = App::new(true);
     let now = Instant::now();
     app.apply_backend(
@@ -285,20 +318,160 @@ fn wide_and_narrow_layouts_render_list_and_detail_together() {
         now,
     );
 
-    let wide = render_to_string(&mut app, 130, 30);
+    let (wide, links) = render_with_links(&mut app, 130, 30);
     assert!(wide.contains("あなたの番 2"));
     assert!(wide.contains("❯ ! 決済サービスの二重請求を直す"));
     assert!(wide.contains("[1] 自動再試行する"));
     assert!(wide.contains("止めている作業: web-checkout、stock-sync"));
+    assert!(links.iter().any(|l| l.url == "https://github.com/acme/shop/pull/41"));
 
     let narrow = render_to_string(&mut app, 70, 24);
     assert!(narrow.contains("一覧 (3)"));
     assert!(narrow.contains("詳細・次の操作"));
     assert!(narrow.contains("[1] 自動再試行する"));
+    assert!(narrow.contains("利用上限: codex あと 1時間"));
+
+    let tiny_list = render_to_string(&mut app, 60, 15);
+    assert!(tiny_list.contains("一覧 (3)"));
+    assert!(!app.actions_visible);
+    app.handle_event(key(KeyCode::Enter), now);
+    assert_eq!(app.focus, PaneFocus::Detail);
+    let tiny_detail = render_to_string(&mut app, 60, 15);
+    assert!(app.actions_visible);
+    assert!(tiny_detail.contains("[1] 自動再試行する"));
+    assert!(tiny_detail.contains("決済 API がタイムアウト"));
 }
 
 #[test]
-fn search_and_actionable_filter_preserve_list_navigation() {
+fn detail_scroll_reaches_final_line_without_overwriting_it() {
+    let mut app = App::new(true);
+    let now = Instant::now();
+    let mut snap = sample_snapshot();
+    snap.tabs[0].sections[0].items[0].detail.as_mut().unwrap().lines.push(DetailLine {
+        kind: "kv".into(),
+        label: Some("最終確認".into()),
+        value: "FINAL_MARKER_LINE".into(),
+        color: None,
+        bold: false,
+        dim: false,
+        links: vec![],
+    });
+    app.apply_backend(BackendMessage::Snapshot { snapshot: snap }, now);
+    app.detail_scroll = 999;
+    let out = render_to_string(&mut app, 110, 16);
+    assert!(out.contains("FINAL_MARKER_LINE"));
+    assert!(out.contains("スクロール"));
+}
+
+#[test]
+fn immediate_typing_after_prompt_open_never_inserts_spurious_newlines() {
+    let mut app = App::new(false);
+    let t0 = Instant::now();
+    app.apply_backend(
+        BackendMessage::Prompt {
+            prompt: PromptData {
+                request_id: "req-fast".into(),
+                mode: "input".into(),
+                title: "文章で答える".into(),
+                confirm_title: "送る前の確認".into(),
+                submit_label: "送る".into(),
+                sending_label: "送信中…".into(),
+                waiting_hint: String::new(),
+                empty_label: "（文章なし）".into(),
+                locked_hint: String::new(),
+                armed_hint: String::new(),
+                about: vec![("宛先".into(), "pay-api（t2）".into())],
+                about_confirm: None,
+                warning: String::new(),
+                initial_text: String::new(),
+                whole_preview_prefix: None,
+                fixed_body: None,
+                required: true,
+                max_chars: 100,
+                count_chars: true,
+            },
+        },
+        t0,
+    );
+
+    app.handle_event(key(KeyCode::Char('a')), t0 + Duration::from_millis(20));
+    app.handle_event(key(KeyCode::Char('b')), t0 + Duration::from_millis(50));
+    app.handle_event(key(KeyCode::Char('c')), t0 + Duration::from_millis(80));
+    let Modal::Prompt(state) = app.modal.as_ref().unwrap() else {
+        panic!("expected prompt");
+    };
+    assert_eq!(state.text, "abc");
+}
+
+#[test]
+fn cursor_jump_guard_blocks_accidental_action_on_neighbour_after_disappearance() {
+    let mut app = App::new(false);
+    let t0 = Instant::now();
+    app.apply_backend(
+        BackendMessage::Snapshot {
+            snapshot: sample_snapshot(),
+        },
+        t0,
+    );
+    assert_eq!(app.selected_key(), Some("e:session:pay-api"));
+
+    let mut updated = sample_snapshot();
+    updated.revision = 2;
+    updated.tabs[0].sections[0].items.remove(0);
+    app.apply_backend(
+        BackendMessage::Snapshot { snapshot: updated },
+        t0 + Duration::from_millis(100),
+    );
+    assert_eq!(app.selected_key(), Some("e:session:return-rules"));
+
+    let blocked = app.handle_event(key(KeyCode::Char('o')), t0 + Duration::from_millis(150));
+    assert!(blocked.is_empty());
+    assert!(app.notice.as_ref().unwrap().text.contains("一覧が更新されたため操作を中止"));
+
+    let allowed = app.handle_event(
+        key(KeyCode::Char('o')),
+        t0 + Duration::from_millis(100) + CURSOR_JUMP_GUARD,
+    );
+    assert_eq!(allowed.len(), 1);
+    assert!(matches!(allowed[0], FrontendMessage::Open { ref key, .. } if key == "e:session:return-rules"));
+}
+
+#[test]
+fn multi_wait_second_action_can_be_invoked_via_detail_focus_and_pending_locks_input() {
+    let mut app = App::new(false);
+    let t0 = Instant::now();
+    app.apply_backend(
+        BackendMessage::Snapshot {
+            snapshot: sample_snapshot(),
+        },
+        t0,
+    );
+    render_to_string(&mut app, 130, 30);
+
+    app.handle_event(key(KeyCode::Tab), t0);
+    assert_eq!(app.focus, PaneFocus::Detail);
+    app.handle_event(key(KeyCode::Down), t0);
+    app.handle_event(key(KeyCode::Down), t0);
+    app.handle_event(key(KeyCode::Down), t0);
+    let out = app.handle_event(key(KeyCode::Enter), t0);
+    assert_eq!(
+        out,
+        vec![FrontendMessage::Action {
+            tab: "work".into(),
+            key: "e:session:pay-api".into(),
+            action_id: "x:approve:r2".into(),
+            address: Some("t2".into()),
+            created_ms: Some(1000),
+            wait_id: Some("me/pay/r2".into()),
+            revision: 1,
+        }]
+    );
+    assert!(app.pending_request);
+    assert!(app.handle_event(key(KeyCode::Char('x')), t0).is_empty());
+}
+
+#[test]
+fn search_and_actionable_filter_show_hidden_unmanaged_hint() {
     let mut app = App::new(false);
     let now = Instant::now();
     app.apply_backend(
@@ -311,6 +484,8 @@ fn search_and_actionable_filter_preserve_list_navigation() {
     app.handle_event(key(KeyCode::Char('f')), now);
     assert_eq!(app.filter_mode, FilterMode::Actionable);
     assert_eq!(app.visible_items().len(), 2);
+    let screen = render_to_string(&mut app, 110, 24);
+    assert!(screen.contains("未管理 1件隠蔽中 (u)"));
 
     app.handle_event(key(KeyCode::Char('/')), now);
     app.handle_event(key(KeyCode::Char('返')), now);
@@ -333,30 +508,6 @@ fn search_and_actionable_filter_preserve_list_navigation() {
             revision: 1,
         }]
     );
-
-    app.handle_event(key(KeyCode::Esc), now);
-    assert!(app.search_query.is_empty());
-    assert_eq!(app.visible_items().len(), 2);
-}
-
-#[test]
-fn selection_stays_on_item_or_moves_to_neighbour_on_refresh() {
-    let mut app = App::new(false);
-    let now = Instant::now();
-    app.apply_backend(
-        BackendMessage::Snapshot {
-            snapshot: sample_snapshot(),
-        },
-        now,
-    );
-    app.handle_event(key(KeyCode::Down), now);
-    assert_eq!(app.selected_key(), Some("e:session:return-rules"));
-
-    let mut updated = sample_snapshot();
-    updated.revision = 2;
-    updated.tabs[0].sections[0].items.remove(1);
-    app.apply_backend(BackendMessage::Snapshot { snapshot: updated }, now);
-    assert_eq!(app.selected_key(), Some("e:session:mobile"));
 }
 
 #[test]
@@ -377,6 +528,7 @@ fn prompt_input_enforces_required_cooldown_and_paste_return() {
                 locked_hint: String::new(),
                 armed_hint: String::new(),
                 about: vec![("宛先".into(), "return-rules（t4）".into())],
+                about_confirm: None,
                 warning: String::new(),
                 initial_text: String::new(),
                 whole_preview_prefix: None,
@@ -397,7 +549,7 @@ fn prompt_input_enforces_required_cooldown_and_paste_return() {
     assert!(!state.confirming);
     assert_eq!(state.notice, "文章を入力する");
 
-    let t1 = t0 + Duration::from_secs(2);
+    let t1 = t0 + Duration::from_millis(1050);
     app.handle_event(key(KeyCode::Char('直')), t1);
     app.handle_event(key(KeyCode::Char('す')), t1 + Duration::from_millis(10));
     app.handle_event(
@@ -432,7 +584,7 @@ fn prompt_input_enforces_required_cooldown_and_paste_return() {
 }
 
 #[test]
-fn close_confirm_only_accepts_single_unpasted_y_after_cooldown_and_settle() {
+fn close_confirm_disarms_when_warning_changes_and_requires_single_y() {
     let mut app = App::new(false);
     let t0 = Instant::now();
     app.apply_backend(
@@ -449,7 +601,8 @@ fn close_confirm_only_accepts_single_unpasted_y_after_cooldown_and_settle() {
                 locked_hint: "閉じるなら、少し待ってから y を 1回だけ押す".into(),
                 armed_hint: "y を受け付けた。まもなく閉じる。Esc でやめられる".into(),
                 about: vec![("対象".into(), "pay-api（t2）".into())],
-                warning: String::new(),
+                about_confirm: None,
+                warning: "初期警告".into(),
                 initial_text: String::new(),
                 whole_preview_prefix: None,
                 fixed_body: Some("残っているものはない".into()),
@@ -467,8 +620,20 @@ fn close_confirm_only_accepts_single_unpasted_y_after_cooldown_and_settle() {
 
     let t4 = t0 + Duration::from_secs(4);
     assert!(app.handle_event(key(KeyCode::Char('y')), t4).is_empty());
-    assert!(app.tick(t4 + Duration::from_millis(300)).is_empty());
-    let out = app.tick(t4 + CONFIRM_WAIT);
+    app.apply_backend(
+        BackendMessage::PromptWarning {
+            request_id: "close-1".into(),
+            warning: "エージェントが作業中になったため、閉じられない".into(),
+            about: None,
+            about_confirm: None,
+        },
+        t4 + Duration::from_millis(200),
+    );
+    assert!(app.tick(t4 + Duration::from_secs(2)).is_empty());
+
+    let t5 = t4 + Duration::from_secs(3);
+    assert!(app.handle_event(key(KeyCode::Char('y')), t5).is_empty());
+    let out = app.tick(t5 + CONFIRM_WAIT);
     assert_eq!(
         out,
         vec![FrontendMessage::PromptSubmit {
@@ -514,4 +679,57 @@ fn quick_ok_result_shows_banner_without_modal_while_error_shows_modal() {
     app.handle_event(key(KeyCode::Enter), now);
     assert!(app.modal.is_none());
     assert_eq!(app.focus, PaneFocus::List);
+}
+
+#[test]
+fn narrow_notice_wraps_full_attach_command() {
+    let mut app = App::new(true);
+    let now = Instant::now();
+    app.apply_backend(
+        BackendMessage::Snapshot {
+            snapshot: sample_snapshot(),
+        },
+        now,
+    );
+    app.apply_backend(
+        BackendMessage::Notice {
+            text: "hc attach t2 を別のペインで実行する（既定ではない hc に接続している）".into(),
+            is_error: false,
+        },
+        now,
+    );
+    let out = render_to_string(&mut app, 60, 15);
+    let compact: String = out.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(compact.contains("hcattacht2を別のペインで実行する（既定ではないhcに接続している）"));
+}
+
+#[test]
+fn list_shows_scroll_indicators_when_items_overflow() {
+    let mut app = App::new(true);
+    let now = Instant::now();
+    let mut snap = sample_snapshot();
+    for i in 0..8 {
+        snap.tabs[0].sections[0].items.push(ListItem {
+            key: format!("e:session:extra-{i}"),
+            group: "user".into(),
+            icon: "!".into(),
+            color: Some("magenta".into()),
+            lead: String::new(),
+            title: format!("追加作業 {i}"),
+            subtitle: format!("extra-{i} · codex"),
+            reason: "確認待ち".into(),
+            problem: String::new(),
+            more: String::new(),
+            right_tags: vec![],
+            search_text: String::new(),
+            is_actionable: true,
+            can_open: false,
+            address: None,
+            created_ms: None,
+            detail: None,
+        });
+    }
+    app.apply_backend(BackendMessage::Snapshot { snapshot: snap }, now);
+    let top_screen = render_to_string(&mut app, 110, 16);
+    assert!(top_screen.contains("↓ "));
 }

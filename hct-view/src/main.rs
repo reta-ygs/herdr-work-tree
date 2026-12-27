@@ -1,16 +1,19 @@
 mod app;
+mod modal_ui;
+mod prompt;
 mod protocol;
 mod text;
 mod ui;
 
 use std::env;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::FromRawFd;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -21,6 +24,7 @@ use ratatui::backend::{CrosstermBackend, TestBackend};
 
 use crate::app::App;
 use crate::protocol::{BackendMessage, FrontendMessage, Snapshot};
+use crate::ui::RenderedLink;
 
 enum LoopEvent {
     Backend(BackendMessage),
@@ -53,6 +57,7 @@ struct Args {
     ipc_in_fd: Option<i32>,
     ipc_out_fd: Option<i32>,
     snapshot_path: Option<String>,
+    state_out: Option<String>,
     dump_size: Option<(u16, u16)>,
 }
 
@@ -61,6 +66,7 @@ fn parse_args() -> Result<Args, String> {
         ipc_in_fd: None,
         ipc_out_fd: None,
         snapshot_path: None,
+        state_out: env::var("HCT_VIEW_STATE_FILE").ok().filter(|s| !s.is_empty()),
         dump_size: None,
     };
     let mut it = env::args().skip(1);
@@ -76,6 +82,9 @@ fn parse_args() -> Result<Args, String> {
             }
             "--snapshot" => {
                 args.snapshot_path = Some(it.next().ok_or("--snapshot requires a path")?);
+            }
+            "--state-out" => {
+                args.state_out = Some(it.next().ok_or("--state-out requires a path")?);
             }
             "--dump" => {
                 let v = it.next().ok_or("--dump requires COLSxROWS")?;
@@ -112,8 +121,40 @@ fn render_dump(snapshot: Snapshot, cols: u16, rows: u16, no_color: bool) -> Stri
     let mut terminal = Terminal::new(backend).unwrap();
     let mut app = App::new(no_color);
     app.apply_backend(BackendMessage::Snapshot { snapshot }, Instant::now());
-    terminal.draw(|frame| ui::render(frame, &mut app)).unwrap();
+    terminal.draw(|frame| {
+        ui::render(frame, &mut app);
+    }).unwrap();
     buffer_to_string(terminal.backend().buffer(), cols, rows)
+}
+
+fn write_osc8_links(links: &[RenderedLink]) {
+    if links.is_empty() {
+        return;
+    }
+    let mut stdout = io::stdout();
+    let _ = execute!(stdout, Hide);
+    for link in links {
+        let _ = execute!(stdout, MoveTo(link.x, link.y));
+        let _ = write!(stdout, "\x1b]8;;{}\x07{}\x1b]8;;\x07", link.url, link.text);
+    }
+    let _ = execute!(stdout, Show);
+    let _ = stdout.flush();
+}
+
+fn write_state(path: Option<&str>, app: &App, last: &mut String) {
+    let Some(target) = path else {
+        return;
+    };
+    let Ok(serialized) = serde_json::to_string(&app.state_dump()) else {
+        return;
+    };
+    if serialized == *last {
+        return;
+    }
+    let tmp = format!("{target}.tmp");
+    if fs::write(&tmp, &serialized).is_ok() && fs::rename(&tmp, target).is_ok() {
+        *last = serialized;
+    }
 }
 
 fn send_messages(writer: &mut Option<File>, messages: &[FrontendMessage]) {
@@ -143,7 +184,7 @@ fn main() {
             eprintln!("hct-view: --dump requires --snapshot");
             std::process::exit(2);
         };
-        let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        let raw = fs::read_to_string(&path).unwrap_or_else(|e| {
             eprintln!("hct-view: {e}");
             std::process::exit(1);
         });
@@ -199,10 +240,10 @@ fn main() {
                         if text.trim().is_empty() {
                             continue;
                         }
-                        if let Ok(msg) = serde_json::from_str::<BackendMessage>(&text) {
-                            if tx_ipc.send(LoopEvent::Backend(msg)).is_err() {
-                                break;
-                            }
+                        if let Ok(msg) = serde_json::from_str::<BackendMessage>(&text)
+                            && tx_ipc.send(LoopEvent::Backend(msg)).is_err()
+                        {
+                            break;
                         }
                     }
                     Err(_) => break,
@@ -228,7 +269,7 @@ fn main() {
 
     let mut app = App::new(no_color);
     if let Some(path) = args.snapshot_path
-        && let Ok(raw) = std::fs::read_to_string(&path)
+        && let Ok(raw) = fs::read_to_string(&path)
         && let Ok(snapshot) = serde_json::from_str::<Snapshot>(&raw)
     {
         let msgs = app.apply_backend(BackendMessage::Snapshot { snapshot }, Instant::now());
@@ -236,11 +277,21 @@ fn main() {
     }
 
     let _ = terminal.clear();
+    let mut last_state = String::new();
 
     while !app.should_quit {
-        if terminal.draw(|frame| ui::render(frame, &mut app)).is_err() {
+        let mut links = Vec::new();
+        if terminal
+            .draw(|frame| {
+                links = ui::render(frame, &mut app);
+            })
+            .is_err()
+        {
             break;
         }
+        write_osc8_links(&links);
+        write_state(args.state_out.as_deref(), &app, &mut last_state);
+
         match rx.recv_timeout(Duration::from_millis(80)) {
             Ok(LoopEvent::Backend(msg)) => {
                 let out = app.apply_backend(msg, Instant::now());

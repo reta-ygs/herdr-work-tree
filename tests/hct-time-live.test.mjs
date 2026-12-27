@@ -297,7 +297,7 @@ test('the board links references, pipes and the switch keep them out', async () 
   await openBoard('plain', 110, 30, '--all', argv => record(plain)(['env', 'HCT_HYPERLINKS=0', ...argv]));
   const seen = {};
   for (const name of ['linked', 'plain']) {
-    await shows(name, /←→: 作業/);
+    await shows(name, /←→: タブ/);
     await moveTo(name, /❯ ◔ gate/, { stableList: true });
     seen[name] = await shows(name, /対象: pr:acme\/api#9/);
     await moveTo(name, /❯ \S lead/, { stableList: true });

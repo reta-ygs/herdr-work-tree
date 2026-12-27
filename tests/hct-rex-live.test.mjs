@@ -13,20 +13,19 @@ test('o opens the session in a tab, focuses it the next time and keeps the board
   await shows('tabs', /o: Rex で表示/);
   await choose('tabs', 'lead');
   assert.match(await press('tabs', 'o', /タブ「.*」を開いて移動した/, 45_000), /❯ [^│\n]*lead/);
-  await press('tabs', 'enter', /❯ 一覧へ戻る/);
+  await press('tabs', 'enter', /操作選択中/);
   await press('tabs', 'o', /タブ「.*」へ移動した/);
   assert.equal(calls('session.create').length, 1);
   assert.deepEqual(calls('session.create')[0][1].initial_windows[0].layout.block.options.command, [path.join(gh, 'hc-rex-attach'), address]);
   assert.equal(calls('client.perform').length, 2);
   assert.deepEqual(processes(/hc attach/), []);
 
-  await press('tabs', 'enter', /Enter: 操作を選ぶ/);
+  await press('tabs', 'esc', /Enter\/Tab: 操作/);
   await choose('tabs', 'quiet');
-  await press('tabs', 'enter', /❯ 一覧へ戻る/);
+  await press('tabs', 'enter', /操作選択中/);
   await rpc('terminal.kill', { terminal: 'quiet' });
   await until(async () => (await rpc('terminal.get', { terminal: 'quiet' }).catch(() => ({}))).state !== 'live', 'quiet の終了');
-  await shows('tabs', /一覧にもうない/);
-  await press('tabs', 'o', /終了している|確認できない|開けるセッションがない/);
+  await press('tabs', 'o', /一覧が更新された|終了している|確認できない|開けるセッションがない/);
   assert.equal(calls('session.create').length, 1);
   await press('tabs', 'ctrl+c', /./).catch(() => {});
 });
@@ -62,7 +61,7 @@ test('o never opens the entry of the tab that was just left', async () => {
   const question = /: (\S+)\n/.exec(await succeed('ask', '先に進めてよいですか？', '--slug', 'coord'))[1];
   await openBoard('hasty');
   await choose('hasty', 'lead');
-  const signal = name => { for (const pid of processes(/node.*rex-json-render.* --watch/)) process.kill(Number(pid), name); };
+  const signal = name => { for (const pid of processes(/hct-view.*--state-out/)) process.kill(Number(pid), name); };
   signal('SIGSTOP');
   await keys('hasty', 'right', 'o');
   signal('SIGCONT');

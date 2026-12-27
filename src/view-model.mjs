@@ -1,6 +1,7 @@
 import { chainLines } from './dependencies.mjs';
 import { GROUPS, awaitedDetail, buildEntries, countEntries, endedText, isQuestionTarget, nodeEntry, questionGroups, reasonOf } from './entries.mjs';
 import { attachCommand } from './hc.mjs';
+import { trustedUrl } from './hyperlinks.mjs';
 import { KINDS } from './kinds.mjs';
 import { HC_UNAVAILABLE, SESSIONS_UNAVAILABLE, TOGGLE_UNMANAGED, WAITS_UNAVAILABLE, approvalsText, edgeText, lostText, partyName, treeLines, unknownDependencies, unmanagedText } from './layout.mjs';
 import { limitName, limitText } from './limits.mjs';
@@ -31,10 +32,15 @@ const TODO = {
   stopped: ({ closing }) => (closing?.isCandidate ? '閉じてよいか確かめて、「閉じる」を選ぶ' : '続きを頼むか、待ちを登録させるか、閉じるかを決める'),
 };
 
-const kv = (label, value, extra = {}) => ({ kind: 'kv', label, value: String(value), color: extra.color ?? null, bold: Boolean(extra.bold), dim: Boolean(extra.dim) });
-const noteLine = (value, extra = {}) => ({ kind: 'note', label: null, value: String(value), color: extra.color ?? null, bold: Boolean(extra.bold), dim: Boolean(extra.dim) });
-const hintLine = value => ({ kind: 'hint', label: null, value: String(value), color: null, bold: false, dim: true });
-const blankLine = () => ({ kind: 'blank', label: null, value: '', color: null, bold: false, dim: false });
+const kv = (label, value, extra = {}) => ({ kind: 'kv', label, value: String(value), color: extra.color ?? null, bold: Boolean(extra.bold), dim: Boolean(extra.dim), links: extra.links ?? [] });
+const noteLine = (value, extra = {}) => ({ kind: 'note', label: null, value: String(value), color: extra.color ?? null, bold: Boolean(extra.bold), dim: Boolean(extra.dim), links: extra.links ?? [] });
+const hintLine = value => ({ kind: 'hint', label: null, value: String(value), color: null, bold: false, dim: true, links: [] });
+const blankLine = () => ({ kind: 'blank', label: null, value: '', color: null, bold: false, dim: false, links: [] });
+
+function linkSpan(text, url) {
+  const safe = trustedUrl(url);
+  return safe && text ? [{ text: String(text), url: safe }] : [];
+}
 
 const named = ({ name, plainTitle, title = plainTitle }) => (title && title !== name ? `${title}（${name}）` : name);
 const several = list => `${list.slice(0, MAX_RELATIVES).join('、')}${list.length > MAX_RELATIVES ? `、ほか ${list.length - MAX_RELATIVES}件` : ''}`;
@@ -208,8 +214,13 @@ export function buildDetailData(target, { now = Date.now(), past = null, depende
       if (deliveryText) mainLines.push(kv(deliveryLabel(wait), deliveryText, { color: undelivered ? 'red' : null }));
     }
     if ((wait.blockers ?? []).length > 0) mainLines.push(kv('相手', several(wait.blockers.map(named))));
-    if (!isTime && !wait.question && !wait.ref.startsWith('review:') && !asked) mainLines.push(kv('対象', wait.ref));
-    if (wait.url || wait.link) mainLines.push(kv('URL', wait.url || wait.link));
+    if (!isTime && !wait.question && !wait.ref.startsWith('review:') && !asked) {
+      mainLines.push(kv('対象', wait.ref, { links: linkSpan(wait.ref, wait.link ?? wait.url) }));
+    }
+    if (wait.url || wait.link) {
+      const targetUrl = wait.url || wait.link;
+      mainLines.push(kv('URL', targetUrl, { links: linkSpan(targetUrl, targetUrl) }));
+    }
     if (wait.check) mainLines.push(kv('自動確認', wait.check.notice || (wait.check.checked ? '終わっていない' : 'まだ確認していない')));
     if (!node && name) {
       mainLines.push(kv('ノード', `${name}（${wait.owner ? '別の所有者の待ち' : wait.away === 'unpinned' ? '宛先のセッションが決まっていない' : '動作中のセッションなし'}）`));
@@ -238,8 +249,18 @@ export function buildDetailData(target, { now = Date.now(), past = null, depende
   pushSection(mainLines);
 
   const relLines = [];
+  const seenUrls = new Set(waits.flatMap(({ wait }) => [wait.url, wait.link]).filter(Boolean));
+  const extraUrls = [];
   if (node) {
-    for (const { label, value } of linkLines(node, value => value)) relLines.push(kv(label, value));
+    for (const { label, value, links } of collectLinkLines(node)) {
+      relLines.push(kv(label, value, { links }));
+      for (const item of links) {
+        if (!seenUrls.has(item.url)) {
+          seenUrls.add(item.url);
+          extraUrls.push(item.url);
+        }
+      }
+    }
   }
   const holds = target.holds ?? [];
   if (holds.length > 0) relLines.push(kv('止めている作業', several(holds.map(named))));
@@ -267,7 +288,10 @@ export function buildDetailData(target, { now = Date.now(), past = null, depende
     }
   }
   const link = node ? firstUrl(node) : '';
-  if (link && !waits.some(({ wait }) => [wait.url, wait.link].includes(link))) sessionLines.push(kv('URL', link));
+  if (link && !seenUrls.has(link)) extraUrls.push(link);
+  for (const url of extraUrls) {
+    sessionLines.push(kv('URL', url, { links: linkSpan(url, url) }));
+  }
   const source = target.titleSource ?? node?.titleSource;
   if (source && !gone && TITLE_SOURCES[source]) sessionLines.push(kv('題名の出所', TITLE_SOURCES[source], { dim: true }));
   pushSection(sessionLines);
@@ -574,7 +598,22 @@ function treeTab(board, entries, targets, { now, past }) {
   };
 }
 
-export function buildSnapshot(board, { revision = 1, now = Date.now(), errors = {}, showUnmanaged = false, past = null, entries = buildEntries(board, now) } = {}) {
+function collectLinkLines(node) {
+  const results = [];
+  const capture = [];
+  const mark = (text, url) => {
+    const safe = trustedUrl(url);
+    if (safe && text) capture.push({ text: String(text), url: safe });
+    return text;
+  };
+  for (const { label, value } of linkLines(node, mark)) {
+    const matched = capture.filter(({ text }) => value.includes(text));
+    results.push({ label, value, links: matched });
+  }
+  return results;
+}
+
+export function buildSnapshot(board, { revision = 1, now = Date.now(), errors = {}, showUnmanaged = false, past = null, links = false, entries = buildEntries(board, now) } = {}) {
   const targets = indexTargets(board, entries);
   const tabs = [
     workTab(board, entries, { now, past }),
@@ -585,6 +624,7 @@ export function buildSnapshot(board, { revision = 1, now = Date.now(), errors = 
   return {
     snapshot: {
       revision,
+      links_enabled: Boolean(links),
       counts: countsData(board, entries),
       alerts: alertsData(board, { errors }),
       limits_text: limitsTextOf(board, now),
@@ -602,6 +642,7 @@ export function buildPromptPayload(requestId, options, { isClose = false, fixedB
   const words = options.words ?? {};
   const mode = isClose ? 'close_confirm' : options.fixed ? 'confirm' : 'input';
   const about = (options.about?.(false) ?? []).map(([label, value]) => [String(label), String(value)]);
+  const aboutConfirm = (options.about?.(true) ?? []).map(([label, value]) => [String(label), String(value)]);
   return {
     request_id: requestId,
     mode,
@@ -614,6 +655,7 @@ export function buildPromptPayload(requestId, options, { isClose = false, fixedB
     locked_hint: words.locked ?? '',
     armed_hint: words.armed ?? '',
     about,
+    about_confirm: aboutConfirm,
     warning: options.warning?.() ?? '',
     initial_text: draft || options.text || '',
     whole_preview_prefix: optionPrefix,
