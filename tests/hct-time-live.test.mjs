@@ -287,7 +287,7 @@ test('no delivery begins so late that the service could end it', async () => {
 
 test('the board links references, pipes and the switch keep them out', async () => {
   answer({});
-  await succeed('link', 'lead', '--issue', 'https://linear.app/acme/issue/OPS-7', '--pr', 'acme/shop#41');
+  await succeed('link', 'lead', '--url', 'https://linear.app/acme/issue/OPS-7', '--url', 'https://github.com/acme/shop/pull/41');
   const id = await register('pr', 'acme/api#9', '--slug', 'gate', '--then', 'x');
   const raw = path.join(work, 'linked.raw');
   const quote = word => `'${word.replaceAll("'", "'\\''")}'`;

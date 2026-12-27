@@ -4,14 +4,22 @@ import { conditionLeaves, issueInRef, issueKey, requirePullRequest } from './kin
 import { clean, fit } from './text.mjs';
 import { TITLE_LABEL, parseTitle } from './titles.mjs';
 
-export const LINK_KINDS = ['pr', 'issue', 'project'];
-export const KIND_NAMES = { pr: 'PR', issue: 'Issue', project: 'プロジェクト' };
+export const LINK_KINDS = ['pr', 'issue', 'project', 'url'];
+export const KIND_NAMES = { pr: 'PR', issue: 'Issue', project: 'プロジェクト', url: 'URL' };
 const MAX_PROJECT = 200;
+const MAX_URL = 2_000;
 const PROJECT_WIDTH = 20;
+const URL_WIDTH = 28;
 
 const PROJECT_URL = /^(?:https?:\/\/)?linear\.app\/([^/\s]+)\/project\/([^/?#\s]+)(?:[/?#].*)?$/i;
 const ISSUE_URL = /^(?:https?:\/\/)?linear\.app\/([a-z0-9][a-z0-9-]*)\/issue\/([a-z][a-z0-9]{0,6}-[1-9][0-9]{0,5})(?:[/?#].*)?$/i;
 const PROJECT_ID = /-?([0-9a-f]{12})$/;
+const RAW_CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
+const SLACK_HOST = /^[a-z0-9-]+(?:\.enterprise)?\.slack\.com$/;
+const SLACK_TS = /^[0-9]{10}\.[0-9]{6}$/;
+const SLACK_THREAD_PATH = /^\/archives\/([CGD][A-Z0-9]{2,})\/p([0-9]{10})([0-9]{6})\/?$/;
+const SECRET_PARAM = /^(?:token|access_token|id_token|refresh_token|api_?key|key|secret|password|passwd|pwd|auth|authorization|sig|signature|credential|session|cookie|jwt|bearer|x-amz-signature|x-amz-security-token|x-goog-signature)$/i;
+const SECRET_TOKEN = /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,})/;
 
 const NOT_TEAMS = new Set(`
   AES ALPHA ANSI ARM ASCII BASE BETA BUG CHANGE CLAUDE CODE COMMIT CP CVE CWE DAY DEV EC ED ERR ERROR ES EXIT FEAT FIX
@@ -79,6 +87,35 @@ function decode(text) {
   try { return decodeURIComponent(text); } catch { return text; }
 }
 
+function parseGenericUrl(raw) {
+  if (RAW_CONTROL.test(String(raw ?? ''))) throw usageError('URL に制御文字は使えない');
+  const text = clean(raw);
+  if (!text) throw usageError('URL の指定が空');
+  if (text.length > MAX_URL || !URL.canParse(text)) throw usageError(`URL の形式が不正: ${text}`);
+  const parsed = new URL(text);
+  if (parsed.protocol !== 'https:') throw usageError(`URL は https:// で指定する: ${text}`);
+  if (parsed.username || parsed.password) throw usageError('認証情報を含む URL は指定できない');
+  for (const [key, value] of parsed.searchParams) {
+    if (SECRET_PARAM.test(key) || SECRET_TOKEN.test(value)) throw usageError('秘密情報を含み得る URL は指定できない');
+  }
+  if (SECRET_TOKEN.test(parsed.href)) throw usageError('秘密情報を含み得る URL は指定できない');
+  const host = parsed.hostname.toLowerCase();
+  if (SLACK_HOST.test(host)) {
+    const threadMatch = SLACK_THREAD_PATH.exec(parsed.pathname);
+    if (threadMatch) {
+      const [, channel, seconds, fraction] = threadMatch;
+      const parent = parsed.searchParams.get('thread_ts');
+      const thread = SLACK_TS.test(parent ?? '') ? parent : `${seconds}.${fraction}`;
+      const canonical = `https://${host}/archives/${channel}/p${thread.replace('.', '')}`;
+      return { ref: canonical, url: canonical };
+    }
+  }
+  const href = (parsed.pathname.length > 1 && parsed.pathname.endsWith('/') && !parsed.search && !parsed.hash
+    ? parsed.href.slice(0, -1)
+    : parsed.href).replaceAll(',', '%2C');
+  return { ref: href, url: href };
+}
+
 const parsers = {
   pr(text) {
     const found = requirePullRequest(text);
@@ -104,12 +141,22 @@ const parsers = {
     if (text.length > MAX_PROJECT) throw usageError(`プロジェクト名は ${MAX_PROJECT} 文字以内にする`);
     return { ref: text, url: null };
   },
+  url: parseGenericUrl,
 };
 
 export function parseLink(kind, value) {
+  if (kind === 'url') return parseGenericUrl(value);
   const text = clean(value);
   if (!text) throw usageError(`${KIND_NAMES[kind]}の指定が空`);
   return parsers[kind](text);
+}
+
+export function classifyUrl(value) {
+  const checked = parseGenericUrl(value);
+  try { return { kind: 'pr', link: parsers.pr(checked.url) }; } catch {}
+  if (ISSUE_URL.test(checked.url)) return { kind: 'issue', link: parsers.issue(checked.url) };
+  if (PROJECT_URL.test(checked.url)) return { kind: 'project', link: parsers.project(checked.url) };
+  return { kind: 'url', link: checked };
 }
 
 export function readLink(kind, value) {
@@ -121,6 +168,7 @@ const words = text => folded(text).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|
 const projectId = link => PROJECT_ID.exec(link.url ?? '')?.[1] ?? link.url;
 
 export function sameLink(kind, a, b) {
+  if (kind === 'url') return folded(a.url) === folded(b.url);
   if (kind === 'issue' && a.url && b.url) return folded(a.url) === folded(b.url);
   if (kind !== 'project') return folded(a.ref) === folded(b.ref);
   if (a.url && b.url) return projectId(a) === projectId(b);
@@ -151,7 +199,7 @@ export function readLinks(terminal, kind) {
 }
 
 const writeLinks = (kind, links) => links
-  .map(link => (kind !== 'pr' && link.url) || link.ref.replace(/[%,]/g, encodeURIComponent))
+  .map(link => (kind === 'url' ? link.url.replaceAll(',', '%2C') : (kind !== 'pr' && link.url) || link.ref.replace(/[%,]/g, encodeURIComponent)))
   .join(',');
 
 function removal(current, value) {
@@ -179,9 +227,9 @@ export function editLinks(terminal, options) {
     current[kind] = current[kind].filter(link => !matches(link));
     touched.add(kind);
   }
-  for (const kind of LINK_KINDS) {
-    if (!options[kind]?.length) continue;
-    current[kind] = unique(kind, [...current[kind], ...options[kind].map(value => parseLink(kind, value))]);
+  for (const value of options.url ?? []) {
+    const { kind, link } = classifyUrl(value);
+    current[kind] = unique(kind, [...current[kind], link]);
     touched.add(kind);
   }
   return {
@@ -210,7 +258,7 @@ function ownLinks(node, fact, teams) {
       ...mentioned.map(ref => ({ ref, url: null, source: 'body', candidate: true })),
     ]);
   }
-  return { pr, issue, project: tag(manual.project, 'manual') };
+  return { pr, issue, project: tag(manual.project, 'manual'), url: tag(manual.url, 'manual') };
 }
 
 function findWorkspaces(nodes, facts, waits) {
@@ -307,6 +355,7 @@ export function linkLines(node, mark = plain) {
     },
     issue: link => mark(clean(link.ref), link.url),
     project: link => mark(clean(link.ref), link.url),
+    url: link => mark(clean(link.ref), link.url),
   };
   return LINK_KINDS.flatMap(kind => {
     const values = node.links[kind].map(link => {
@@ -332,6 +381,7 @@ export function compactLinks(node, kinds = LINK_KINDS, mark = plain) {
     pr: ref => ref.split('/').at(-1),
     issue: ref => ref,
     project: ref => fit(ref, PROJECT_WIDTH),
+    url: ref => fit(ref.replace(/^https:\/\//, ''), URL_WIDTH),
   };
   return [...kinds.map(kind => {
     const links = node.links[kind];
@@ -373,9 +423,15 @@ export function serializeLinks({ links, lookup }) {
 }
 
 export function parseFilters(options) {
-  const filters = Object.fromEntries(LINK_KINDS
-    .filter(kind => options[kind]?.length > 0)
-    .map(kind => [kind, options[kind].map(value => parseLink(kind, value))]));
+  const filters = {};
+  const add = (kind, link) => { (filters[kind] ??= []).push(link); };
+  for (const kind of ['pr', 'issue', 'project']) {
+    for (const value of options[kind] ?? []) add(kind, parseLink(kind, value));
+  }
+  for (const value of options.url ?? []) {
+    const { kind, link } = classifyUrl(value);
+    add(kind, link);
+  }
   return Object.keys(filters).length > 0 ? filters : null;
 }
 

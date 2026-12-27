@@ -116,24 +116,25 @@ test('links are recorded, detected from the current folder, inherited and search
   assert.doesNotMatch(outsider.stdout, /TSK-101/);
   await succeed('cancel', upstream);
 
-  const project = '決済, 刷新=100% #1';
-  await succeed('link', 'coord', '--project', project, '--project', 'https://linear.app/acme/project/%E5%9F%BA%E7%9B%A4-0123456789ab');
+  await succeed('link', 'coord', '--url', 'https://linear.app/acme/project/%E5%9F%BA%E7%9B%A4-0123456789ab', '--url', 'https://example.slack.com/archives/C0123ABC');
   const stored = (await rpc('terminal.get', { terminal: 'coord' })).labels['link.project'];
-  assert.equal(stored, '決済%2C 刷新=100%25 #1,https://linear.app/acme/project/%E5%9F%BA%E7%9B%A4-0123456789ab');
-  assert.deepEqual((await links('api')).project.map(link => [link.ref, link.from]), [[project, 'coord'], ['基盤', 'coord']]);
-  await Promise.all(Array.from({ length: 5 }, (_, index) => succeed('link', 'loose', '--issue', `ENG-${index + 1}`)));
+  assert.equal(stored, 'https://linear.app/acme/project/%E5%9F%BA%E7%9B%A4-0123456789ab');
+  assert.deepEqual((await links('api')).project.map(link => [link.ref, link.from]), [['基盤', 'coord']]);
+  assert.deepEqual((await links('api')).url.map(link => [link.ref, link.from]), [['https://example.slack.com/archives/C0123ABC', 'coord']]);
+  await Promise.all(Array.from({ length: 5 }, (_, index) => succeed('link', 'loose', '--url', `https://linear.app/acme/issue/ENG-${index + 1}`)));
   assert.equal((await links('loose')).issue.length, 5);
-  await succeed('link', 'loose', '--remove', 'issue', '--pr', 'https://github.com/acme/shop/pull/9');
+  await succeed('link', 'loose', '--remove', 'issue', '--url', 'https://github.com/acme/shop/pull/9');
   assert.deepEqual([(await links('loose')).issue, (await links('loose')).pr[0].source], [[], 'manual']);
   assert.equal((await hct('link', 'loose', '--remove', 'ENG-1')).code, 3);
-  assert.equal((await hct('link', 'loose', '--pr', 'nope')).code, 2);
-  assert.equal((await hct('link', 'nobody', '--pr', 'a/b#1')).code, 3);
+  assert.equal((await hct('link', 'loose', '--url', 'nope')).code, 2);
+  assert.equal((await hct('link', 'nobody', '--url', 'https://github.com/a/b/pull/1')).code, 3);
 
-  await succeed('adopt', 'quiet', '--as', 'quiet', '--parent', 'gate', '--issue', 'https://linear.app/acme/issue/OPS-7/title');
+  await succeed('adopt', 'quiet', '--as', 'quiet', '--parent', 'gate', '--url', 'https://linear.app/acme/issue/OPS-7/title');
   const search = async (...args) => flatten(JSON.parse(await succeed('ls', '--json', ...args)).nodes).map(entry => [entry.slug ?? '-', entry.matched]);
   assert.deepEqual(await search('--issue', 'ops-7'), [['coord', false], ['lead', true], ['api', true], ['gate', false], ['quiet', true]]);
   assert.deepEqual(await search('--pr', 'acme/shop#9'), [['-', true]]);
-  assert.deepEqual(await search('--project', project, '--issue', 'TSK-101'), [['coord', false], ['lead', true], ['api', true]]);
+  assert.deepEqual(await search('--project', '基盤', '--issue', 'TSK-101'), [['coord', false], ['lead', true], ['api', true]]);
+  assert.deepEqual(await search('--url', 'https://example.slack.com/archives/C0123ABC'), [['coord', true], ['lead', true], ['api', true], ['gate', true], ['quiet', true]]);
   assert.match(await succeed('ls', '--issue', 'ENG-404'), /該当するセッションはない/);
 
   const cache = path.join(process.env.HOME, '.cache/hct/pull-requests');

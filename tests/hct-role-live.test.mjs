@@ -48,7 +48,7 @@ test('each session learns its own role from inside its terminal', async () => {
   await rpc('terminal.wait', { terminal: 'coord' });
   await rpc('terminal.rm', { terminal: 'coord' });
   await session('coord', '--as', 'coord');
-  await session('pay-api', '--as', 'pay-api', '--parent', 'coord', '--issue', 'PAY-12');
+  await session('pay-api', '--as', 'pay-api', '--parent', 'coord', '--url', 'https://linear.app/acme/issue/PAY-12');
   await session('stranger');
   const id = (await register('review', '仕様\n- 承認済み', '--slug', 'pay-api', '--then', 'x')).split('/').at(-1);
   const { address } = await rpc('terminal.get', { terminal: 'coord' });

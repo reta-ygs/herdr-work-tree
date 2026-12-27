@@ -22,7 +22,7 @@ before(async () => {
 });
 
 test('run starts an agent in its own slice with a brief and nothing from hc that could replace the seat', async () => {
-  const result = await run('lead-1', 'claude', '--parent', 'coord', '--issue', 'PAY-12', '--model', 'test-model');
+  const result = await run('lead-1', 'claude', '--parent', 'coord', '--url', 'https://linear.app/acme/issue/PAY-12', '--model', 'test-model');
   assert.equal(result.code, 0, result.stderr);
   const found = await ready('lead-1', 'claude');
   const start = lastStart('claude');
@@ -33,7 +33,7 @@ test('run starts an agent in its own slice with a brief and nothing from hc that
   assert.equal(start.args[0], start.prompt);
   assert.deepEqual([...start.args.slice(1, 3), ...start.args.slice(5, 7)], ['--session-id', start.session, '--model', 'test-model']);
   assert.ok(members('lead-1').includes(String(start.pid)));
-  assert.deepEqual([found.labels['tree.parent'], found.labels['link.issue'], found.labels['agent.session']], ['coord', 'PAY-12', start.session]);
+  assert.deepEqual([found.labels['tree.parent'], found.labels['link.issue'], found.labels['agent.session']], ['coord', 'https://linear.app/acme/issue/PAY-12', start.session]);
   assert.equal(found.parent ?? null, null);
   assert.equal(found.keep, false);
   assert.equal(found.notify, false);
@@ -97,7 +97,7 @@ test('swap keeps the terminal, resumes the recorded conversation and stops daemo
   assert.equal((await hctWith({ HC_TERMINAL_ID: seat.address }, 'swap', 'lead-1', 'codex')).code, 1);
   await steps('swap', 'lead-1', 'codex');
   const after = await ready('lead-1', 'codex');
-  assert.deepEqual([after.address, after.created_ms, after.labels['tree.parent'], after.labels['link.issue']], [seat.address, seat.created_ms, 'coord', 'PAY-12']);
+  assert.deepEqual([after.address, after.created_ms, after.labels['tree.parent'], after.labels['link.issue']], [seat.address, seat.created_ms, 'coord', 'https://linear.app/acme/issue/PAY-12']);
   assert.ok(before.every(pid => !fs.existsSync(`/proc/${pid}`)), before.join());
   assert.equal(after.parent ?? null, null);
   assert.deepEqual([(await terminal('api-1')).address, (await terminal('api-1')).parent], [child.address, seat.address]);
@@ -273,7 +273,7 @@ test('only opted-in personal child seats choose Antigravity and hand over withou
   const env = { HCT_CONFIG: config };
   const options = { ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG, 'utf8')), personalOwners: ['me'], autoSelectPersonalAgent: true };
   const allow = personalAgents => fs.writeFileSync(config, JSON.stringify({ ...options, personalAgents }));
-  await steps('link', 'coord', '--issue', 'TSK-711');
+  await steps('link', 'coord', '--url', 'https://linear.app/acme/issue/TSK-711');
   allow(['agy', 'codex']);
   const count = starts().length;
   assert.equal((await hctWith(env, ...args)).code, 2);

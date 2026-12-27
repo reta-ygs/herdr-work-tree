@@ -39,7 +39,7 @@ const outcomes = Object.entries(KINDS)
 const HELP = `hct - 作業がどこで止まっているかを表示し、そこから再開する
 
 使い方:
-  hct ls [--json] [--pr <PR>]... [--issue <Issue>]... [--project <プロジェクト>]...
+  hct ls [--json] [--pr <PR>]... [--issue <Issue>]... [--project <プロジェクト>]... [--url <URL>]...
       止まっているもの、何が何を止めているか（依存）、ツリーを表示する
       端末では PR や Issue の表示がリンクになる。HCT_HYPERLINKS=0 で止める
       リンクを指定すると、該当するセッションとその祖先だけを表示する
@@ -54,7 +54,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       同じ slug・親・リンクで親から順に作り直し、会話を再開できないときは引き継ぎで新しく始める。基準を超える分は起動しない
       slug を省くと、再起動などで失われた席をすべて作り直す。hc kill や終了で止まった席と、最後の起動の結果が分からない席は slug で指定する
   hct run <slug> [--agent <${AGENTS.join('|')}>] --cwd <フォルダー> --brief <ファイル>
-          [--title <題名>] [--model <モデル>] [--parent <slug>] [--subject <参照>] [--force] [リンク]
+          [--title <題名>] [--model <モデル>] [--parent <slug>] [--subject <参照>] [--force] [--url <URL>]...
       席を作り、指示（brief）を渡してエージェントを起動する。親の既定は実行したセッション
       個人用の自動選択が有効な個人リポジトリだけ --agent を省略でき、許可順に最初に見つかったものを使う
       稼働数か空きメモリが基準を外れていると起動しない。--force で承知のうえ起動する
@@ -95,13 +95,13 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       待機中のセッションは、詳細で「閉じる」を選び、残っているもの・終了するもの・再開のコマンドを確かめてから y を 1回だけ押すと終了できる。Enter では終了しない。自動では閉じない
       質問のタブには、作業中のものも含めて、答えていない質問と確認をすべて表示する
       未管理のセッションは隠す。一番下の行か --all で表示する
-  hct adopt <ターミナル> --as <slug> [--title <題名>] [--parent <slug>] [--subject <参照>] [リンク]
+  hct adopt <ターミナル> --as <slug> [--title <題名>] [--parent <slug>] [--subject <参照>] [--url <URL>]...
       既存のセッションをツリーに加える。ラベルだけを付け、動作には触れない
-      --parent "" で親の指定を外す。リンクの指定は hct link と同じ
-  hct link <slug|ターミナル> [--title <題名>] [--pr <PR>]... [--issue <Issue>]... [--project <プロジェクト>]... [--remove <対象>]...
-      セッションに PR・Linear の Issue・プロジェクトを結び付ける。指定なしなら手動のリンクを表示する
+      --parent "" で親の指定を外す。関連先の登録は hct link と同じ
+  hct link <slug|ターミナル> [--title <題名>] [--url <URL>]... [--remove <対象>]...
+      セッションに PR・Issue・プロジェクト・Slack チャンネルやスレッドなどの関連 URL を結び付ける。指定なしなら手動のリンクを表示する
       手動のリンクは、同じ種類の自動検出と親からの引き継ぎより優先する
-      --remove には外すリンクか、種類ごと外す pr / issue / project を指定する
+      --remove には外すリンク（URL や旧形式で保存された参照）か、種類ごと外す pr / issue / project / url を指定する
       --title は、何の作業かを一覧に表示する短い 1 行。--title "" で消す
       ないときは、PR の題名・プロジェクト名・待ちの題名・端末の題名・slug の順に使う
   hct wait <種類> <対象> --then "<再開時にすること>" [--slug <slug>] [--title <題名>] [--url <URL>] [--resume] [--again] [--merged]
@@ -134,9 +134,13 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       宛先の席が再起動で失われていれば、起動の基準の範囲で、待ちを登録したときの会話のまま 1 席ずつ作り直してから送る
 
 リンクの指定:
+  --url        関連先の https:// URL（PR・Linear Issue・プロジェクト・Slack チャンネルやスレッドなど。繰り返し指定可）
+
+絞り込みの指定（hct ls）:
   --pr         org/repo#番号 か GitHub の URL
   --issue      TSK-711 の形か linear.app の URL
   --project    プロジェクト名か linear.app の URL
+  --url        関連先の https:// URL
 
 待ちの種類と対象:
   work         ほかのセッションか Issue の作業。slug（小文字）か TSK-711（大文字）か linear.app の URL
@@ -165,8 +169,8 @@ slug の既定値は、実行したターミナル（HC_TERMINAL_ID）のラベ�
 const string = { type: 'string' };
 const flag = { type: 'boolean' };
 const list = { type: 'string', multiple: true };
-const linkOptions = { pr: list, issue: list, project: list };
-const labelOptions = { title: string, ...linkOptions };
+const filterOptions = { pr: list, issue: list, project: list, url: list };
+const labelOptions = { title: string, url: list };
 
 function parse(args, options, names, { optional = false } = {}) {
   let parsed;
@@ -184,7 +188,7 @@ function parse(args, options, names, { optional = false } = {}) {
 const onlyLive = terminals => terminals.filter(terminal => terminal.state === 'live');
 
 async function ls(args) {
-  const { options } = parse(args, { json: flag, ...linkOptions }, []);
+  const { options } = parse(args, { json: flag, ...filterOptions }, []);
   const filters = parseFilters(options);
   const [terminals, waits, reports] = await Promise.allSettled([
     readAllSessions().then(async all => {
@@ -282,7 +286,7 @@ async function adopt(args) {
   process.stdout.write(`${terminal.address} を ${options.as} としてツリーに加えた\n`);
 }
 
-const hasLinkOptions = options => options.title !== undefined || [...LINK_KINDS, 'remove'].some(name => options[name]?.length > 0);
+const hasLinkOptions = options => options.title !== undefined || ['url', 'remove'].some(name => options[name]?.length > 0);
 
 const changeLinks = (address, options) => withLock(`links-${address}`, async () => {
   const terminal = (await listTerminals()).find(other => other.address === address);

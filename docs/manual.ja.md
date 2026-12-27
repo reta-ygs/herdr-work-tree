@@ -662,7 +662,7 @@ programs.hct.settings = {
 ## エージェントを席で動かす
 
 ```sh
-hct run shop-api --agent codex --cwd ~/workspace/shop-api --brief brief.md --parent coord --issue TSK-711
+hct run shop-api --agent codex --cwd ~/workspace/shop-api --brief brief.md --parent coord --url https://linear.app/acme/issue/TSK-711
 hct next --parent coord
 hct why shop-api
 hct swap shop-api claude
@@ -1000,23 +1000,27 @@ hct adopt t15 --as shop-1234 --parent coord --subject work:shop/1234
 ターミナル ID と同じ形（`t12` など）の slug は使えない。
 子や待ち（宛先と `work` の対象）が元の slug を参照している間と、待ちを確認できない間は、別の slug に変えられない。
 
-## PR・Issue・プロジェクトを結び付ける
+## 関連先を結び付ける
 
 ```sh
-hct link shop-1234 --pr org/repo#123 --issue TSK-711 --project "決済基盤の刷新"
-hct link shop-1234 --remove TSK-711
+hct link shop-1234 --url https://github.com/acme/shop/pull/123 --url https://linear.app/acme/issue/TSK-711 --url https://example.slack.com/archives/C0123ABC
+hct link shop-1234 --remove https://linear.app/acme/issue/TSK-711
 hct link shop-1234 --remove pr
 hct link shop-1234
-hct adopt t15 --as shop-1234 --issue https://linear.app/acme/issue/TSK-711
+hct adopt t15 --as shop-1234 --url https://linear.app/acme/issue/TSK-711
 
 hct ls --issue TSK-711
-hct ls --pr org/repo#123 --json
+hct ls --pr acme/shop#123 --json
+hct ls --url https://example.slack.com/archives/C0123ABC
 ```
 
 - 未管理のセッションにも付けられる。
-- `--pr`・`--issue`・`--project` は繰り返し指定でき、既存のリンクに追加する。
-- `--remove` には、外すリンクか、種類ごと外す `pr`・`issue`・`project` を指定する。
-- `hct ls` で絞り込むと、該当するセッションとその祖先だけを表示する。
+- 関連先の登録は `hct link`・`hct adopt`・`hct run` とも `--url` に統一されている。
+  `--url` は繰り返し指定でき、PR・Linear の Issue やプロジェクト・Slack のチャンネルやスレッドなどの `https://` URL を既存のリンクに追加する。
+- 以前の版で保存された URL のない Issue 番号やプロジェクト名も、勝手に URL 化せずにそのまま表示し、`--remove` で外せる。
+- `--remove` には、外す URL（旧形式で保存された参照を含む）か、種類ごと外す `pr`・`issue`・`project`・`url` を指定する。
+- `hct ls` の絞り込みでは、引き続き `--pr`・`--issue`・`--project` と `--url` を使える。
+  該当するセッションとその祖先だけを表示する。
   同じ種類を複数指定するとどれか、違う種類を指定するとすべてに該当するものを選ぶ。
   PR を確認できず、該当するか分からないセッションがあれば件数を表示する。
   手動のリンクだけで該当しないと分かるセッションは数えない。

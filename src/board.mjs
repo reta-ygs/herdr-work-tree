@@ -384,7 +384,7 @@ export function filterBoard(board, filters) {
   const matched = new Map();
   const unchecked = [];
   const mayMatch = node => (node.lookup.status === 'unknown' || node.lookup.stale) && Object.entries(filters).every(([kind, wanted]) => (
-    matchesFilters({ [kind]: wanted }, node.links) || (kind !== 'project' && node.manual[kind].length === 0)));
+    matchesFilters({ [kind]: wanted }, node.links) || (!['project', 'url'].includes(kind) && node.manual[kind].length === 0)));
   const prune = node => {
     const children = node.children.map(prune).filter(Boolean);
     const isMatch = matchesFilters(filters, node.links);
