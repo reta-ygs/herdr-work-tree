@@ -94,10 +94,11 @@ Closing:
 
 - Never answer a permission prompt or a question of an agent, and never pass an option that skips permission prompts.
 - Never write to GitHub.
-- End sessions only through `hct swap`, `hct close` and the confirmation screen of `hct view`.
+- End sessions only through `hct swap`, `hct close` and the confirmation screen of `hct view` (plus opt-in auto-release of newly created completed child seats when `autoCloseCompletedChildren` is enabled; never non-seats, never `--force`).
 - When something cannot be checked, show that. Do not treat it as empty, finished or allowed.
 - `hct check` moves a wait only to "ready to resume". It types only for waits with `--resume`, once, and does not repeat when the result is unknown.
 - `hct check` makes a lost seat again only for a wait with `--resume` that it ended, and only with the conversation that registered the wait.
+- When `autoCloseCompletedChildren` is enabled (default off), `hct check` may also release idle processes of newly created hct-managed child seats through the same guarded path as `hct close --auto`, preserving history and handoff for explicit restore and never auto-restarting them.
 - Put no text from elsewhere into the system prompt of a seat. `duties.mjs` holds the fixed text.
 - Do not tell agents where `control/` is or what it holds.
 - Encode every SurrealQL value with `surql` in `src/surreal.mjs`, and change the state of a wait only with a conditional update.

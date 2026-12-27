@@ -7,7 +7,7 @@ import { autoCloseCompleted, evaluateAutoClose } from '../src/auto-close.mjs';
 import { buildBoard } from '../src/board.mjs';
 import { check } from '../src/check.mjs';
 import { withLock } from '../src/lock.mjs';
-import { newRecord, reportOf, writeRecord, writeShared } from '../src/nodes.mjs';
+import { appendShared, newRecord, reportOf, UNWRITTEN, writeRecord, writeShared } from '../src/nodes.mjs';
 import { describeNodes, findLost, isAutomatic } from '../src/observe.mjs';
 import { readConfig } from '../src/policy.mjs';
 import { childNews } from '../src/report.mjs';
@@ -237,6 +237,60 @@ test('host-confirmed fileReport is accepted only when settled and refuses pendin
   const unrecorded = await makeFixture({ rec: { generation: 'gen-1' }, unrecordedDone: true });
   assert.equal(unrecorded.eligible, false);
   assert.match(unrecorded.reasons.join('、'), /完了報告がまだ記録されていない/);
+
+  const acceptedReportPlusDone = await makeFixture({
+    rec: {
+      generation: 'gen-1',
+      fileReport: {
+        resultId: RESULT_ID,
+        markerId: 'm2',
+        generation: 'gen-1',
+        status: 'report',
+        done: 'none',
+        notified: 'sent',
+        session: { address: 't2', created_ms: CREATED, turn: 4 },
+      },
+    },
+    report: { id: RESULT_ID, time: STOPPED - 10, session: null },
+  });
+  assert.equal(acceptedReportPlusDone.eligible, true);
+
+  const acceptedReportWithoutDone = await makeFixture({
+    rec: {
+      generation: 'gen-1',
+      fileReport: {
+        resultId: RESULT_ID,
+        markerId: 'm2',
+        generation: 'gen-1',
+        status: 'report',
+        done: 'none',
+        notified: 'sent',
+        session: { address: 't2', created_ms: CREATED, turn: 4 },
+      },
+    },
+    report: { id: RESULT_ID, time: STOPPED - 10, session: null },
+    reports: [],
+  });
+  assert.equal(acceptedReportWithoutDone.eligible, false);
+
+  const acceptedReportUnread = await makeFixture({
+    rec: {
+      generation: 'gen-1',
+      read: null,
+      fileReport: {
+        resultId: RESULT_ID,
+        markerId: 'm2',
+        generation: 'gen-1',
+        status: 'report',
+        done: 'none',
+        notified: 'sent',
+        session: { address: 't2', created_ms: CREATED, turn: 4 },
+      },
+    },
+    seat: { unread: true },
+    report: { id: RESULT_ID, time: STOPPED - 10, session: null },
+  });
+  assert.equal(acceptedReportUnread.eligible, false);
 });
 
 test('excludes disabled config, existing seats, coord, root, adopted, unmanaged, and self', async () => {
@@ -416,6 +470,7 @@ test('autoCloseCompleted supports dry-run, rejects mid-flight state changes, and
       readWaits: async () => [],
       readReports: async () => [{ ref: `work:${slug}`, outcome: 'done', time: STOPPED - 50, session: { address: 't2', created_ms: CREATED, turn: 4 } }],
       readFacts: async () => new Map([['t2', { status: 'known', issue: null, teams: new Set(), checked: new Date(NOW).toISOString(), stale: false, failed: false, outdated: false, prs: [] }]]),
+      recheckPr: async () => ({ status: 'known', issue: null, teams: new Set(), checked: new Date(NOW).toISOString(), stale: false, failed: false, outdated: false, prs: [] }),
       folders: async () => new Map([['t1', CWD], ['t2', CWD]]),
       inspect: async () => CLEAN,
       findJobs: () => [],
@@ -605,6 +660,113 @@ test('autoCloseCompleted supports dry-run, rejects mid-flight state changes, and
     });
     assert.equal(changedRecordGen.released.length, 0);
     assert.match(changedRecordGen.skipped[0].reasons[0], /作業世代が変わった/);
+
+    writeShared(slug, 'handoff.md', HANDOFF, { time: UNWRITTEN });
+    appendShared(slug, 'handoff.md', '\n## 席の作り直し\n', { keepTime: true });
+    const unwrittenAfterAppend = await autoCloseCompleted({ ...io, dryRun: true });
+    assert.equal(unwrittenAfterAppend.candidates.length, 0);
+    assert.match(unwrittenAfterAppend.skipped[0].reasons.join('、'), /引き継ぎ（handoff\.md）が書かれていない/);
+    writeShared(slug, 'handoff.md', `${HANDOFF}\n- 完了済み\n`);
+
+    const reopenedPr = await autoCloseCompleted({
+      ...io,
+      dryRun: false,
+      recheckPr: async () => ({
+        status: 'known',
+        issue: null,
+        teams: new Set(),
+        checked: new Date(NOW).toISOString(),
+        stale: false,
+        failed: false,
+        outdated: false,
+        prs: [{ ref: 'acme/shop#7', url: 'https://github.com/acme/shop/pull/7', title: 'PR', state: 'OPEN', head: HEAD, issues: { supported: [], bare: [], teams: [] } }],
+      }),
+      release: async (_slug, { guard }) => { await guard(); },
+    });
+    assert.equal(reopenedPr.released.length, 0);
+    assert.match(reopenedPr.skipped[0].reasons[0], /開いている PR/);
+
+    const failedPrRecheck = await autoCloseCompleted({
+      ...io,
+      dryRun: false,
+      recheckPr: async () => null,
+      release: async (_slug, { guard }) => { await guard(); },
+    });
+    assert.equal(failedPrRecheck.released.length, 0);
+    assert.match(failedPrRecheck.skipped[0].reasons[0], /PR の状態を再確認できない/);
+
+    let guardInspectCount = 0;
+    let lateWait = [];
+    let lateChildren = [];
+    const raceIo = {
+      ...io,
+      readSessions: async () => ({
+        core: CORE,
+        terminals: [parentTerm, makeTerminal({ address: 't2', slug, state: targetState, turn: targetTurn, created_ms: targetCreated, status_ms: STOPPED }), ...lateChildren],
+      }),
+      readWaits: async () => lateWait,
+      inspect: async () => {
+        guardInspectCount += 1;
+        if (guardInspectCount === 2) {
+          targetState = 'working';
+          targetTurn = 5;
+        }
+        return CLEAN;
+      },
+    };
+    const lateTurn = await autoCloseCompleted({
+      ...raceIo,
+      dryRun: false,
+      release: async (_slug, { guard }) => { await guard(); },
+    });
+    assert.equal(lateTurn.released.length, 0);
+    assert.match(lateTurn.skipped[0].reasons[0], /解放直前に状態が変わった/);
+
+    targetState = 'idle';
+    targetTurn = 4;
+    guardInspectCount = 0;
+    const lateWaitRes = await autoCloseCompleted({
+      ...raceIo,
+      inspect: async () => {
+        guardInspectCount += 1;
+        if (guardInspectCount === 2) lateWait = [buildWait({ kind: 'review', reference: 'Late', slug, instruction: 'go' })];
+        return CLEAN;
+      },
+      dryRun: false,
+      release: async (_slug, { guard }) => { await guard(); },
+    });
+    assert.equal(lateWaitRes.released.length, 0);
+    assert.match(lateWaitRes.skipped[0].reasons[0], /解放直前に待ちが増えた/);
+
+    lateWait = [];
+    guardInspectCount = 0;
+    const lateChildRes = await autoCloseCompleted({
+      ...raceIo,
+      inspect: async () => {
+        guardInspectCount += 1;
+        if (guardInspectCount === 2) lateChildren = [makeTerminal({ address: 't9', slug: 'late-child', parent: slug, launch: 'l9' })];
+        return CLEAN;
+      },
+      dryRun: false,
+      release: async (_slug, { guard }) => { await guard(); },
+    });
+    assert.equal(lateChildRes.released.length, 0);
+    assert.match(lateChildRes.skipped[0].reasons[0], /解放直前に子のセッションが増えた/);
+
+    lateChildren = [];
+    guardInspectCount = 0;
+    const lateReportRes = await autoCloseCompleted({
+      ...raceIo,
+      inspect: async () => {
+        guardInspectCount += 1;
+        if (guardInspectCount === 2) writeShared(slug, 'result.md', 'newer unread result\n');
+        return CLEAN;
+      },
+      dryRun: false,
+      release: async (_slug, { guard }) => { await guard(); },
+    });
+    assert.equal(lateReportRes.released.length, 0);
+    assert.match(lateReportRes.skipped[0].reasons[0], /報告結果/);
   } finally {
     if (prevState === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prevState;
