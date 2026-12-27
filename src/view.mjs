@@ -2,22 +2,20 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { buildBoard, hideUnmanaged } from './board.mjs';
 import { createInspector, judgeAll, known } from './closing.mjs';
-import { describeEnding, describeRefusal, endSession, endingPrompt, prepareEnding } from './end.mjs';
+import { describeEnding, describeRefusal, endSession, endingPrompt, endingText, prepareEnding } from './end.mjs';
 import { HctError } from './errors.mjs';
 import { attachCommand, currentFolders, follow, readAllSessions, readSession } from './hc.mjs';
-import { supportsLinks } from './hyperlinks.mjs';
-import { buildEntries, questionGroups } from './entries.mjs';
-import { TOGGLE_UNMANAGED } from './layout.mjs';
-import { followTarget, indexTargets, isOnTab, neighbour } from './sections.mjs';
+import { buildEntries } from './entries.mjs';
 import { createLookup } from './lookup.mjs';
 import { describeNodes } from './observe.mjs';
-import { openPrompt } from './prompt.mjs';
-import { LOOK, READ, actionsFor, describeResult, isUnplanned, keepsDraft, perform, promptFor, readerFor } from './reply.mjs';
+import { actionsFor, describeResult, isUnplanned, keepsDraft, perform, promptFor } from './reply.mjs';
 import { describeShown, openInRex } from './rex.mjs';
-import { BACK, ENTER_CODE, OPEN_CODE, START, boardSpec, detailSpec, loadCatalog, resultSpec, validateSpec } from './spec.mjs';
 import { readChecks } from './status.mjs';
+import { buildPromptPayload, buildSnapshot } from './view-model.mjs';
 import { changeFile, lastEnded, listActive, listReports } from './waits.mjs';
 
 const DEBOUNCE_MS = 150;
@@ -25,9 +23,18 @@ const WAIT_REFRESH_MS = 15_000;
 const LINK_DEBOUNCE_MS = 1_000;
 const LINK_REFRESH_MS = 15_000;
 const CHILD_EXIT_MS = 1_000;
-const ENTER_SCREEN = '\u001b[?1049h\u001b[2J\u001b[H';
 const LEAVE_SCREEN = '\u001b[?2004l\u001b[?25h\u001b[0m\u001b[?1049l';
 const CLEAR_STATUS = '\u001b]7501;state=clear\u001b\\';
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+function resolveViewBinary() {
+  if (process.env.HCT_VIEW) return process.env.HCT_VIEW;
+  const localDebug = path.resolve(HERE, '../hct-view/target/debug/hct-view');
+  if (fs.existsSync(localDebug)) return localDebug;
+  const localRelease = path.resolve(HERE, '../hct-view/target/release/hct-view');
+  if (fs.existsSync(localRelease)) return localRelease;
+  return 'hct-view';
+}
 
 function refresher(load, debounce = DEBOUNCE_MS) {
   let running = null;
@@ -59,30 +66,26 @@ function refresher(load, debounce = DEBOUNCE_MS) {
 }
 
 async function openTab(item) {
-  if (!item?.address) return 'この行には開けるセッションがない';
+  if (!item?.address) return { text: 'この行には開けるセッションがない', is_error: true };
   let terminal;
   try {
     ({ terminal } = await readSession(item.address));
   } catch (error) {
-    return `${item.name} を確認できない: ${error.message}`;
+    return { text: `${item.name} を確認できない: ${error.message}`, is_error: true };
   }
-  if (terminal.state !== 'live' || terminal.created_ms !== item.node?.created) return `${item.name} は終了している`;
+  if (terminal.state !== 'live' || terminal.created_ms !== item.node?.created) return { text: `${item.name} は終了している`, is_error: true };
   try {
-    return describeShown(await openInRex(terminal));
+    return { text: describeShown(await openInRex(terminal)), is_error: false };
   } catch (error) {
-    return `${attachCommand(item.address)} を別のペインで実行する（${error.message}）`;
+    return { text: `${attachCommand(item.address)} を別のペインで実行する（${error.message}）`, is_error: false };
   }
 }
 
 export async function view({ all = false } = {}) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new HctError('hct view は端末で実行する');
-  const catalog = await loadCatalog();
-  const runtime = process.env.XDG_RUNTIME_DIR || os.tmpdir();
-  const directory = fs.mkdtempSync(path.join(runtime, 'hct-view-'));
-  const specFile = path.join(directory, 'view.json');
-  const stateFile = path.join(directory, 'state.json');
   const saved = spawnSync('stty', ['-g'], { stdio: ['inherit', 'pipe', 'ignore'], encoding: 'utf8' }).stdout?.trim();
   const self = process.env.HC_TERMINAL_ID || null;
+  const binary = resolveViewBinary();
 
   let terminals = null;
   let sessions = null;
@@ -95,25 +98,29 @@ export async function view({ all = false } = {}) {
   const errors = { hc: '', waits: '' };
   let targets = new Map();
   let showUnmanaged = all;
-  const links = supportsLinks(process.stdout);
-  let { tab, cursors } = START;
-  let asked = [];
-  let notice = '';
-  let detail = null;
+  let selectedKey = '';
+  let selectedAddress = null;
   let past = null;
-  let result = null;
-  let editor = null;
+  let revision = 0;
+  let requestSeq = 0;
+  let activePrompt = null;
   const drafts = new Map();
   const entryKeys = new Map();
-  let written = '';
   let child = null;
-  let rendering = false;
-  let failure = null;
+  let ipcIn = null;
   let closing = false;
+
+  const send = message => {
+    if (closing || !ipcIn || ipcIn.destroyed || !ipcIn.writable) return;
+    try {
+      ipcIn.write(`${JSON.stringify(message)}\n`);
+    } catch {}
+  };
 
   const stopChild = () => {
     const current = child;
     if (!current) return;
+    send({ type: 'shutdown' });
     current.kill('SIGTERM');
     const timer = setTimeout(() => current.kill('SIGKILL'), CHILD_EXIT_MS);
     current.once('close', () => clearTimeout(timer));
@@ -129,49 +136,39 @@ export async function view({ all = false } = {}) {
   };
 
   const factsOf = found => lookup.facts(found);
+  const live = () => ({ terminals, waits });
+
   const markClosable = (board, seats) => {
     const places = lookup.places();
     wanted = judgeAll(board, known({ waits, reports, terminals, seats, errors }), {
-      read: node => inspector.read(node, places.get(node.address)), isShown: ({ address }) => address === detail?.address, self,
+      read: node => inspector.read(node, places.get(node.address)),
+      isShown: ({ address }) => address === selectedAddress,
+      self,
     });
     if (wanted.some(node => inspector.isDue(node, places.get(node.address)))) workRefresh.soon();
   };
 
-  const draw = () => {
-    const size = { rows: process.stdout.rows || 24, cols: process.stdout.columns || 80 };
+  const redraw = () => {
+    if (closing) return;
     const seats = sessions && describeNodes(sessions);
     const whole = buildBoard({ terminals, waits, checks, facts: terminals && factsOf(terminals), hide: self, seats });
     markClosable(whole, seats);
     const board = showUnmanaged ? whole : hideUnmanaged(whole);
     const entries = buildEntries(board, Date.now(), entryKeys);
-    targets = indexTargets(board, entries);
-    if (detail) {
-      const { key } = detail;
-      detail = followTarget(targets, cursors[tab], detail, Date.now(), board);
-      if (tab === 'work' && detail.key !== key) cursors = { ...cursors, work: detail.key };
+    revision += 1;
+    const built = buildSnapshot(board, { revision, now: Date.now(), errors, showUnmanaged, past, entries });
+    targets = built.targets;
+    const selectedTarget = selectedKey ? targets.get(selectedKey) : null;
+    if (selectedTarget?.node && isUnplanned(selectedTarget.node) && past?.address !== selectedTarget.address) {
+      loadPast(selectedTarget.node);
     }
-    const open = questionGroups(entries).flat().map(({ key }) => key);
-    if (open.includes(cursors.questions)) asked = open;
-    else if (!detail && !result && !rendering) cursors = { ...cursors, questions: neighbour(asked, cursors.questions, open) || cursors.questions };
-    if (!detail) past = null;
-    else if (isUnplanned(detail.node) && past?.address !== detail.address) loadPast(detail.node);
-    const spec = result ? resultSpec(result) : detail ? detailSpec(detail, { ...size, links, past, board, entries, tab, cursor: cursors[tab], notice }) : boardSpec(board, { ...size, links, tab, cursors, notice, errors, entries });
-    const content = JSON.stringify(validateSpec(spec, catalog));
-    if (content === written) return;
-    const temporary = `${specFile}.tmp`;
-    fs.writeFileSync(temporary, content, { mode: 0o600 });
-    fs.renameSync(temporary, specFile);
-    written = content;
-  };
-  const redraw = () => {
-    if (closing) return;
-    editor?.paint();
-    try {
-      draw();
-      failure = null;
-    } catch (error) {
-      if (!failure && rendering) stopChild();
-      failure = error;
+    send({ type: 'snapshot', snapshot: built.snapshot });
+    if (activePrompt) {
+      send({
+        type: 'prompt_warning',
+        request_id: activePrompt.requestId,
+        warning: activePrompt.options.warning?.() ?? '',
+      });
     }
   };
 
@@ -197,7 +194,8 @@ export async function view({ all = false } = {}) {
     try {
       [waits, reports] = await Promise.all([listActive(), listReports().catch(() => null)]);
       errors.waits = '';
-      if (past && isUnplanned(detail?.node)) loadPast(detail.node);
+      const selectedTarget = selectedKey ? targets.get(selectedKey) : null;
+      if (past && selectedTarget?.node && isUnplanned(selectedTarget.node)) loadPast(selectedTarget.node);
     } catch (error) {
       waits = null;
       reports = null;
@@ -207,44 +205,128 @@ export async function view({ all = false } = {}) {
     redraw();
   });
 
-  const run = (command, args) => new Promise((resolve, reject) => {
-    child = spawn(command, args, { stdio: 'inherit' });
-    child.on('error', reject);
-    child.on('close', (code, signal) => {
-      child = null;
-      resolve({ code, signal });
-    });
-  });
-  const live = () => ({ terminals, waits });
-  const ask = async (options, submit) => {
-    editor = openPrompt(options, submit);
-    try {
-      return await editor.done;
-    } finally {
-      editor = null;
-      restore();
+  const verifyTarget = msg => {
+    const target = targets.get(msg.key);
+    if (!target) return null;
+    if (msg.address && target.address !== msg.address) return null;
+    if (msg.created_ms !== null && msg.created_ms !== undefined && target.node?.created !== msg.created_ms) return null;
+    return target;
+  };
+
+  const handleFrontend = async msg => {
+    if (closing) return;
+    switch (msg.type) {
+      case 'select': {
+        selectedKey = msg.key || '';
+        selectedAddress = msg.address || null;
+        const target = selectedKey ? targets.get(selectedKey) : null;
+        if (target?.node && isUnplanned(target.node) && past?.address !== target.address) {
+          loadPast(target.node);
+        } else if (!target?.node || !isUnplanned(target.node)) {
+          past = null;
+        }
+        return;
+      }
+      case 'toggle_unmanaged': {
+        showUnmanaged = !showUnmanaged;
+        redraw();
+        return;
+      }
+      case 'refresh': {
+        await Promise.all([terminalRefresh.run(), waitRefresh.run()]);
+        return;
+      }
+      case 'open': {
+        const target = verifyTarget(msg);
+        if (!target) {
+          send({ type: 'notice', text: '選んだ行はもうない。一覧を確認してもう一度押す', is_error: true });
+          return;
+        }
+        send({ type: 'busy', text: 'Rex で表示している…' });
+        const notice = await openTab(target);
+        send({ type: 'notice', ...notice });
+        await terminalRefresh.run();
+        return;
+      }
+      case 'action': {
+        if (activePrompt) return;
+        const target = verifyTarget(msg);
+        if (!target) {
+          send({ type: 'notice', text: '選んだ行はもうない。一覧を確認してもう一度選ぶ', is_error: true });
+          return;
+        }
+        const action = actionsFor(target).find(({ value }) => value === msg.action_id);
+        if (!action) {
+          send({ type: 'notice', text: 'この操作はいま実行できない。状態が変わった', is_error: true });
+          return;
+        }
+        if (msg.wait_id && action.item.wait?.id !== msg.wait_id) {
+          send({ type: 'notice', text: '対象の待ちが変わったため中止した。一覧を確認する', is_error: true });
+          return;
+        }
+        const requestId = `req-${++requestSeq}`;
+        if (action.type === 'close') {
+          send({ type: 'busy', text: '閉じてよいか確かめている…' });
+          const plan = await prepareEnding(action.item, factsOf);
+          if (plan.refusal) {
+            send({ type: 'result', result: describeRefusal(action.item, plan.refusal, plan.isGone) });
+            await Promise.all([terminalRefresh.run(), waitRefresh.run()]);
+            return;
+          }
+          const options = endingPrompt(plan, live);
+          activePrompt = { requestId, kind: 'close', plan, options };
+          send({
+            type: 'prompt',
+            prompt: buildPromptPayload(requestId, options, { isClose: true, fixedBody: endingText(plan) }),
+          });
+          return;
+        }
+        const draftKey = `${action.value}:${action.item.wait?.id ?? action.item.address}`;
+        const options = promptFor(action, action.item, live);
+        activePrompt = { requestId, kind: 'reply', action, item: action.item, draftKey, options };
+        send({
+          type: 'prompt',
+          prompt: buildPromptPayload(requestId, options, {
+            draft: drafts.get(draftKey) || '',
+            optionPrefix: action.option ?? null,
+            fixedBody: options.fixed ? (options.text || '') : null,
+          }),
+        });
+        return;
+      }
+      case 'prompt_cancel': {
+        if (!activePrompt || activePrompt.requestId !== msg.request_id) return;
+        const current = activePrompt;
+        activePrompt = null;
+        if (current.kind === 'reply' && keepsDraft(current.action, null)) {
+          drafts.set(current.draftKey, msg.text ?? '');
+        }
+        return;
+      }
+      case 'prompt_submit': {
+        if (!activePrompt || activePrompt.requestId !== msg.request_id) return;
+        const current = activePrompt;
+        activePrompt = null;
+        if (current.kind === 'close') {
+          const outcome = await endSession(current.plan, factsOf, lookup.recheck);
+          send({ type: 'result', result: describeEnding(current.plan, outcome) });
+          await Promise.all([terminalRefresh.run(), waitRefresh.run()]);
+          return;
+        }
+        const outcome = await perform(current.action, current.item, msg.text ?? '', live);
+        if (keepsDraft(current.action, outcome)) drafts.set(current.draftKey, msg.text ?? '');
+        else drafts.delete(current.draftKey);
+        send({ type: 'result', result: describeResult(current.action, current.item, outcome) });
+        await Promise.all([terminalRefresh.run(), waitRefresh.run()]);
+        return;
+      }
+      case 'quit': {
+        stopChild();
+        return;
+      }
     }
   };
-  const act = async (action, item) => {
-    const key = `${action.value}:${item.wait?.id ?? item.address}`;
-    const options = promptFor(action, item, live);
-    const { text, result: outcome } = await ask({ ...options, text: drafts.get(key) || options.text }, typed => perform(action, item, typed, live));
-    if (keepsDraft(action, outcome)) drafts.set(key, text);
-    else drafts.delete(key);
-    if (outcome) result = describeResult(action, item, outcome);
-    if (result) await Promise.all([terminalRefresh.run(), waitRefresh.run()]);
-  };
-  const endByUser = async item => {
-    process.stdout.write(`${ENTER_SCREEN}閉じてよいか確かめている…`);
-    const plan = await prepareEnding(item, factsOf);
-    restore();
-    if (plan.refusal) result = describeRefusal(item, plan.refusal, plan.isGone);
-    else {
-      const { result: outcome } = await ask(endingPrompt(plan, live), () => endSession(plan, factsOf, lookup.recheck));
-      if (outcome) result = describeEnding(plan, outcome);
-    }
-    await Promise.all([terminalRefresh.run(), waitRefresh.run()]);
-  };
+
   const restore = () => {
     process.stdout.write(LEAVE_SCREEN + CLEAR_STATUS);
     if (saved) spawnSync('stty', [saved], { stdio: ['inherit', 'ignore', 'ignore'] });
@@ -267,7 +349,7 @@ export async function view({ all = false } = {}) {
     workRefresh.stop();
     terminalRefresh.stop();
     waitRefresh.stop();
-    fs.rmSync(directory, { recursive: true, force: true });
+    try { ipcIn?.end(); } catch {}
     restore();
   };
   const terminate = (code, message = '') => {
@@ -304,67 +386,37 @@ export async function view({ all = false } = {}) {
     }
     interval = setInterval(waitRefresh.soon, WAIT_REFRESH_MS);
     linkInterval = setInterval(linkRefresh.soon, LINK_REFRESH_MS);
-    process.stdout.on('resize', redraw);
 
-    for (;;) {
-      redraw();
-      if (failure) throw new HctError(`一覧を表示できない: ${failure.message}`);
-      process.stdout.write(ENTER_SCREEN);
-      rendering = true;
-      const openKey = result ? [] : ['--key', `o=${OPEN_CODE}`];
-      const { code, signal } = await run('rex-json-render', ['--no-chrome', '--watch', specFile, '--state-out', stateFile, ...openKey]);
-      rendering = false;
-      restore();
-      if (failure) throw new HctError(`一覧を更新できない: ${failure.message}`);
-      if (code !== ENTER_CODE && code !== OPEN_CODE) {
-        if (code !== 0) throw new HctError(`rex-json-render が終了した（${signal ?? code}）`);
-        return;
-      }
-      notice = '';
-      const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-      const chosen = state.selected;
-      if (!detail && !result) {
-        ({ tab, cursors } = state);
-        if (!isOnTab(tab, chosen)) {
-          notice = 'タブを切り替えている間のキーは使わなかった。もう一度押す';
-          continue;
-        }
-      }
-      if (code === OPEN_CODE) {
-        process.stdout.write(`${ENTER_SCREEN}Rex で表示している…`);
-        notice = await openTab(detail ?? targets.get(chosen));
-        restore();
-        await terminalRefresh.run();
-        continue;
-      }
-      if (result || (detail && chosen === BACK)) {
-        result = null;
-        detail = null;
-        continue;
-      }
-      if (detail) {
-        if (chosen.startsWith(LOOK)) {
-          detail = { ...detail, focus: chosen.slice(LOOK.length) };
-          continue;
-        }
-        if (chosen.startsWith(READ)) {
-          const read = (detail.items ?? [detail]).find(({ wait }) => wait?.id === chosen.slice(READ.length));
-          if (read) await ask(readerFor(read));
-          continue;
-        }
-        const action = actionsFor(detail).find(({ value }) => value === chosen);
-        if (action?.type === 'close') await endByUser(action.item);
-        else if (action) await act(action, action.item);
-        continue;
-      }
-      if (chosen === TOGGLE_UNMANAGED) {
-        showUnmanaged = !showUnmanaged;
-        continue;
-      }
-      const target = targets.get(chosen);
-      if (target) detail = target;
-      else notice = '選んだ行はもうない';
-      await terminalRefresh.run();
+    child = spawn(binary, ['--ipc-in-fd', '3', '--ipc-out-fd', '4'], {
+      stdio: ['inherit', 'inherit', 'inherit', 'pipe', 'pipe'],
+    });
+    ipcIn = child.stdio[3];
+    const ipcOut = child.stdio[4];
+    ipcIn.on('error', () => {});
+
+    let queue = Promise.resolve();
+    const rl = readline.createInterface({ input: ipcOut, crlfDelay: Infinity });
+    rl.on('line', line => {
+      if (!line.trim()) return;
+      let parsed;
+      try { parsed = JSON.parse(line); } catch { return; }
+      queue = queue.then(() => handleFrontend(parsed)).catch(error => {
+        send({ type: 'notice', text: `操作に失敗した: ${error.message}`, is_error: true });
+      });
+    });
+
+    redraw();
+
+    const { code, signal } = await new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (exitCode, exitSignal) => {
+        child = null;
+        resolve({ code: exitCode, signal: exitSignal });
+      });
+    });
+    rl.close();
+    if (code !== 0 && !closing) {
+      throw new HctError(`hct-view が終了した（${signal ?? code}）`);
     }
   } finally {
     close();

@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { buildBoard, hideUnmanaged } from '../src/board.mjs';
+import { endingPrompt, endingText } from '../src/end.mjs';
+import { actionsFor, promptFor } from '../src/reply.mjs';
+import { buildPromptPayload, buildSnapshot } from '../src/view-model.mjs';
+import { NOW, reviewBoard, sampleBoard } from './hct-view-sample.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+function findViewBin() {
+  if (process.env.HCT_VIEW && fs.existsSync(process.env.HCT_VIEW)) return process.env.HCT_VIEW;
+  const debugBin = path.resolve(HERE, '../hct-view/target/debug/hct-view');
+  if (fs.existsSync(debugBin)) return debugBin;
+  const releaseBin = path.resolve(HERE, '../hct-view/target/release/hct-view');
+  if (fs.existsSync(releaseBin)) return releaseBin;
+  return null;
+}
+
+function questionBoard() {
+  return buildBoard({
+    terminals: [
+      { address: 't1', created_ms: 1000, state: 'live', cwd: '/w/shop', status: { app: 'codex', state: 'idle' }, labels: { 'tree.slug': 'pay-api', 'tree.title': '決済サービスの二重請求を直す' }, status_ms: NOW - 3_600_000 },
+    ],
+    waits: [
+      {
+        wait_id: 'me/pay-api/question-11112222',
+        owner: 'me',
+        state: 'waiting',
+        title: 'タイムアウト時に自動再試行しますか？',
+        waiting_for: { event: 'question.answered', ref: 'question:タイムアウト時に自動で再試行するか、手動再送にするか選んでください。', actor: 'human' },
+        then: { target: 'session:pay-api', mode: 'propose', instruction: '回答に沿って実装する' },
+        ext: { tool: 'hct', kind: 'question', options: ['自動再試行する', '手動再送にする'], destination: { terminal: 't1', created_ms: 1000 } },
+        created_at: new Date(NOW - 3_600_000).toISOString(),
+      },
+    ],
+    now: NOW,
+    me: 'me',
+  });
+}
+
+test('buildSnapshot prioritizes actionable work and includes details, dependencies and unique shortcuts', () => {
+  const board = hideUnmanaged(sampleBoard());
+  const { snapshot, targets } = buildSnapshot(board, { revision: 3, now: NOW });
+  assert.equal(snapshot.revision, 3);
+  assert.deepEqual(snapshot.tabs.map(t => t.id), ['work', 'questions', 'dependencies', 'tree']);
+
+  const work = snapshot.tabs[0];
+  assert.deepEqual(
+    work.sections.filter(s => s.title).map(s => s.title),
+    ['あなたの番 4', '再開できる 1', '止まっている 2', '待っている 4', '動いている 1'],
+  );
+
+  const userItems = work.sections[0].items;
+  const pay = userItems.find(item => item.address === 't2');
+  assert.ok(pay);
+  assert.equal(pay.is_actionable, true);
+  assert.ok(pay.detail);
+  assert.ok(pay.detail.lines.some(line => line.label === '止めている作業'));
+  assert.ok(pay.detail.lines.some(line => line.label === '開く' && line.value === 'hc attach t2'));
+
+  const reviewEntry = userItems.find(item => item.address === 't4');
+  assert.ok(reviewEntry);
+  assert.ok(reviewEntry.detail.actions.some(a => a.kind === 'approve' && a.shortcut === 'a'));
+  assert.ok(reviewEntry.detail.actions.some(a => a.kind === 'changes' && a.shortcut === 'c'));
+  const reviewShortcuts = reviewEntry.detail.actions.map(a => a.shortcut).filter(Boolean);
+  assert.equal(new Set(reviewShortcuts).size, reviewShortcuts.length);
+
+  const qSnap = buildSnapshot(questionBoard(), { now: NOW }).snapshot;
+  const qItem = qSnap.tabs[0].sections[0].items[0];
+  const qShortcuts = qItem.detail.actions.map(a => a.shortcut).filter(Boolean);
+  assert.equal(new Set(qShortcuts).size, qShortcuts.length);
+  assert.ok(qShortcuts.includes('1'));
+  assert.ok(qShortcuts.includes('2'));
+  assert.ok(qShortcuts.includes('r'));
+  assert.ok(qShortcuts.includes('d'));
+
+  assert.ok(targets.has(pay.key));
+  assert.ok(snapshot.tabs[1].sections.length > 0);
+  assert.ok(snapshot.tabs[2].sections.length > 0);
+  assert.ok(snapshot.tabs[3].sections.length > 0);
+});
+
+test('buildPromptPayload maps reply, dismiss, and close confirmation modes cleanly', () => {
+  const board = reviewBoard();
+  const { targets } = buildSnapshot(board, { now: NOW });
+  const target = [...targets.values()].find(t => t.node?.address);
+  assert.ok(target);
+  const actions = actionsFor(target);
+  const approve = actions.find(a => a.outcome === 'approved');
+  const changes = actions.find(a => a.outcome === 'changes');
+  const live = () => ({ terminals: [{ address: target.address, created_ms: target.node.created, status: { state: 'idle' } }], waits: [] });
+
+  const approvePayload = buildPromptPayload('req-1', promptFor(approve, approve.item, live));
+  assert.equal(approvePayload.mode, 'input');
+  assert.equal(approvePayload.required, false);
+
+  const changesPayload = buildPromptPayload('req-2', promptFor(changes, changes.item, live), { draft: '確認事項' });
+  assert.equal(changesPayload.mode, 'input');
+  assert.equal(changesPayload.required, true);
+  assert.equal(changesPayload.initial_text, '確認事項');
+
+  const fakePlan = {
+    name: 'pay-api',
+    title: '決済修正',
+    identity: { address: 't2', created_ms: 1000, app: 'codex', isSeat: true, slug: 'pay-api' },
+    closing: { isCandidate: true, reason: 'PR はすべてマージ済み', remaining: [], unconfirmed: [] },
+    jobs: [],
+    resume: { command: 'codex resume abc', reason: '', caution: '' },
+  };
+  const closeOptions = endingPrompt(fakePlan, () => ({ terminals: [{ address: 't2', created_ms: 1000, status: { state: 'idle' } }] }));
+  const closePayload = buildPromptPayload('req-3', closeOptions, { isClose: true, fixedBody: endingText(fakePlan) });
+  assert.equal(closePayload.mode, 'close_confirm');
+  assert.match(closePayload.fixed_body, /閉じてよい理由: PR はすべてマージ済み/);
+  assert.match(closePayload.fixed_body, /続けるとき: codex resume abc/);
+});
+
+test('hct-view binary renders sample and question boards cleanly in wide, narrow and NO_COLOR modes', () => {
+  const bin = findViewBin();
+  assert.ok(bin, 'hct-view binary should exist');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hct-view-test-'));
+  const sampleFile = path.join(dir, 'sample.json');
+  const questionFile = path.join(dir, 'question.json');
+  fs.writeFileSync(sampleFile, JSON.stringify(buildSnapshot(hideUnmanaged(sampleBoard()), { revision: 1, now: NOW }).snapshot));
+  fs.writeFileSync(questionFile, JSON.stringify(buildSnapshot(questionBoard(), { revision: 1, now: NOW }).snapshot));
+  try {
+    const wide = execFileSync(bin, ['--snapshot', sampleFile, '--dump', '130x32'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+    assert.match(wide, /あなたの番 4/);
+    assert.match(wide, /\[作業 12\]/);
+    assert.match(wide, /詳細・次の操作/);
+    assert.match(wide, /止めている作業/);
+    assert.match(wide, /hc attach t2/);
+
+    const qWide = execFileSync(bin, ['--snapshot', questionFile, '--dump', '130x32'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+    assert.match(qWide, /操作（キーで即実行/);
+    assert.match(qWide, /\[1\] 自動再試行する/);
+    assert.match(qWide, /\[2\] 手動再送にする/);
+    assert.match(qWide, /\[r\] 文章で答える/);
+
+    const narrow = execFileSync(bin, ['--snapshot', questionFile, '--dump', '76x24'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+    assert.match(narrow, /一覧 \(1\)/);
+    assert.match(narrow, /詳細・次の操作/);
+    assert.match(narrow, /\[1\] 自動再試行する/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

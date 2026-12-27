@@ -8,7 +8,7 @@
   nodejs,
   herdr-core,
   agent-wait-graph-surreal,
-  rex-json-render,
+  hct-view,
   systemd,
   owner ? null,
   configPath ? null,
@@ -17,7 +17,7 @@ let
   runtimePath = lib.makeBinPath [
     herdr-core
     agent-wait-graph-surreal
-    rex-json-render
+    hct-view
     coreutils
     systemd
   ];
@@ -25,7 +25,6 @@ let
     gh
     git
   ];
-  catalog = "${rex-json-render}/lib/node_modules/rex-json-render/dist/catalog.mjs";
 in
 stdenv.mkDerivation {
   pname = "hct";
@@ -44,12 +43,11 @@ stdenv.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    test -r ${catalog}
     install -Dm644 -t "$out/libexec/hct" *.mjs categories.json
     install -Dm755 hct-seat "$out/libexec/hct/hct-seat"
     makeWrapper ${lib.getExe nodejs} "$out/bin/hct" \
       --add-flags "$out/libexec/hct/hct.mjs" \
-      --set HCT_CATALOG ${catalog} \
+      --set HCT_VIEW ${lib.getExe hct-view} \
       --set HCT_SEAT "$out/libexec/hct/hct-seat" \
       ${
         lib.optionalString (configPath != null) "--set HCT_DEFAULT_CONFIG ${lib.escapeShellArg configPath}"
@@ -60,7 +58,7 @@ stdenv.mkDerivation {
     runHook postInstall
   '';
 
-  passthru = { inherit runtimePath catalog; };
+  passthru = { inherit runtimePath; };
 
   meta = {
     description = "Show where agent work is stopped and resume it from one board";

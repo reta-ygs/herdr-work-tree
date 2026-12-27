@@ -36,7 +36,7 @@ let
     herdr-core = cfg.herdrCorePackage;
     inherit (cfg) configPath;
     agent-wait-graph-surreal = storeClient;
-    rex-json-render = pkgs.callPackage ./rex-json-render.nix { };
+    hct-view = pkgs.callPackage ./hct-view.nix { };
     owner = config.home.username;
   };
 in

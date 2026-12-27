@@ -15,7 +15,8 @@ Rules for agents and people who change this repository.
 | Path | Content |
 | --- | --- |
 | `src/` | hct: Node.js modules without dependencies, and `seat.c`, the supervisor of a seat |
-| `rex-json-render/` | the terminal renderer that draws the board |
+| `hct-view/` | the Rust Ratatui terminal UI for `hct view` |
+| `rex-json-render/` | standalone terminal renderer for json-render specs |
 | `nix/` | packages, the Home Manager module and the test environment |
 | `claude-plugin/` | the hook that repeats the role of a session |
 | `skills/` | skills for agents, in English |

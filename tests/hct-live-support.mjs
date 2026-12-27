@@ -194,7 +194,7 @@ export const processes = pattern => fs.readdirSync('/proc').filter(pid => /^\d+$
     return false;
   }
 });
-export const viewProcesses = () => processes(/hct\.mjs view|rex-json-render.* --watch|hc events|hc attach/);
+export const viewProcesses = () => processes(/hct\.mjs view|hct-view|rex-json-render.* --watch|hc events|hc attach/);
 
 export function openBoard(name, cols = 110, rows = 30, option = '--all', wrap = argv => argv) {
   const variables = ['HCT_OWNER', 'HCT_CONFIG', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'HC_SESSION', 'HC_SOCKET', 'AGENT_WAIT_GRAPH_SURREAL_ENDPOINT', 'HOME', 'PATH', 'NODE_COMPILE_CACHE'];
