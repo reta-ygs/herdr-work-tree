@@ -340,3 +340,106 @@ test('killing a seat through hc leaves nothing running and close forgets it', as
   assert.equal(readSeat('leaf').alive, false);
   assert.ok(fs.existsSync(path.join(nodeDirectory('leaf'), 'shared', 'handoff.md')));
 });
+
+test('coordinatorName names only the coordinator terminal on start and restore without changing internal coord references', async () => {
+  const baseConfig = JSON.parse(fs.readFileSync(process.env.HCT_CONFIG, 'utf8'));
+  const configFile = path.join(work, 'coord-name.json');
+  const writeConfig = extra => {
+    fs.writeFileSync(configFile, JSON.stringify({ ...baseConfig, ...extra }));
+    return { HCT_CONFIG: configFile };
+  };
+  await ready('work-1', readRecord('work-1').agent);
+  await steps('close', 'work-1', '--force');
+  await ready('coord', readRecord('coord').agent);
+  await steps('close', 'coord', '--force');
+
+  for (const [bad, pattern] of [['t2k8', /ターミナル ID と同じ形にできない/], ['Shop-Coord', /1〜32 文字/]]) {
+    const refused = await hctWith(writeConfig({ coordinatorName: bad }), 'up', '--agent', 'claude', '--cwd', repo, '--no-attach');
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, pattern);
+  }
+
+  const shopEnv = writeConfig({ coordinatorName: 'shop-coord' });
+  await fake('shop-coord', 'claude', 'idle');
+  const stray = await rpc('terminal.get', { terminal: 'shop-coord' });
+  const blocked = await hctWith(shopEnv, 'up', '--agent', 'claude', '--cwd', repo, '--no-attach');
+  assert.equal(blocked.code, 1);
+  assert.match(blocked.stderr, new RegExp(`${stray.address} が shop-coord という名前で動作中.*hct adopt ${stray.address} --as coord`));
+  await rpc('terminal.kill', { terminal: stray.address });
+  await rpc('terminal.wait', { terminal: stray.address });
+
+  assert.equal((await run('shop-coord', 'claude')).code, 0);
+  const otherSeat = await ready('shop-coord', 'claude');
+  assert.equal(otherSeat.name, 'shop-coord');
+  const collided = await hctWith(shopEnv, 'up', '--agent', 'claude', '--cwd', repo, '--no-attach');
+  assert.equal(collided.code, 0, collided.stderr);
+  const coordWithCollision = await ready('coord', 'claude');
+  assert.notEqual(coordWithCollision.address, otherSeat.address);
+  assert.equal(coordWithCollision.name, 'shop-coord-2');
+  assert.equal(coordWithCollision.labels['tree.slug'], 'coord');
+  await steps('close', 'shop-coord', '--force');
+  await steps('close', 'coord', '--force');
+
+  const started = await hctWith(shopEnv, 'up', '--agent', 'claude', '--cwd', repo, '--no-attach');
+  assert.equal(started.code, 0, started.stderr);
+  const coord = await ready('coord', 'claude');
+  assert.equal(coord.name, 'shop-coord');
+  assert.deepEqual(
+    [coord.labels['tree.slug'], coord.labels['tree.role'], coord.labels['wait.subject']],
+    ['coord', 'coordinator', 'work:coord'],
+  );
+  assert.ok(fs.existsSync(sharedFile('coord', 'handoff.md')));
+  assert.match(await roleIn('coord'), new RegExp(`コーディネーター coord（${coord.address}）`));
+
+  assert.equal((await run('shop-api', 'claude', '--parent', 'coord')).code, 0);
+  const child = await ready('shop-api', 'claude');
+  assert.equal(child.name, 'shop-api');
+  assert.deepEqual([child.labels['tree.parent'], child.labels['tree.role'], child.parent ?? null], ['coord', 'lead', null]);
+  const waitId = await register('work', 'coord', '--slug', 'shop-api', '--then', '続き');
+  assert.equal((await hctWith({ HC_TERMINAL_ID: coord.address }, 'done')).code, 0);
+  assert.equal(waitOf(waitId).state, 'triggered');
+  await steps('ok', waitId, '--done');
+
+  const otherEnv = writeConfig({ coordinatorName: 'shop.coord' });
+  const brokenFile = path.join(work, 'broken-config.json');
+  fs.writeFileSync(brokenFile, '{');
+  const missingFile = path.join(work, 'missing-config.json');
+  const invalidNameFile = path.join(work, 'invalid-name-config.json');
+  fs.writeFileSync(invalidNameFile, JSON.stringify({ ...baseConfig, coordinatorName: 't2k8' }));
+  const countBefore = starts().length;
+  for (const env of [otherEnv, { HCT_CONFIG: brokenFile }, { HCT_CONFIG: missingFile }, { HCT_CONFIG: invalidNameFile }]) {
+    const reattached = await hctWith(env, 'up', '--no-attach');
+    assert.equal(reattached.code, 0, reattached.stderr);
+    assert.match(reattached.stdout, /コーディネーターは動作中/);
+    const same = await terminal('coord');
+    assert.deepEqual([same.address, same.created_ms, same.name], [coord.address, coord.created_ms, 'shop-coord']);
+    assert.equal(starts().length, countBefore);
+  }
+
+  assert.equal((await hctWith(otherEnv, 'swap', 'coord', 'codex')).code, 0);
+  const swapped = await ready('coord', 'codex');
+  assert.deepEqual([swapped.address, swapped.name], [coord.address, 'shop-coord']);
+
+  order('coord', 'quit');
+  await until(() => readSeat('coord')?.phase === 'empty', '空の席');
+  for (const [env, pattern] of [[{ HCT_CONFIG: brokenFile }, /設定を読めない/], [{ HCT_CONFIG: invalidNameFile }, /ターミナル ID と同じ形にできない/]]) {
+    const refused = await hctWith(env, 'up', '--no-attach');
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, pattern);
+  }
+
+  const sessionBefore = readRecord('coord').sessions.codex;
+  await rpc('terminal.kill', { terminal: swapped.address });
+  await rpc('terminal.wait', { terminal: swapped.address });
+  const restored = await hctWith(otherEnv, 'up', '--restore', 'coord');
+  assert.equal(restored.code, 0, restored.stderr);
+  assert.match(restored.stdout, /coord を作り直した.*同じ会話を再開/);
+  const after = await ready('coord', 'codex');
+  assert.notEqual(after.address, swapped.address);
+  assert.equal(after.name, 'shop.coord');
+  assert.equal(after.labels['tree.slug'], 'coord');
+  assert.equal(readRecord('coord').sessions.codex, sessionBefore);
+  assert.equal((await terminal('shop-api')).labels['tree.parent'], 'coord');
+  await steps('close', 'shop-api', '--force');
+  await steps('close', 'coord', '--force');
+});

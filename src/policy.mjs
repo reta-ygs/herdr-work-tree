@@ -6,6 +6,7 @@ import { remoteOwners, runCommand } from './lookup.mjs';
 import { clean } from './text.mjs';
 
 const DEFAULTS = {
+  coordinatorName: 'coord',
   personalOwners: [],
   autoSelectPersonalAgent: false,
   companyAgents: DEFAULT_AGENTS,
@@ -20,6 +21,10 @@ const DEFAULTS = {
 };
 const UNITS = { K: 2 ** 10, M: 2 ** 20, G: 2 ** 30, T: 2 ** 40 };
 const HEADROOM = 2 ** 30;
+const COORDINATOR_NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const TERMINAL_ADDRESS = /^t[0-9][0-9a-z]*$/;
+
+export const isCoordinatorName = value => typeof value === 'string' && COORDINATOR_NAME.test(value) && !TERMINAL_ADDRESS.test(value);
 
 export function bytes(text) {
   const match = /^([0-9]+)([KMGT]?)$/.exec(String(text));
@@ -43,6 +48,12 @@ export function readConfig(env = process.env) {
   }
   if (!isRecord(found)) throw new HctError(`hct の設定の形式が正しくない: ${file}`);
   found = { ...DEFAULTS, ...found };
+  if (!isCoordinatorName(found.coordinatorName)) {
+    if (typeof found.coordinatorName === 'string' && TERMINAL_ADDRESS.test(found.coordinatorName)) {
+      throw new HctError(`hct の設定の coordinatorName はターミナル ID と同じ形にできない: ${clean(found.coordinatorName)}（${file}）`);
+    }
+    throw new HctError(`hct の設定の coordinatorName は英小文字・数字で始まり、英小文字・数字・ . _ - の 1〜32 文字にする: ${file}`);
+  }
   const valid = ['personalOwners', 'companyAgents', 'personalAgents'].every(name => names(found[name]))
     && ['autoSelectPersonalAgent', 'limitAgents', 'recordMemoryRefusals'].every(name => typeof found[name] === 'boolean')
     && ['memoryMax', 'memorySwapMax', 'minAvailable'].every(name => Number.isFinite(bytes(found[name])))

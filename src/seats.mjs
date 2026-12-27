@@ -217,9 +217,9 @@ async function requireCapacity(all, slug, { force = false } = {}) {
   process.stderr.write(`hct: 警告: 基準を外れたまま起動する: ${found.join('、')}\n`);
 }
 
-function chooseName(slug, terminals) {
+export function chooseName(slug, terminals, config = readConfig()) {
   const taken = new Set(live(terminals).map(terminal => terminal.name));
-  const base = slug.replaceAll('.', '-').slice(0, NAME_LENGTH);
+  const base = slug === 'coord' ? config.coordinatorName : slug.replaceAll('.', '-').slice(0, NAME_LENGTH);
   let name = base;
   for (let number = 2; taken.has(name); number += 1) {
     const suffix = `-${number}`;
@@ -250,7 +250,7 @@ function requireSafeProgram(program, { slug, cwd }) {
   return program;
 }
 
-async function launch(record, all, start) {
+async function launch(record, all, start, { config = readConfig() } = {}) {
   const supervisor = requireSupervisor();
   const next = writeRecord({ ...record, phase: 'starting', core: all.core, launch: newId(), request: newId(), requested_ms: Date.now(), turn: 0 });
   dropRequest(next.slug);
@@ -259,7 +259,7 @@ async function launch(record, all, start) {
   const parent = parentSlug && parentSlug !== 'coord' && live(all.terminals).find(terminal => slugOf(terminal) === parentSlug);
   const request = {
     argv: [supervisor, 'run', nodeDirectory(next.slug)],
-    name: chooseName(next.slug, all.terminals),
+    name: chooseName(next.slug, all.terminals, config),
     cwd: next.cwd,
     labels: { ...next.labels, 'seat.launch': next.launch, 'agent.name': next.agent },
     ...(parent ? { parent: parent.address } : { no_parent: true }),
@@ -439,7 +439,7 @@ export async function createSeat({ slug, agent: requested, model, cwd, brief, pr
       personal: !adopted && personal && (!origins.length || notes.personal),
     });
     const passed = notes ? await passOn(created, existing, notes, folder) : '';
-    return { all: sessions, handover: passed, record: await launch(created, sessions, { program, resume: Boolean(adopted), prompt }) };
+    return { all: sessions, handover: passed, record: await launch(created, sessions, { program, resume: Boolean(adopted), prompt }, { config }) };
   });
   const result = await confirmStart(record, { needsTurn: true });
   if (result.started) return { record: await finishStart(record, { event: 'run' }), all, handover, ...result };
@@ -640,7 +640,8 @@ export async function restoreSeat(slug, { force = false, unattended = null } = {
       if (!fs.statSync(before.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new HctError(`${slug} のフォルダーがない: ${before.cwd}`);
       requireOutsideState(before.cwd);
       assertSeatAgent(slug, agent);
-      const personal = await requireAllowed(agent, before);
+      const config = readConfig();
+      const personal = await requireAllowed(agent, before, config);
       const program = requireSafeProgram(requireProgram(agent), before);
       requireSupervisor();
       refuseChildren(all, before, { isUnattended });
@@ -667,7 +668,7 @@ export async function restoreSeat(slug, { force = false, unattended = null } = {
         revivals,
       };
       const prompt = isUnattended ? null : slug === 'coord' ? 'coordinator' : resume ? null : 'handoff';
-      return { record: { ...await launch(next, all, { program, resume, prompt }), prompt }, resumed: resume };
+      return { record: { ...await launch(next, all, { program, resume, prompt }, { config }), prompt }, resumed: resume };
     }, isUnattended ? UNATTENDED_LOCK_MS : START_LOCK_MS);
     const { prompt, ...stored } = record;
     try {

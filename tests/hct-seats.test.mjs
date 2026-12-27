@@ -17,10 +17,10 @@ import { DUTIES } from '../src/duties.mjs';
 import { describeFolder } from '../src/folder.mjs';
 import { childNews } from '../src/report.mjs';
 import { printable } from '../src/text.mjs';
-import { availableMemory, bytes, capacity, classify, readApprovals, picksAgent, readConfig, selectAgent, shortages } from '../src/policy.mjs';
+import { availableMemory, bytes, capacity, classify, isCoordinatorName, readApprovals, picksAgent, readConfig, selectAgent, shortages } from '../src/policy.mjs';
 import { recordRefusal, weeklyRefusals } from '../src/refusals.mjs';
 import { startsFor, whyNot } from '../src/revive.mjs';
-import { settle, unmanagedChildren, untraceable } from '../src/seats.mjs';
+import { chooseName, settle, unmanagedChildren, untraceable } from '../src/seats.mjs';
 import { isPopulated, nodeSlice, sliceRoot, stopSlice } from '../src/slices.mjs';
 import { sampleBoard } from './hct-view-sample.mjs';
 
@@ -205,6 +205,27 @@ test('settings are validated and thresholds are explained', () => {
   };
   assert.equal(read({ maxWorking: 2 }).maxWorking, 2);
   assert.equal(read({}).memoryMax, '10G');
+  assert.equal(read({}).coordinatorName, 'coord');
+  for (const good of ['coord', 'shop-coord', 'shop.coord', 'shop_coord', '0-coord', 't-coord', 'tokyo-coord', 'a'.repeat(32)]) {
+    assert.equal(isCoordinatorName(good), true, good);
+    assert.equal(read({ coordinatorName: good }).coordinatorName, good);
+  }
+  for (const id of ['t0', 't1', 't7', 't2k8', 't1a', 't123']) {
+    assert.equal(isCoordinatorName(id), false, id);
+    assert.throws(() => read({ coordinatorName: id }), /ターミナル ID と同じ形にできない/);
+  }
+  for (const bad of ['', null, 123, 'Shop-Coord', '.coord', '-coord', '_coord', 'shop/coord', 'shop coord', 'a'.repeat(33)]) {
+    assert.equal(isCoordinatorName(bad), false, String(bad));
+    assert.throws(() => read({ coordinatorName: bad }), /1〜32 文字/);
+  }
+  assert.equal(chooseName('coord', [], { coordinatorName: 'coord' }), 'coord');
+  assert.equal(chooseName('coord', [], { coordinatorName: 'shop-coord' }), 'shop-coord');
+  assert.equal(chooseName('coord', [], { coordinatorName: 'shop.coord' }), 'shop.coord');
+  assert.equal(chooseName('shop.api', [], { coordinatorName: 'shop-coord' }), 'shop-api');
+  assert.equal(chooseName('coord', [{ state: 'live', name: 'shop-coord' }], { coordinatorName: 'shop-coord' }), 'shop-coord-2');
+  assert.equal(chooseName('coord', [{ state: 'finished', name: 'shop-coord' }], { coordinatorName: 'shop-coord' }), 'shop-coord');
+  const maxName = 'a'.repeat(32);
+  assert.equal(chooseName('coord', [{ state: 'live', name: maxName }], { coordinatorName: maxName }), `${'a'.repeat(30)}-2`);
   for (const wrong of ['yes', null]) assert.throws(() => read({ autoSelectPersonalAgent: wrong }), /値が正しくない/);
   for (const wrong of [{ maxWorking: 0 }, { memoryMax: 'infinity' }, { personalOwners: 'me' }, { approvalLabels: [] }, { approvalLabels: { ship: { label: 'a', value: 'b', name: 'c' } } }]) assert.throws(() => read(wrong), /値が正しくない/);
   assert.equal(bytes('2G'), 2 ** 31);
@@ -235,7 +256,7 @@ test('settings of other versions keep working and never allow an agent by accide
     approvalLabels: {}, companyAgents: ['claude', 'codex', 'pi'], maxAgents: 8, maxWorking: 4, memoryMax: '8G', memorySwapMax: '2G',
     minAvailable: '4G', personalAgents: ['claude', 'codex', 'pi'], personalOwners: ['me'],
   };
-  assert.deepEqual(read(first), { ...first, autoSelectPersonalAgent: false, limitAgents: true, recordMemoryRefusals: false });
+  assert.deepEqual(read(first), { ...first, coordinatorName: 'coord', autoSelectPersonalAgent: false, limitAgents: true, recordMemoryRefusals: false });
   assert.equal(picksAgent(env), false);
   const run = remotes(['git@github.com:me/tool.git']);
   await assert.rejects(selectAgent(undefined, '/w', { config: read(first), run }), /--agent は必須/);

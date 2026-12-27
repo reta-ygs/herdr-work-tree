@@ -55,6 +55,7 @@ let
       configPath = "/srv/hct.json";
       store.enable = false;
       settings.memoryMax = "10G";
+      settings.coordinatorName = "shop-coord";
       settings.limitAgents = false;
       settings.recordMemoryRefusals = true;
     };
@@ -108,6 +109,31 @@ let
           { companyAgents = [ "agy" ]; }
           { personalAgents = [ "other" ]; }
         ];
+    coordinatorNames =
+      map
+        (
+          coordinatorName:
+          (builtins.tryEval (
+            builtins.toJSON
+              (evaluate {
+                programs.hct.settings = { inherit coordinatorName; };
+              }).programs.hct.settings
+          )).success
+        )
+        [
+          "coord"
+          "shop-coord"
+          "shop.coord"
+          "shop_1"
+          "t-coord"
+          ""
+          "Shop-Coord"
+          ".coord"
+          "-coord"
+          "t7"
+          "t2k8"
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ];
     configPaths =
       map
         (
@@ -143,6 +169,7 @@ runCommand "check-home-module"
         and .slices.hct.Slice == {MemoryMax: "8G", MemorySwapMax: "2G"}
         and .slices.hct.Unit."X-SwitchMethod" == "keep-old"
         and .settings.personalOwners == [] and .settings.approvalLabels == {}
+        and .settings.coordinatorName == "coord"
         and .settings.companyAgents == ["claude", "codex", "pi"]
         and .settings.personalAgents == ["claude", "codex", "pi"]
         and .settings.autoSelectPersonalAgent == false
@@ -157,18 +184,20 @@ runCommand "check-home-module"
           and .Service.Restart == "on-failure" and .Service.KillMode == "process"
           and (.Install.WantedBy | index("default.target") != null)))
       and (.external
-        | (.settings.limitAgents | not) and .settings.recordMemoryRefusals
+        | .settings.coordinatorName == "shop-coord"
+        and (.settings.limitAgents | not) and .settings.recordMemoryRefusals
         and .packages == ["hct"] and .configPath == "/srv/hct.json" and .slices.hct.Slice.MemoryMax == "10G"
         and (.services | has("agent-wait-graph-surrealdb") | not))
       and .approvals.failed == [] and .approvals.settings.approvalLabels.deploy.label == "deploy.request"
       and (.reserved.failed | length) == 1
       and .personal.settings.personalAgents == ["agy", "codex"] and .personal.settings.autoSelectPersonalAgent
       and .agentLists == [true, false, false]
+      and .coordinatorNames == [true, true, true, true, true, false, false, false, false, false, false, false]
       and .configPaths == [true, false, false]
     ' "$jsonPath" >/dev/null
     grep -Fq "HCT_DEFAULT_CONFIG='${enabled.programs.hct.configPath}'" ${hctOf enabled}/bin/hct
     grep -Fq "HCT_DEFAULT_CONFIG='/srv/hct.json'" ${hctOf external}/bin/hct
     grep -Fq "HCT_OWNER=\''${HCT_OWNER-'alice'}" ${hctOf enabled}/bin/hct
-    jq -e '.memoryMax == "8G" and .approvalLabels == {}' ${enabled.programs.hct.configPath} >/dev/null
+    jq -e '.coordinatorName == "coord" and .memoryMax == "8G" and .approvalLabels == {}' ${enabled.programs.hct.configPath} >/dev/null
     touch "$out"
   ''
