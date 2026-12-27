@@ -163,7 +163,11 @@ export function judgePullRequestComments(pr, data, viewer, baseline = {}, commen
   collect(data.reviewComments, {
     source: 'review_comment',
     keyType: 'review_comment',
-    timeOf: item => item.createdAt,
+    timeOf: item => {
+      const created = millis(item.createdAt);
+      const submitted = millis(item.pullRequestReview?.submittedAt);
+      return Number.isFinite(submitted) && (!Number.isFinite(created) || submitted > created) ? submitted : created;
+    },
     baselineKey: 'review_comment_id',
     accept: item => item.state !== 'PENDING' && item.pullRequestReview?.state !== 'PENDING',
   });

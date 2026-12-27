@@ -192,7 +192,42 @@ export const COMMENT_FILTERS = {
   bot: 'Bot',
 };
 
-const CI_ACTOR = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+const CI_ACTOR = /^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+const WAIT_VALUE_OPTIONS = new Set(['--then', '--slug', '--title', '--url', '--ci-actor']);
+
+export function normalizeWaitArgs(args) {
+  const result = [];
+  let commentsCount = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--') {
+      result.push(...args.slice(index));
+      break;
+    }
+    if (WAIT_VALUE_OPTIONS.has(arg)) {
+      result.push(arg);
+      if (index + 1 < args.length) {
+        result.push(args[index + 1]);
+        index += 1;
+      }
+      continue;
+    }
+    if (arg === '--comments' || arg.startsWith('--comments=')) {
+      commentsCount += 1;
+      if (commentsCount > 1) throw usageError('--comments は 1 回だけ指定する');
+    }
+    if (arg === '--comments') {
+      const next = args[index + 1];
+      if (next !== undefined && Object.hasOwn(COMMENT_FILTERS, next.toLowerCase())) {
+        result.push(`--comments=${next}`);
+        index += 1;
+      } else result.push('--comments=all');
+      continue;
+    }
+    result.push(arg);
+  }
+  return result;
+}
 
 export function parseComments(value) {
   if (value === undefined || value === null) return null;

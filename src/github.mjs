@@ -10,7 +10,7 @@ const BACK_PAGE_INFO = 'pageInfo { hasPreviousPage startCursor }';
 const ACTOR = 'author { __typename login }';
 const ISSUE_COMMENTS = `${BACK_PAGE_INFO} nodes { databaseId url createdAt ${ACTOR} }`;
 const ALL_REVIEWS = `${BACK_PAGE_INFO} nodes { databaseId url state submittedAt createdAt body ${ACTOR} }`;
-const REVIEW_COMMENTS = `${BACK_PAGE_INFO} nodes { databaseId url createdAt state pullRequestReview { state } ${ACTOR} }`;
+const REVIEW_COMMENTS = `${BACK_PAGE_INFO} nodes { databaseId url createdAt state pullRequestReview { state submittedAt } ${ACTOR} }`;
 const REVIEW_THREADS = `${PAGE_INFO} nodes { id comments(last: 100) { ${REVIEW_COMMENTS} } }`;
 
 const CONTEXTS = `${PAGE_INFO} nodes {
@@ -230,8 +230,9 @@ export function createGitHub({ run = runCommand, now = Date.now, deadline = Infi
   };
 
   const prComments = async (target, { since = NaN, registering = false } = {}) => {
+    const sinceSec = Number.isFinite(since) ? Math.floor(since / 1000) * 1000 : NaN;
     const needsEarlier = (info, nodes, field) => !registering && Boolean(info?.hasPreviousPage)
-      && (!Number.isFinite(since) || !(oldestTime(nodes, field) < since));
+      && (!Number.isFinite(sinceSec) || !(oldestTime(nodes, field) < sinceSec));
     const initial = await graphql({
       query: `query($o: String!, $n: String!, $p: Int!) {
         rateLimit { remaining resetAt }
@@ -318,8 +319,7 @@ export function createGitHub({ run = runCommand, now = Date.now, deadline = Infi
       if (!Array.isArray(thread?.comments?.nodes)) return failure('GitHub の応答を読み取れない');
       const items = [...thread.comments.nodes];
       let pageInfo = thread.comments.pageInfo;
-      let batch = thread.comments.nodes;
-      for (let page = 1; needsEarlier(pageInfo, batch, 'createdAt'); page += 1) {
+      for (let page = 1; !registering && pageInfo?.hasPreviousPage; page += 1) {
         if (page > PAGES) return failure('コメントが多すぎる');
         if (!thread.id) return failure('GitHub の応答を読み取れない');
         const next = await graphql({
@@ -333,7 +333,6 @@ export function createGitHub({ run = runCommand, now = Date.now, deadline = Infi
         const part = next.data.r0?.comments;
         if (next.errors.length > 0 || !Array.isArray(part?.nodes)) return failure('GitHub の応答を読み取れない');
         items.unshift(...part.nodes);
-        batch = part.nodes;
         pageInfo = part.pageInfo;
       }
       reviewComments.push(...items);

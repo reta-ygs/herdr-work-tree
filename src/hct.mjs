@@ -7,7 +7,7 @@ import { responsibleFor, serializeDependencies, slugInRef } from './dependencies
 import { HctError, notFound, usageError } from './errors.mjs';
 import { coreIsRunning, listTerminals, readAllSessions, readSessions, setLabels } from './hc.mjs';
 import { supportsLinks } from './hyperlinks.mjs';
-import { COMMENT_FILTERS, KINDS, dueOf, parseOptions, workTarget } from './kinds.mjs';
+import { KINDS, dueOf, normalizeWaitArgs, parseOptions, workTarget } from './kinds.mjs';
 import { plainText } from './layout.mjs';
 import { limitName, limitText } from './limits.mjs';
 import { KIND_NAMES, LINK_KINDS, editLinks, parseFilters, readLinks, serializeLinks } from './links.mjs';
@@ -440,32 +440,6 @@ async function answered(args) {
   print(`すでに回答がある: ${result.wait_id}`);
   print(`${result.ext?.reply ? '利用者が hct view で入力した' : '記録された'}回答: ${quote(result.ext?.note)}`);
   print(`済んだら: hct ok ${short} --done`);
-}
-
-function normalizeWaitArgs(args) {
-  const result = [];
-  let commentsCount = 0;
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (arg === '--') {
-      result.push(...args.slice(index));
-      break;
-    }
-    if (arg === '--comments' || arg.startsWith('--comments=')) {
-      commentsCount += 1;
-      if (commentsCount > 1) throw usageError('--comments は 1 回だけ指定する');
-    }
-    if (arg === '--comments') {
-      const next = args[index + 1];
-      if (next !== undefined && Object.hasOwn(COMMENT_FILTERS, next.toLowerCase())) {
-        result.push(`--comments=${next}`);
-        index += 1;
-      } else result.push('--comments=all');
-      continue;
-    }
-    result.push(arg);
-  }
-  return result;
 }
 
 async function wait(args) {

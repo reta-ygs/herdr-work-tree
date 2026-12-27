@@ -10,7 +10,7 @@ import {
   chooseEnding, classifyCommentActor, commentBaseline, judgeCommit, judgeOwnReview, judgePullRequest, judgePullRequestComments, judgeRelease, judgeReleasePullRequest, judgeRun, newTags, tagCommit,
 } from '../src/endings.mjs';
 import { createGitHub, explain } from '../src/github.mjs';
-import { commentConfig, githubTarget } from '../src/kinds.mjs';
+import { commentConfig, githubTarget, normalizeWaitArgs } from '../src/kinds.mjs';
 import { plainText } from '../src/layout.mjs';
 import { identify, readiness, resolveTarget, resumeText, runsAgent } from '../src/resume.mjs';
 import { describeRole } from '../src/role.mjs';
@@ -884,4 +884,120 @@ test('simultaneous waits on one PR share PR and comment fetches and recover afte
   assert.equal(second.get(plain.wait_id), null);
   assert.equal(second.get(human.wait_id), null);
   assert.deepEqual([second.get(ci.wait_id).outcome, second.get(ci.wait_id).payload.author], ['commented', 'acme-ci']);
+});
+
+test('draft inline review comments submitted after registration are detected across thread pages', async () => {
+  const draftedEarlier = inlineComment(-5, {
+    databaseId: 50,
+    pullRequestReview: { state: 'COMMENTED', submittedAt: at(5) },
+  });
+  const oldSubmitted = inlineComment(-5, {
+    databaseId: 49,
+    pullRequestReview: { state: 'COMMENTED', submittedAt: at(-5) },
+  });
+  const emptyWrapper = reviewBody(5, { state: 'COMMENTED', body: '' });
+  const result = judgePullRequestComments(pr(), commentData({ reviews: [emptyWrapper], reviewComments: [oldSubmitted, draftedEarlier] }), 'me', baseline(), { from: 'human' });
+  const chosen = chooseEnding(result.endings, baseline()).chosen;
+  assert.deepEqual([chosen.outcome, chosen.payload.comment_kind, chosen.time], ['commented', 'review_comment', Date.parse(at(5))]);
+
+  const backPage = (nodes, prev) => ({ nodes, pageInfo: { hasPreviousPage: Boolean(prev), startCursor: prev ?? null } });
+  const nextPage = nodes => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } });
+  let threadPages = 0;
+  const run = async (_, __, { input }) => {
+    const { query } = JSON.parse(input);
+    if (query.includes('node(id: $t)')) {
+      threadPages += 1;
+      return reply({ data: { r0: { comments: backPage([draftedEarlier]) } } });
+    }
+    return reply({
+      data: {
+        rateLimit: { remaining: 4000, resetAt: at(70) },
+        r0: {
+          pullRequest: {
+            comments: backPage([]),
+            reviews: backPage([emptyWrapper]),
+            reviewThreads: nextPage([{ id: 'thread-draft', comments: backPage([oldSubmitted], 't-prev') }]),
+          },
+        },
+      },
+    });
+  };
+  const { value } = await createGitHub({ run, now: () => NOW }).prComments({ owner: 'acme', name: 'shop', pr: 1 }, { since: START });
+  assert.equal(threadPages, 1);
+  assert.equal(chooseEnding(judgePullRequestComments(pr(), value, 'me', baseline(), { from: 'human' }).endings, baseline()).chosen.key[2], 50);
+});
+
+test('same-second pagination continues to earlier pages without truncating at milliseconds', async () => {
+  const backPage = (nodes, prev) => ({ nodes, pageInfo: { hasPreviousPage: Boolean(prev), startCursor: prev ?? null } });
+  const nextPage = nodes => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } });
+  const sameSecFirst = issueComment(0, { databaseId: 102, author: { __typename: 'Bot', login: 'github-actions' } });
+  const sameSecPrev = issueComment(0, { databaseId: 101, author: { __typename: 'User', login: 'bob' } });
+  let commentPages = 0;
+  const run = async (_, __, { input }) => {
+    const { query } = JSON.parse(input);
+    if (query.includes('comments(last: 100, before: $c)')) {
+      commentPages += 1;
+      return reply({ data: { r0: { pullRequest: { comments: backPage([sameSecPrev]) } } } });
+    }
+    return reply({
+      data: {
+        rateLimit: { remaining: 4000, resetAt: at(70) },
+        r0: {
+          pullRequest: {
+            comments: backPage([sameSecFirst], 'c-prev'),
+            reviews: backPage([]),
+            reviewThreads: nextPage([]),
+          },
+        },
+      },
+    });
+  };
+  const { value } = await createGitHub({ run, now: () => NOW }).prComments({ owner: 'acme', name: 'shop', pr: 1 }, { since: START });
+  assert.equal(commentPages, 1);
+  const base = baseline({ issue_comment_id: 100 });
+  const chosen = chooseEnding(judgePullRequestComments(pr(), value, 'me', base, { from: 'human' }).endings, base).chosen;
+  assert.deepEqual([chosen.outcome, chosen.key[2]], ['commented', 101]);
+
+  let skippedPrev = 0;
+  const olderRun = async (_, __, { input }) => {
+    const { query } = JSON.parse(input);
+    if (query.includes('comments(last: 100, before: $c)')) skippedPrev += 1;
+    return reply({
+      data: {
+        rateLimit: { remaining: 4000, resetAt: at(70) },
+        r0: {
+          pullRequest: {
+            comments: backPage([issueComment(-1, { databaseId: 90 })], 'c-old'),
+            reviews: backPage([]),
+            reviewThreads: nextPage([]),
+          },
+        },
+      },
+    });
+  };
+  await createGitHub({ run: olderRun, now: () => NOW }).prComments({ owner: 'acme', name: 'shop', pr: 1 }, { since: START });
+  assert.equal(skippedPrev, 0);
+});
+
+test('normalizeWaitArgs preserves option values named --comments and ci-actor accepts EMU logins', () => {
+  assert.deepEqual(
+    normalizeWaitArgs(['pr', 'acme/shop#1', '--comments=human', '--title', '--comments', '--then', '--comments']),
+    ['pr', 'acme/shop#1', '--comments=human', '--title', '--comments', '--then', '--comments'],
+  );
+  assert.deepEqual(
+    normalizeWaitArgs(['pr', 'acme/shop#1', '--title', '--comments', '--then', 'check']),
+    ['pr', 'acme/shop#1', '--title', '--comments', '--then', 'check'],
+  );
+  assert.deepEqual(
+    normalizeWaitArgs(['pr', 'acme/shop#1', '--comments', 'human', '--ci-actor', 'acme_ci', '--then', 'check']),
+    ['pr', 'acme/shop#1', '--comments=human', '--ci-actor', 'acme_ci', '--then', 'check'],
+  );
+  assert.throws(() => normalizeWaitArgs(['pr', 'acme/shop#1', '--comments', '--comments=ci', '--then', 'x']), /1 回だけ/);
+
+  const wait = register('pr', 'acme/shop#1', { comments: 'human', ciActors: ['Acme_CI', 'alice_corp'] });
+  assert.deepEqual(commentConfig(wait), { from: 'human', ci_actors: ['acme_ci', 'alice_corp'] });
+  assert.equal(classifyCommentActor({ __typename: 'EnterpriseUserAccount', login: 'acme_ci' }, ['acme_ci']), 'ci');
+  const emuCi = issueComment(5, { author: { __typename: 'EnterpriseUserAccount', login: 'acme_ci' } });
+  assert.equal(chooseEnding(judgePullRequestComments(pr(), commentData({ comments: [emuCi] }), 'me', baseline(), { from: 'human', ci_actors: ['acme_ci'] }).endings, baseline()).chosen, null);
+  assert.equal(chooseEnding(judgePullRequestComments(pr(), commentData({ comments: [emuCi] }), 'me', baseline(), { from: 'ci', ci_actors: ['acme_ci'] }).endings, baseline()).chosen.payload.author, 'acme_ci');
 });
