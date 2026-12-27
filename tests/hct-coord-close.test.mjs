@@ -5,18 +5,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { buildBoard, serializeNode } from '../src/board.mjs';
-import { closeClosableChild, verifyClosableChild } from '../src/end.mjs';
+import { hasUnrecordedDone } from '../src/file-report.mjs';
 import { issuesInText } from '../src/links.mjs';
+import { createNode, writeShared } from '../src/nodes.mjs';
+import { closeClosableChild, verifyClosableChild } from '../src/seat-close.mjs';
 import { buildWait } from '../src/waits.mjs';
 
 const state = fs.mkdtempSync(path.join(os.tmpdir(), 'hct-coord-close.'));
 const configFile = path.join(state, 'config.json');
-fs.writeFileSync(configFile, JSON.stringify({ approvalLabels: {} }));
+fs.writeFileSync(configFile, JSON.stringify({
+  approvalLabels: { review: { label: 'review_needed', value: '1', name: '承認依頼', action: '確認する' } },
+}));
 const prevConfig = process.env.HCT_CONFIG;
+const prevState = process.env.XDG_STATE_HOME;
 process.env.HCT_CONFIG = configFile;
+process.env.XDG_STATE_HOME = state;
 after(() => {
   if (prevConfig === undefined) delete process.env.HCT_CONFIG;
   else process.env.HCT_CONFIG = prevConfig;
+  if (prevState === undefined) delete process.env.XDG_STATE_HOME;
+  else process.env.XDG_STATE_HOME = prevState;
   fs.rmSync(state, { recursive: true, force: true });
 });
 
@@ -55,9 +63,10 @@ const childTerminal = ({
   ...extra,
 });
 
-const seatRecord = ({ slug = 'shop-api', kind = 'seat', phase = 'running', address = 't2', created = CREATED, agent = 'codex', launch = 'l1' } = {}) => ({
+const seatRecord = ({ slug = 'shop-api', kind = 'seat', phase = 'running', address = 't2', created = CREATED, agent = 'codex', launch = 'l1', session = '11111111-2222-4333-8444-555555555555' } = {}) => ({
   slug, kind, phase, agent, launch, cwd: '/w/shop-api',
   terminal: { core: CORE, address, created_ms: created },
+  conversations: session ? { [agent]: { session, updated_ms: STOPPED } } : {},
   previous: [],
   labels: { 'tree.parent': 'coord' },
 });
@@ -239,4 +248,71 @@ test('hct close CLI rejects --force with --if-closable and incomplete or stray p
   assert.match(fail(['shop-api', '--parent', 'coord']), /--if-closable と一緒に指定する/);
   assert.match(fail(['shop-api', '--if-closable', '--parent', 'coord', '--address', 't2', '--created', 'abc', '--turn', '1']), /--created は 0 以上の整数/);
   assert.match(fail(['shop-api', '--if-closable', '--parent', 'coord', '--address', 't2', '--created', '1', '--turn=-1']), /--turn は 0 以上の整数/);
+});
+
+test('verifyClosableChild refuses approvalLabels, unrecorded file-report done, and post-I/O TOCTOU changes', async () => {
+  await assert.rejects(verifyClosableChild('shop-api', PIN, makeDeps({
+    terminals: [coordTerminal, childTerminal({ labels: { review_needed: '1' } })],
+  })), /承認依頼 の承認待ち/);
+
+  createNode('shop-api');
+  writeShared('shop-api', 'result.md', '完了');
+  writeShared('shop-api', 'report.json', JSON.stringify({ version: 1, status: 'done', generation: '0123456789abcdef' }));
+  const recordWithGen = { ...seatRecord(), generation: '0123456789abcdef', requested_ms: CREATED };
+  assert.equal(hasUnrecordedDone('shop-api', recordWithGen, childTerminal({ turn: 1 })), true);
+  await assert.rejects(closeClosableChild('shop-api', { ...PIN, turn: 1 }, {
+    ...makeDeps({ record: recordWithGen, terminals: [coordTerminal, childTerminal({ turn: 1 })] }),
+    closeSeat: async (slug, options) => {
+      if (!options.force && hasUnrecordedDone(slug, recordWithGen, childTerminal({ turn: 1 }))) {
+        throw new Error(`${slug} の完了報告がまだ記録されていない。hct check を実行してから閉じる`);
+      }
+      await options.guard();
+    },
+  }), /完了報告がまだ記録されていない/);
+
+  const race = async ({ afterTerminal = childTerminal(), afterRecord = seatRecord(), afterJobs = [], extraAfterTerminals = [], via = 'inspect' } = {}) => {
+    let phase = 'before';
+    const deps = makeDeps({
+      reports: via === 'recheck' ? [] : [doneReport()],
+      facts: via === 'recheck' ? new Map([['t2', {
+        status: 'known',
+        prs: [{ ref: 'acme/shop#42', title: 'Fix', state: 'MERGED', ended: STOPPED + 10_000, head: 'abc123', issues: issuesInText('') }],
+        outdated: false,
+        failed: false,
+      }]]) : new Map([['t2', { status: 'known', prs: [], outdated: false, failed: false }]]),
+      recheck: async () => {
+        phase = 'after';
+        return {
+          status: 'known',
+          prs: [{ ref: 'acme/shop#42', title: 'Fix', state: 'MERGED', ended: STOPPED + 10_000, head: 'abc123', issues: issuesInText('') }],
+          outdated: false,
+          failed: false,
+        };
+      },
+    });
+    deps.inspectFolder = async () => {
+      if (via === 'inspect') phase = 'after';
+      return CLEAN_FOLDER;
+    };
+    let jobCalls = 0;
+    deps.findJobs = () => {
+      jobCalls += 1;
+      return jobCalls >= 2 ? afterJobs : [];
+    };
+    deps.readSessions = async () => ({
+      core: CORE,
+      terminals: phase === 'after' ? [coordTerminal, afterTerminal, ...extraAfterTerminals] : [coordTerminal, childTerminal()],
+    });
+    deps.readSeatRecord = slug => (slug === 'shop-api' ? (phase === 'after' ? afterRecord : seatRecord()) : null);
+    deps.readConversation = record => (record.conversations?.[record.agent] ?? null);
+    return verifyClosableChild('shop-api', PIN, deps);
+  };
+
+  await assert.rejects(race({ via: 'recheck', afterTerminal: childTerminal({ turn: 4 }) }), /確認中にエージェントが動いた/);
+  await assert.rejects(race({ afterTerminal: childTerminal({ statusState: 'working' }) }), /確認中にエージェントが作業中になった/);
+  await assert.rejects(race({ afterTerminal: childTerminal({ status_ms: STOPPED + 500 }) }), /確認中にエージェントの状態が変わった/);
+  await assert.rejects(race({ afterRecord: seatRecord({ session: '99999999-2222-4333-8444-555555555555' }) }), /確認中に会話が変わった/);
+  await assert.rejects(race({ afterJobs: [{ name: 'node', pid: 42, start: '1' }] }), /終了直前に動いているプロセスが見つかった/);
+  await assert.rejects(race({ afterJobs: null }), /終了直前に動いているプロセスを確認できない/);
+  await assert.rejects(race({ extraAfterTerminals: [{ address: 't9', name: 'sub', parent: 't2', die_with_parent: true, state: 'live', cwd: '/w', created_ms: NOW, status_ms: NOW, labels: {} }] }), /確認中に一緒に終了する子が増えた/);
 });

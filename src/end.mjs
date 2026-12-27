@@ -1,20 +1,19 @@
 import fs from 'node:fs';
 import { agentName, resumeCommand, sessionOf } from './agents.mjs';
 import { buildBoard } from './board.mjs';
-import { findSharers, inspectNow, isClosable, isCoordinator, jobsIn, jobsText, judge } from './closing.mjs';
+import { findSharers, inspectNow, isClosable, jobsIn, jobsText, judge } from './closing.mjs';
 import { HctError } from './errors.mjs';
 import { attachCommand, coreIsRunning, currentFolders, readAllSessions, readSession, readSessionAmongAll, rpc, terminalCommand } from './hc.mjs';
 import { findTranscript } from './limits.mjs';
 import { ownPullRequests } from './links.mjs';
 import { withLock } from './lock.mjs';
-import { createLookup, linkFacts } from './lookup.mjs';
 import { conversationOf, endingsFile, placeOf, readRecord, recordEnding, samePlace, withNode, writeRecord } from './nodes.mjs';
 import { describeNodes } from './observe.mjs';
 import { foregroundPids, readiness } from './resume.mjs';
-import { close, dependents, settle } from './seats.mjs';
-import { readChecks } from './status.mjs';
+import { seatIn } from './seat-close.mjs';
+import { close, dependents } from './seats.mjs';
 import { clean } from './text.mjs';
-import { assertSlug, slugOf } from './tree.mjs';
+import { slugOf } from './tree.mjs';
 import { listActive, listReports } from './waits.mjs';
 
 const KILL_LIMIT_MS = 30_000;
@@ -35,13 +34,7 @@ const DRAFT = '入力欄に書きかけの文章があるかは、hc からは�
 const pause = time => new Promise(resolve => { setTimeout(resolve, time); });
 const flatten = nodes => nodes.flatMap(node => [node, ...flatten(node.children)]);
 
-export function seatIn(stored, all, terminal) {
-  const isOpen = stored?.kind === 'seat' && stored.phase !== 'closed';
-  if (!isOpen && !terminal.labels?.['seat.launch']) return null;
-  const record = isOpen ? settle(stored, all) : null;
-  if (samePlace(record?.terminal, placeOf(all.core, terminal))) return record;
-  throw new HctError('席の記録とターミナルが合わず、席かどうかを確かめられない');
-}
+export { seatIn };
 
 function identityOf(all, terminal) {
   const { core } = all;
@@ -335,104 +328,4 @@ export function describeEnding({ name, identity, resume }, { state, reason, chan
     };
     default: return describeRefusal({ name, address }, reason);
   }
-}
-
-const refusalList = ({ remaining, unconfirmed, doubt }) => [
-  ...remaining.map(({ text }) => text),
-  ...unconfirmed.map(({ text }) => `確認できない: ${text}`),
-  ...(remaining.length === 0 && unconfirmed.length === 0 && doubt ? [doubt] : []),
-];
-
-async function defaultRecheck(cwd) {
-  const lookup = createLookup();
-  try {
-    return await lookup.recheck(cwd);
-  } finally {
-    lookup.stop();
-  }
-}
-
-export async function verifyClosableChild(slug, { parent, address, created_ms: created, turn }, {
-  isCoreRunning = coreIsRunning,
-  readSessions = readAllSessions,
-  readWaits = () => listActive().catch(() => null),
-  readReports = () => listReports().catch(() => null),
-  readFolders = currentFolders,
-  readSeats = describeNodes,
-  readFacts = linkFacts,
-  recheck = defaultRecheck,
-  inspectFolder = inspectNow,
-  findJobs = jobsIn,
-  readSeatRecord = readRecord,
-  checksOf = readChecks,
-  checkReadiness = readiness,
-  self = process.env.HC_TERMINAL_ID,
-} = {}) {
-  assertSlug(slug);
-  assertSlug(parent);
-  if (slug === 'coord' || slug === parent) throw new HctError(`${slug} は管理下の子の席ではないため閉じない`);
-  if (!await isCoreRunning()) throw new HctError('hc が動いていないため閉じない');
-  const all = await readSessions();
-  const terminals = all.terminals.filter(terminal => terminal.state === 'live');
-  const terminal = terminals.find(other => other.address === address);
-  if (!terminal) throw new HctError(`${slug}（${address}）はすでに終了している`);
-  if (terminal.created_ms !== created) throw new HctError(`${slug} は依頼時とは別の席（作成時刻が異なる）に入れ替わっているため閉じない`);
-  if (slugOf(terminal) !== slug) throw new HctError(`端末 ${address} の名前が変わっているため閉じない`);
-  if (terminal.labels?.['tree.parent'] !== parent) throw new HctError(`${slug} は ${parent} 直下の管理された子ではないため閉じない`);
-  const record = seatIn(readSeatRecord(slug), all, terminal);
-  if (!record) throw new HctError(`${slug} は席ではないため閉じない`);
-  if (!Number.isInteger(terminal.turn) || terminal.turn !== turn) throw new HctError(`${slug} は依頼後にエージェントが動いたか、ターンを確認できないため閉じない`);
-  const busy = STATES[terminal.status?.state];
-  if (busy) throw new HctError(`${slug} のエージェントが${busy}のため閉じない`);
-  const notReady = checkReadiness(terminal);
-  if (notReady) throw new HctError(`${slug}: ${notReady.replace('宛先', 'このセッション')}`);
-  const dying = dyingWith(all, address);
-  if (dying.length > 0) throw new HctError(`${slug} には一緒に終了する子が動いている: ${dying.join('、')}`);
-
-  const [waits, reports, places, initialFacts] = await Promise.all([
-    readWaits(), readReports(), readFolders(terminals), readFacts(terminals),
-  ]);
-  const seats = readSeats(all);
-  const checks = checksOf();
-  const facts = new Map(initialFacts ?? []);
-  const nodeFrom = currentFacts => flatten(buildBoard({ terminals, waits, facts: currentFacts, seats, checks }).roots).find(entry => entry.address === address);
-  let node = nodeFrom(facts);
-  if (!node?.managed || node.parent?.slug !== parent) throw new HctError(`${slug} は ${parent} 直下の管理された子として確認できないため閉じない`);
-  if (isCoordinator(node) || !isClosable(node, self)) throw new HctError(`${slug} は閉じられる状態ではないため閉じない`);
-
-  const cwd = places.get(address);
-  let pullsFailed = false;
-  if (pullsOf(node).length > 0) {
-    const fresh = cwd ? await recheck(cwd).catch(() => null) : null;
-    if (fresh) {
-      facts.set(address, fresh);
-      node = nodeFrom(facts);
-      if (!node?.managed || node.parent?.slug !== parent || isCoordinator(node) || !isClosable(node, self)) {
-        throw new HctError(`${slug} の状態が変わったため閉じない`);
-      }
-    } else {
-      pullsFailed = true;
-    }
-  }
-  const folder = await inspectFolder(node, cwd);
-  const sharers = findSharers(address, cwd, terminals, places);
-  const jobs = findJobs(terminal);
-  const closing = judge(node, { waits, reports, terminals, seats: seats.open, unreadable: seats.unreadable, folder, jobs, sharers });
-  if (pullsFailed && closing.restsOnPull) throw new HctError('閉じる理由の PR の状態を、GitHub で確かめ直せないため閉じない');
-  if (!closing.isCandidate) {
-    const reasons = refusalList(closing);
-    throw new HctError(`${slug} は「閉じてよさそう」ではないため閉じない${reasons.length > 0 ? `: ${reasons.join('、')}` : ''}`);
-  }
-  return { terminal, node, closing };
-}
-
-export async function closeClosableChild(slug, expected, { closeSeat = close, ...deps } = {}) {
-  assertSlug(slug);
-  assertSlug(expected.parent);
-  if (slug === 'coord' || slug === expected.parent) throw new HctError(`${slug} は管理下の子の席ではないため閉じない`);
-  return closeSeat(slug, {
-    force: false,
-    onlySeat: true,
-    guard: () => verifyClosableChild(slug, expected, deps),
-  });
 }

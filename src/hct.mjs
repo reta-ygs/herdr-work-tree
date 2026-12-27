@@ -4,7 +4,7 @@ import { buildBoard, filterBoard, serializeLimit, serializeLost, serializeNode, 
 import { check, inspectBeforeWait } from './check.mjs';
 import { judgeNow, known as knownFacts, markOf } from './closing.mjs';
 import { responsibleFor, serializeDependencies, slugInRef } from './dependencies.mjs';
-import { closeClosableChild } from './end.mjs';
+import { closeClosableChild } from './seat-close.mjs';
 import { HctError, notFound, usageError } from './errors.mjs';
 import { coreIsRunning, listTerminals, readAllSessions, readSessions, setLabels } from './hc.mjs';
 import { supportsLinks } from './hyperlinks.mjs';
