@@ -80,7 +80,7 @@ const doneReport = ({ slug = 'shop-api', address = 't2', created = CREATED, turn
 
 const seatInfo = ({ address = 't2', slug = 'shop-api', kind = 'seat', unread = false, problem = null, limit = null } = {}) => ({
   nodes: new Map([[address, { slug, kind, phase: 'running', empty: false, session: null, unread, problem, limit, previous: [] }]]),
-  open: [{ slug, kind, phase: 'running', labels: { 'tree.parent': 'coord' } }],
+  open: [{ slug, parent: 'coord' }],
   unreadable: [],
   limits: [],
   lost: [],
@@ -234,7 +234,7 @@ test('verifyClosableChild refuses remaining work, waits, folder changes, process
 });
 
 test('hct close CLI rejects --force with --if-closable and incomplete or stray pin flags', () => {
-  const cli = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../src/hct.mjs');
+  const cli = path.resolve(import.meta.dirname, '../src/hct.mjs');
   const fail = args => {
     try {
       execFileSync(process.execPath, [cli, 'close', ...args], { encoding: 'utf8', stdio: 'pipe' });
@@ -270,10 +270,21 @@ test('verifyClosableChild refuses approvalLabels, unrecorded file-report done, a
     },
   }), /完了報告がまだ記録されていない/);
 
-  const race = async ({ afterTerminal = childTerminal(), afterRecord = seatRecord(), afterJobs = [], extraAfterTerminals = [], via = 'inspect' } = {}) => {
+  const race = async ({
+    afterTerminal = childTerminal(),
+    afterRecord = seatRecord(),
+    afterJobs = [],
+    extraAfterTerminals = [],
+    afterWaits = [],
+    afterReports = undefined,
+    afterSeats = undefined,
+    afterUnrecordedDone = false,
+    via = 'inspect',
+  } = {}) => {
     let phase = 'before';
+    const initialReports = via === 'recheck' ? [] : [doneReport()];
     const deps = makeDeps({
-      reports: via === 'recheck' ? [] : [doneReport()],
+      reports: initialReports,
       facts: via === 'recheck' ? new Map([['t2', {
         status: 'known',
         prs: [{ ref: 'acme/shop#42', title: 'Fix', state: 'MERGED', ended: STOPPED + 10_000, head: 'abc123', issues: issuesInText('') }],
@@ -303,8 +314,12 @@ test('verifyClosableChild refuses approvalLabels, unrecorded file-report done, a
       core: CORE,
       terminals: phase === 'after' ? [coordTerminal, afterTerminal, ...extraAfterTerminals] : [coordTerminal, childTerminal()],
     });
+    deps.readWaits = async () => (phase === 'after' ? afterWaits : []);
+    deps.readReports = async () => (phase === 'after' && afterReports !== undefined ? afterReports : initialReports);
+    deps.readSeats = () => (phase === 'after' && afterSeats !== undefined ? afterSeats : seatInfo());
     deps.readSeatRecord = slug => (slug === 'shop-api' ? (phase === 'after' ? afterRecord : seatRecord()) : null);
     deps.readConversation = record => (record.conversations?.[record.agent] ?? null);
+    deps.checkUnrecordedDone = () => (phase === 'after' ? afterUnrecordedDone : false);
     return verifyClosableChild('shop-api', PIN, deps);
   };
 
@@ -315,4 +330,21 @@ test('verifyClosableChild refuses approvalLabels, unrecorded file-report done, a
   await assert.rejects(race({ afterJobs: [{ name: 'node', pid: 42, start: '1' }] }), /終了直前に動いているプロセスが見つかった/);
   await assert.rejects(race({ afterJobs: null }), /終了直前に動いているプロセスを確認できない/);
   await assert.rejects(race({ extraAfterTerminals: [{ address: 't9', name: 'sub', parent: 't2', die_with_parent: true, state: 'live', cwd: '/w', created_ms: NOW, status_ms: NOW, labels: {} }] }), /確認中に一緒に終了する子が増えた/);
+  await assert.rejects(race({ extraAfterTerminals: [childTerminal({ address: 't9', slug: 'worker-a', parent: 'shop-api' })] }), /子のセッション/);
+  await assert.rejects(race({
+    afterSeats: { ...seatInfo(), open: [...seatInfo().open, { slug: 'worker-b', parent: 'shop-api' }] },
+  }), /子のセッション/);
+  await assert.rejects(race({ afterSeats: { ...seatInfo(), unreadable: ['worker-c'] } }), /記録を読めない/);
+  await assert.rejects(race({ afterSeats: seatInfo({ unread: true }) }), /読んでいない結果/);
+  await assert.rejects(race({ afterSeats: seatInfo({ problem: '大きすぎる' }) }), /報告された結果（読めない）/);
+  await assert.rejects(race({ afterUnrecordedDone: true }), /完了報告がまだ記録されていない/);
+  await assert.rejects(race({
+    afterWaits: [buildWait({ kind: 'review', reference: 'Spec', instruction: 'next', slug: 'shop-api', now: new Date(NOW) })],
+  }), /終わっていない待ち/);
+  await assert.rejects(race({
+    afterWaits: [buildWait({ kind: 'work', reference: 'shop-api', instruction: 'next', slug: 'web', now: new Date(NOW) })],
+  }), /完了を待つ登録/);
+  await assert.rejects(race({ afterWaits: null }), /待ち情報を取得できない/);
+  await assert.rejects(race({ afterReports: null }), /完了の報告を取得できない/);
+  await assert.rejects(race({ afterTerminal: childTerminal({ labels: { review_needed: '1' } }) }), /承認依頼 の承認待ち/);
 });

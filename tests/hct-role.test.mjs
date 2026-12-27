@@ -189,7 +189,7 @@ test('the coordinator closing delegation rule matches role output, launch duties
     assert.doesNotMatch(DUTIES.seat, pattern);
     assert.doesNotMatch(leadRole, pattern);
   }
-  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const root = path.resolve(import.meta.dirname, '..');
   const skill = fs.readFileSync(path.join(root, 'skills/work-tree/SKILL.md'), 'utf8');
   const manual = fs.readFileSync(path.join(root, 'docs/manual.ja.md'), 'utf8');
   const cli = fs.readFileSync(path.join(root, 'src/hct.mjs'), 'utf8');

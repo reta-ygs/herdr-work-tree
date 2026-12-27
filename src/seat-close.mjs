@@ -1,6 +1,7 @@
 import { buildBoard } from './board.mjs';
 import { findSharers, inspectNow, isClosable, isCoordinator, jobsIn, judge } from './closing.mjs';
 import { HctError } from './errors.mjs';
+import { hasUnrecordedDone } from './file-report.mjs';
 import { coreIsRunning, currentFolders, readAllSessions } from './hc.mjs';
 import { ownPullRequests } from './links.mjs';
 import { createLookup, linkFacts } from './lookup.mjs';
@@ -57,6 +58,7 @@ export async function verifyClosableChild(slug, { parent, address, created_ms: c
   readConversation = conversationOf,
   checksOf = readChecks,
   checkReadiness = readiness,
+  checkUnrecordedDone = hasUnrecordedDone,
   self = process.env.HC_TERMINAL_ID,
 } = {}) {
   assertSlug(slug);
@@ -126,9 +128,10 @@ export async function verifyClosableChild(slug, { parent, address, created_ms: c
     throw new HctError(`${slug} は「閉じてよさそう」ではないため閉じない${reasons.length > 0 ? `: ${reasons.join('、')}` : ''}`);
   }
 
-  const after = await readSessions();
+  const [after, afterWaits, afterReports] = await Promise.all([readSessions(), readWaits(), readReports()]);
   if (after.core !== snapshot.core) throw new HctError(`${slug} は確認中に別の hc へ切り替わったため閉じない`);
-  const current = after.terminals.find(other => other.state === 'live' && other.address === address);
+  const afterTerminals = after.terminals.filter(other => other.state === 'live');
+  const current = afterTerminals.find(other => other.address === address);
   if (!current) throw new HctError(`${slug}（${address}）は確認中に終了したため閉じない`);
   if (current.created_ms !== created) throw new HctError(`${slug} は確認中に別の席（作成時刻が異なる）へ入れ替わったため閉じない`);
   if (slugOf(current) !== slug) throw new HctError(`端末 ${address} は確認中に名前が変わったため閉じない`);
@@ -157,8 +160,32 @@ export async function verifyClosableChild(slug, { parent, address, created_ms: c
   const afterJobs = findJobs(current);
   if (!afterJobs) throw new HctError(`${slug} は終了直前に動いているプロセスを確認できないため閉じない`);
   if (afterJobs.length > 0) throw new HctError(`${slug} は終了直前に動いているプロセスが見つかったため閉じない`);
+  if (checkUnrecordedDone(slug, afterRecord, current)) {
+    throw new HctError(`${slug} の完了報告がまだ記録されていない。hct check を実行してから閉じる`);
+  }
 
-  return { terminal: current, node, closing };
+  const afterSeats = readSeats(after);
+  const afterNode = flatten(buildBoard({ terminals: afterTerminals, waits: afterWaits, facts, seats: afterSeats, checks: checksOf() }).roots).find(entry => entry.address === address);
+  if (!afterNode?.managed || afterNode.parent?.slug !== parent || isCoordinator(afterNode) || !isClosable(afterNode, self)) {
+    throw new HctError(`${slug} の状態が確認中に変わったため閉じない`);
+  }
+  const afterClosing = judge(afterNode, {
+    waits: afterWaits,
+    reports: afterReports,
+    terminals: afterTerminals,
+    seats: afterSeats.open,
+    unreadable: afterSeats.unreadable,
+    folder,
+    jobs: afterJobs,
+    sharers,
+  });
+  if (pullsFailed && afterClosing.restsOnPull) throw new HctError('閉じる理由の PR の状態を、GitHub で確かめ直せないため閉じない');
+  if (!afterClosing.isCandidate) {
+    const reasons = refusalList(afterClosing);
+    throw new HctError(`${slug} は確認中に「閉じてよさそう」ではなくなったため閉じない${reasons.length > 0 ? `: ${reasons.join('、')}` : ''}`);
+  }
+
+  return { terminal: current, node: afterNode, closing: afterClosing };
 }
 
 export async function closeClosableChild(slug, expected, { closeSeat = close, ...deps } = {}) {
