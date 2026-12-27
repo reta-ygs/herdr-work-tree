@@ -57,7 +57,7 @@ test('an option chosen in the view reaches the idle session with the question an
   await press('desk', 'right', /\[質問 1\][^]*扉はどちら向き[^\n]*\n│? +受付の作業 · gate/);
   const detail = await openQuestion('扉はどちら');
   assert.match(detail, /\[1\] 内側（狭い）[^\n]*\n[^\n]*\[2\] 外側[^\n]*\n[^\n]*\[r\] 文章で答える[^\n]*\n[^\n]*\[d\] もう答えた（送らずに一覧から消す）/);
-  assert.match(await choose('内側（狭い）', EDITING), /質問: 扉はどちら向きに開けますか？\n答え: 内側（狭い）/);
+  assert.match(await choose('内側（狭い）', EDITING), /│質問: 扉はどちら向きに開けますか？ *│[^\n]*\n[^\n]*│答え: 内側（狭い）/);
   await paste('取っ手は左', CHECKING);
   await send(/gate（t\w+）に送った/);
   await until(async () => (await answersFor('gate', question)).length === 1, '回答');

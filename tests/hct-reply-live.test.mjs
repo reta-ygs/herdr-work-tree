@@ -18,7 +18,7 @@ test('an approval typed in the view is recorded and reaches the waiting session 
   assert.equal(stored(id).state, 'waiting');
 
   await open(shortOf(id));
-  assert.match(await choose('承認する', EDITING), /回答: 承認\n宛先: gate（t\w+） {2}待機中\n待ち: 仕様: 締め日/);
+  assert.match(await choose('承認する', EDITING), /回答: 承認[^\n]*\n[^\n]*│宛先: gate（t\w+） {2}待機中 *│[^\n]*\n[^\n]*│待ち: 仕様: 締め日/);
   assert.match(await paste('月末締めで進めてください。$(touch pwned) `x`', CHECKING), /宛先: gate（t\w+）[^]*月末締めで進めてください。/);
   assert.equal(stored(id).state, 'waiting');
   await send(/回答を記録し、gate（t\w+）に送った/);
@@ -30,7 +30,7 @@ test('an approval typed in the view is recorded and reaches the waiting session 
   assert.match(text, /回答: 承認（approved）.*「月末締めで進めてください。\$\(touch pwned\) `x`」.*「仕様: 締め日を反映」 後続作業が済んだら hct ok review-\w+ --done/);
   assert.equal(fs.existsSync(path.join(work, 'pwned')), false);
   await shows('desk', LIST);
-  await shows('desk', /再開できる 1\n[^]*▸ 受付の作業/);
+  await shows('desk', /│再開できる 1 *│[^\n]*\n│[^\n]*▸ 受付の作業/);
   await succeed('check');
   assert.equal(await count('gate', '仕様: 締め日'), 1);
   await succeed('ok', id, '--done');
@@ -47,15 +47,15 @@ test('a change request keeps pasted lines and typed text through redraws, a canc
   await becomes('api', 'working');
   await becomes('gate', 'working');
   const editing = await shows('desk', /作業中のため、いま送ると回答の記録だけになる/);
-  assert.match(editing, /一行目\n二行目/);
+  assert.match(editing, /│一行目 *│[^\n]*\n[^\n]*│二行目/);
   await keys('desk', 'x');
   await shows('desk', /二行目x/);
 
   await press('desk', 'esc', /操作選択中/);
   assert.deepEqual([stored(id).state, eventsOf(id)], ['waiting', 0]);
-  assert.match(await choose('変更を依頼する', EDITING), /一行目\n二行目x/);
+  assert.match(await choose('変更を依頼する', EDITING), /│一行目 *│[^\n]*\n[^\n]*│二行目x/);
   await press('desk', 'enter', CHECKING);
-  assert.match(await send(/セッションには届いていない/), /理由: 宛先のエージェントが待機中ではない\n次にすること: 待機中になったら、この待ちの詳細から「回答をもう一度送る」/);
+  assert.match(await send(/セッションには届いていない/), /│理由: 宛先のエージェントが待機中ではない *│[^\n]*\n[^\n]*│次にすること: 待機中になったら、この待ちの詳細から「回答をもう一度送る」/);
   const wait = stored(id);
   assert.deepEqual([wait.state, wait.ext.outcome, wait.ext.note, wait.ext.resume.state], ['triggered', 'changes', '一行目\n二行目x', 'unsent']);
   await becomes('gate', 'idle');
@@ -65,7 +65,7 @@ test('a change request keeps pasted lines and typed text through redraws, a canc
   await press('desk', 'enter', LIST);
   await shows('desk', /あなたの回答は未送信/);
   await open(shortOf(id));
-  assert.match(await choose('回答をもう一度送る', CHECKING), /回答: 変更の依頼[^]*一行目\n二行目x/);
+  assert.match(await choose('回答をもう一度送る', CHECKING), /回答: 変更の依頼[^]*│一行目 *│[^\n]*\n[^\n]*│二行目x/);
   await send(/gate（t\w+）に送った/);
   await until(async () => /「一行目 ⏎ 二行目x」（⏎ は改行）/.test(await received('gate')), '改行を含む回答');
   assert.equal(await count('gate', '画面の案'), 1);

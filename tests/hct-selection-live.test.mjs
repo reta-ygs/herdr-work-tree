@@ -61,7 +61,7 @@ test('a wait without an action of its own can be read in a small pane from both 
   await press('low', 'right', /\[質問 \d+\]/);
   await press('low', 'right', /\[依存 \d+\]/);
   for (const [slug, shown, other] of [['lead', first, second], ['coord', second, first]]) {
-    await moveTo('low', new RegExp(`${slug} [^\\n]*\\d件が待つ\\n❯ └ \\S 門の作業`));
+    await moveTo('low', new RegExp(`${slug} [^\\n]*\\d件が待つ *│?[^\\n]*\\n│?❯ └ \\S 門の作業`));
     await press('low', 'enter', /操作選択中/);
     await shows('low', new RegExp(`hct ok (${shown}|${other})`));
     await press('low', 'esc', /\[依存 \d+\]/);
