@@ -6,7 +6,7 @@ import { fake, hct, hctWith, keys, list, moveTo, openBoard, press, screen, shows
 import { CHECKING, EDITING, LIST, becomes, choose, eventsOf, leave, paste, reaches, received, send, shortOf, stored } from './hct-reply-support.mjs';
 
 const QUESTIONS = /\[質問 \d+\]/;
-const DETAIL = /❯ 一覧へ戻る/;
+const DETAIL = /操作選択中/;
 const askAs = async (name, question, ...options) => {
   const { address } = await rpc('terminal.get', { terminal: name });
   const result = await hctWith({ HC_TERMINAL_ID: address }, 'ask', question, ...options);
@@ -176,28 +176,24 @@ test('after a question ends the next one is selected, and an outage does not hid
   await shows('row', /\[作業 \d+\]/);
   await press('row', 'right', /\[質問 4\]/);
   await moveTo('row', /❯ \? 西の門/);
-  await press('row', 'enter', /❯ 一覧へ戻る/);
+  await press('row', 'enter', /操作選択中/);
   await succeed('answered', ids[1]);
-  const ended = await shows('row', /この質問は、ほかで答えられたか閉じられた/);
-  assert.match(ended, /質問: 西の門を閉めますか？/);
-  assert.doesNotMatch(ended, /›/);
-  await press('row', 'enter', /\[質問 3\][^]*❯ \? 南の門/);
+  await shows('row', /\[質問 3\][^]*❯ \? 南の門/);
 
-  await press('row', 'enter', /› \? 南の門[^]*❯ 一覧へ戻る/);
+  await press('row', 'enter', /操作選択中/);
   const store = Number(process.env.HCT_TEST_SURREAL_PID);
   process.kill(store, 'SIGSTOP');
   try {
     const outage = await until(async () => {
       const text = await screen('row');
-      return /待ち情報を取得できない。いまは答えられない/.test(text) && text;
+      return /待ち情報を取得できない/.test(text) && text;
     }, '取得できない表示', 45_000);
-    assert.match(outage, /質問: 南の門を閉めますか？/);
-    assert.doesNotMatch(outage, /一覧にもうない|文章で答える/);
+    assert.doesNotMatch(outage, /文章で答える/);
   } finally {
     process.kill(store, 'SIGCONT');
   }
   await until(async () => /質問: 南の門を閉めますか？[^]*文章で答える/.test(await screen('row')), '取得できた後の表示', 45_000);
-  await press('row', 'enter', /\[質問 3\][^]*❯ \? 南の門/);
+  await press('row', 'esc', /\[質問 3\][^]*❯ \? 南の門/);
   await press('row', 'ctrl+c', /view exit 0/);
   for (const id of [ids[0], ids[2], ids[3]]) await succeed('cancel', id);
 });
@@ -231,9 +227,9 @@ test('a small pane shows a long question and all of its options', async () => {
   await openBoard('low', 60, 15, '');
   await shows('low', /\[作業 \d+\]/);
   await press('low', 'right', /\[質問 1\][^]*❯ \? 1 番の檻[^\n]*\n[^\n]*\n[^\n]*…[^\n]*\n +受付の作業/);
-  await press('low', 'enter', /質問: 1 番の檻[^]*❯ 一覧へ戻る[^]*↓ \d/);
-  await moveTo('low', /❯ 8 番から直す/);
-  await shows('low', /質問: 1 番の檻[^]*❯ 8 番から直す/);
+  await press('low', 'enter', /質問: 1 番の檻[^]*操作選択中[^]*↓\d/);
+  await moveTo('low', /❯ .*8 番から直す/);
+  await shows('low', /質問: 1 番の檻[^]*❯ .*8 番から直す/);
   await press('low', 'enter', EDITING);
   await shows('low', /答え: 8 番から直す/);
   await press('low', 'enter', CHECKING);
@@ -246,15 +242,11 @@ test('a small pane shows a long question and all of its options', async () => {
   const long = `${'倉庫の担当者が毎朝在庫を数え直し、差が出た商品だけを画面で直す。'.repeat(40).slice(0, 988)}ここが質問の最後ですか？`;
   const { id: longest } = await askAs('gate', long);
   await shows('low', /\[質問 1\][^]*❯ \? 倉庫の担当者/);
-  await press('low', 'enter', /❯ 一覧へ戻る\n +質問の全文を読む/);
-  await moveTo('low', /❯ 質問の全文を読む/);
-  await press('low', 'enter', /質問の全文\n[^\n]*1〜\d+ \/ \d+ 行（↑↓ で読む）/);
-  await keys('low', ...Array.from({ length: 50 }, () => 'down'));
-  await shows('low', /ここが質問の最後ですか？[^]*Enter: 詳細へ戻る/);
-  await new Promise(resolve => setTimeout(resolve, 800));
-  await press('low', 'enter', /❯ 一覧へ戻る/);
+  await press('low', 'enter', /操作選択中[^]*スクロール/);
+  await keys('low', ...Array.from({ length: 12 }, () => 'pagedown'));
+  await shows('low', /ここが質問の最後ですか？/);
   assert.equal(stored(longest).state, 'waiting');
-  await press('low', 'enter', /\[質問 1\]/);
+  await press('low', 'esc', /\[質問 1\]/);
   await press('low', 'ctrl+c', /view exit 0/);
   await succeed('cancel', longest);
   assert.deepEqual(sql('SELECT VALUE wait_id FROM wait WHERE ext.kind = "question" AND state IN ["waiting", "triggered"]'), []);

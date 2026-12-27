@@ -35,7 +35,7 @@ test('a reported end is enough until the session works again', async () => {
   await shows('desk', /✕ lead/, 60_000);
   await openDetail('lead');
   await shows('desk', /完了を報告した[^]*にも動いている/);
-  await choose('desk', '一覧へ戻る', LIST);
+  await press('desk', 'esc', LIST);
 });
 
 test('a report made by an earlier session of the same name is not used', async () => {

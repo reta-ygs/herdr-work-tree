@@ -13,8 +13,8 @@ import {
 test('an approval typed in the view is recorded and reaches the waiting session once', async () => {
   const id = await review('仕様: 締め日');
   const detail = await open(shortOf(id));
-  assert.match(detail, /❯ 一覧へ戻る\n +承認する（文章は任意）\n +変更を依頼する（文章が必要）/);
-  await press('desk', 'enter', LIST);
+  assert.match(detail, /承認する（文章は任意）[^]*変更を依頼する（文章が必要）/);
+  await press('desk', 'esc', LIST);
   assert.equal(stored(id).state, 'waiting');
 
   await open(shortOf(id));
@@ -51,7 +51,7 @@ test('a change request keeps pasted lines and typed text through redraws, a canc
   await keys('desk', 'x');
   await shows('desk', /二行目x/);
 
-  await press('desk', 'esc', /❯ 一覧へ戻る/);
+  await press('desk', 'esc', /操作選択中/);
   assert.deepEqual([stored(id).state, eventsOf(id)], ['waiting', 0]);
   assert.match(await choose('変更を依頼する', EDITING), /一行目\n二行目x/);
   await press('desk', 'enter', CHECKING);
@@ -96,16 +96,16 @@ test('an open detail never moves the cursor to another wait and outlives its ses
   const first = await ask('壁の色');
   const second = await ask('扉の色');
   await shows('desk', /確認が 2件/);
-  await choose('予備の作業', /❯ 一覧へ戻る/);
-  await moveTo('desk', /❯ 承認する 1\/2: 壁の色/);
+  await choose('予備の作業', /操作選択中/);
+  await moveTo('desk', /❯ .*承認する 1\/2: 壁の色/);
   await succeed('ok', first);
-  await shows('desk', /❯ 一覧へ戻る[^]*承認する 2\/2: 扉の色/);
+  await shows('desk', /承認する 2\/2: 扉の色/);
   await succeed('ok', first, '--done');
-  await shows('desk', /確認してほしいこと 2\/2: 扉の色[^]*❯ 一覧へ戻る\n +承認する 2\/2: 扉の色/);
+  await shows('desk', /確認してほしいこと 2\/2: 扉の色[^]*承認する 2\/2: 扉の色/);
 
   await rpc('terminal.kill', { terminal: 'spare' });
-  assert.match(await shows('desk', /動作中のセッションなし/), /❯ 一覧へ戻る\n +承認する 2\/2: 扉の色/);
-  await press('desk', 'enter', /❯ ! 扉の色[^\n]*\n +セッションなし · spare/);
+  assert.match(await shows('desk', /動作中のセッションなし/), /承認する 2\/2: 扉の色/);
+  await press('desk', 'esc', /❯ ! 扉の色[^\n]*\n +セッションなし · spare/);
   await succeed('ok', second);
   await shows('desk', /❯ ▸ 扉の色/);
   await succeed('ok', second, '--done');

@@ -665,7 +665,7 @@ programs.hct.settings = {
 ## エージェントを席で動かす
 
 ```sh
-hct run shop-api --agent codex --cwd ~/workspace/shop-api --brief brief.md --parent coord --issue TSK-711
+hct run shop-api --agent codex --cwd ~/workspace/shop-api --brief brief.md --parent coord --url https://linear.app/acme/issue/TSK-711
 hct next --parent coord
 hct why shop-api
 hct swap shop-api claude
@@ -1019,23 +1019,32 @@ hct adopt t15 --as shop-1234 --parent coord --subject work:shop/1234
 ターミナル ID と同じ形（`t12` など）の slug は使えない。
 子や待ち（宛先と `work` の対象）が元の slug を参照している間と、待ちを確認できない間は、別の slug に変えられない。
 
-## PR・Issue・プロジェクトを結び付ける
+## 関連先を結び付ける
 
 ```sh
-hct link shop-1234 --pr org/repo#123 --issue TSK-711 --project "決済基盤の刷新"
-hct link shop-1234 --remove TSK-711
-hct link shop-1234 --remove pr
+hct link shop-1234 --url https://github.com/acme/shop/pull/123 --url https://linear.app/acme/issue/TSK-711 --url https://example.slack.com/archives/C0123ABC
+hct link shop-1234 --remove https://linear.app/acme/issue/TSK-711
+hct link shop-1234 --remove url
 hct link shop-1234
-hct adopt t15 --as shop-1234 --issue https://linear.app/acme/issue/TSK-711
+hct adopt t15 --as shop-1234 --url https://linear.app/acme/issue/TSK-711
 
 hct ls --issue TSK-711
-hct ls --pr org/repo#123 --json
+hct ls --pr acme/shop#123 --json
+hct ls --url https://example.slack.com/archives/C0123ABC
 ```
 
 - 未管理のセッションにも付けられる。
-- `--pr`・`--issue`・`--project` は繰り返し指定でき、既存のリンクに追加する。
-- `--remove` には、外すリンクか、種類ごと外す `pr`・`issue`・`project` を指定する。
-- `hct ls` で絞り込むと、該当するセッションとその祖先だけを表示する。
+- 関連先の登録は `hct link`・`hct adopt`・`hct run` とも `--url` に統一されている。
+  `--url` は繰り返し指定でき、PR やそのコメント・行アンカー、Linear の Issue やプロジェクト、Slack のチャンネルや特定の返信などの `https://` URL を、指定した行き先のまま個別に保存する。
+- `--url` で登録した URL はブランチからの PR・Issue 自動検出とは別に保存し、同じ種類の親からの引き継ぎ（`link.url`）より優先する。
+  PR の終了による「閉じてよさそう」判定はブランチ検出または旧形式の `link.pr` のみを対象とし、`--url` で付けた参照 PR や親から引き継いだ PR では終了扱いにしない。
+  `--url` で付けた Linear Issue への `hct done <Issue>` は、そのセッション自身の登録に限り完了報告として認識する。
+- 以前の版で保存された URL のない Issue 番号やプロジェクト名も、勝手に URL 化せずにそのまま表示し、`--remove` で外せる。
+  以前の版で保存された PR・Issue・プロジェクトの手動リンクは、同じ種類の自動検出と親からの引き継ぎより優先する。
+- `--remove` には、外す URL か、`--url` で登録したものをまとめて外す `url` を指定する。
+  以前の版で保存された手動リンクは、個別の参照（`TSK-711` 等）や種類ごと外す `pr`・`issue`・`project` で外せる。
+- `hct ls` の絞り込みでは、引き続き `--pr`・`--issue`・`--project` と `--url` を使える。
+  該当するセッションとその祖先だけを表示する。
   同じ種類を複数指定するとどれか、違う種類を指定するとすべてに該当するものを選ぶ。
   PR を確認できず、該当するか分からないセッションがあれば件数を表示する。
   手動のリンクだけで該当しないと分かるセッションは数えない。
@@ -1112,9 +1121,10 @@ Issue のチーム名は、次の規則で判定する。
 - PR 本文では、`linear.app` の URL か `Fixes TSK-1` の形なら候補にする。
   単に書かれただけのキーは、裏付けがあるチーム名に限る。
 
-判定が外れたときは `hct link` で正しいものを付ける。
+ブランチから検出できない関連先や、正しい PR・Issue・プロジェクト・Slack の URL は `hct link --url` で併せて記録する。
+`--url` の登録はブランチの自動検出を上書きせず、別に保持する。
 `hct` は Linear に接続しないため、プロジェクトは自動では分からない。
-Linear に接続できるエージェントが、作業の開始時に `hct link` で記録する。
+Linear に接続できるエージェントが、作業の開始時に `hct link --url` で記録する。
 
 ## 待ちを登録し、解消する
 

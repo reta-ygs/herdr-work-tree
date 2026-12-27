@@ -690,7 +690,7 @@ impl App {
 
     fn block_if_jumped(&mut self, now: Instant) -> bool {
         if self.is_jump_guarded(now) {
-            self.cursor_jumped_at = None;
+            self.cursor_jumped_at = Some(now);
             self.notice = Some(Notice {
                 text: JUMP_GUARD_NOTICE.to_string(),
                 is_error: false,

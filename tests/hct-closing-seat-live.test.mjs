@@ -23,13 +23,13 @@ test('a seat is closed from its detail by the same checks as hct close', async (
   const reported = await hct('report', file, '--slug', 'api');
   assert.equal(reported.code, 0, reported.stderr);
   await shows('desk', /api[^\n]*\n[^\n]*(結果|報告)/, 30_000);
-  await choose('desk', 'api', /❯ 一覧へ戻る/);
+  await choose('desk', 'api', /操作選択中/);
   assert.match(await choose('desk', CLOSE, /閉じていない/), /席は、残っているものを片付けるまで閉じられない: [^]*読んでいない結果/);
   await back('desk');
   await succeed('result', 'api');
   assert.equal(await isRunning(address), true);
 
-  await choose('desk', 'api', /❯ 一覧へ戻る/);
+  await choose('desk', 'api', /操作選択中/);
   assert.match(await choose('desk', CLOSE, CONFIRM), /コミットしていない変更|フィルター/);
   move('claude', OTHER);
   assert.match(await confirm('desk', /閉じていない/), /会話が変わった/);
@@ -38,7 +38,7 @@ test('a seat is closed from its detail by the same checks as hct close', async (
   await back('desk');
   move('claude', session);
 
-  await choose('desk', 'api', /❯ 一覧へ戻る/);
+  await choose('desk', 'api', /操作選択中/);
   await choose('desk', CLOSE, CONFIRM);
   order('api', 'busy');
   await until(async () => (await terminal('api')).status?.state === 'working', '作業の再開');
@@ -48,7 +48,7 @@ test('a seat is closed from its detail by the same checks as hct close', async (
   order('api', 'もう一度');
   await ready('api', 'claude');
 
-  await choose('desk', 'api', /❯ 一覧へ戻る/);
+  await choose('desk', 'api', /操作選択中/);
   await choose('desk', CLOSE, CONFIRM);
   duringInspection(`hc run --bg --parent ${address} --name late sleep 1234.5`);
   assert.match(await confirm('desk', /閉じていない/), /子が(残っている|増えた)/);
@@ -59,20 +59,20 @@ test('a seat is closed from its detail by the same checks as hct close', async (
 
   writeRecord({ ...readRecord('api'), terminal: null });
   assert.equal((await hct('report', file, '--slug', 'api')).code, 0);
-  await choose('desk', 'api', /❯ 一覧へ戻る/);
+  await choose('desk', 'api', /操作選択中/);
   assert.match(await choose('desk', CLOSE, /閉じていない/), /席は、残っているものを片付けるまで閉じられない: [^]*読んでいない結果/);
   await back('desk');
   await succeed('result', 'api');
   const wait = await register('review', '仕様: 締め日', '--slug', 'api', '--then', '反映');
   await shows('desk', /❯[^\n]*仕様: 締め日/);
-  await choose('desk', '仕様: 締め日', /❯ 一覧へ戻る/);
+  await choose('desk', '仕様: 締め日', /操作選択中/);
   assert.match(await choose('desk', CLOSE, /閉じていない/), /席は、残っているものを片付けるまで閉じられない: [^]*終わっていない待ちが 1件/);
   await back('desk');
   await succeed('cancel', wait);
   await until(async () => !(await screen('desk')).includes('仕様: 締め日'), '待ちの行の更新');
   assert.equal(await isRunning(address), true);
 
-  await choose('desk', 'api', /❯ 一覧へ戻る/);
+  await choose('desk', 'api', /操作選択中/);
   assert.doesNotMatch(await choose('desk', CLOSE, CONFIRM), /動いているプロセス/);
   duringInspection(`printf 'daemon\\n' >"${work}/order.${readSeat('api').agent}"; sleep 1`);
   assert.match(await confirm('desk', /閉じていない|を閉じた/), /閉じていない[^]*動いているプロセスが/);
@@ -83,7 +83,7 @@ test('a seat is closed from its detail by the same checks as hct close', async (
   await until(() => members('api').length === 4, 'エージェントと、残した 3 個のプロセス');
 
   const before = endings().length;
-  await choose('desk', 'api', /❯ 一覧へ戻る/);
+  await choose('desk', 'api', /操作選択中/);
   const shown = await choose('desk', CLOSE, CONFIRM);
   assert.match(shown, /動いているプロセスが 3件: (?:coreutils 2個、node|node、sleep 2個)[^]*一緒に終わることがあるもの: [^\n]*node/);
   assert.match(shown, new RegExp(`席も閉じる[^]*claude --resume ${session}`));

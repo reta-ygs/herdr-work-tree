@@ -18,11 +18,11 @@ test('a merged session is offered with the reason, and only its own detail can c
   assert.match(await screen('desk'), /coord/);
   await openDetail('gate');
   assert.match(await shows('desk', /閉じてよい理由: PR shop#43 がマージ済み/), new RegExp(CLOSE));
-  await press('desk', 'esc', LIST).catch(async () => choose('desk', '一覧へ戻る', LIST));
+  await press('desk', 'esc', LIST);
   for (const name of ['coord', 'shell']) {
     await openDetail(name);
     assert.doesNotMatch(await screen('desk'), new RegExp(CLOSE), name);
-    await choose('desk', '一覧へ戻る', LIST);
+    await press('desk', 'esc', LIST);
   }
 });
 
@@ -73,8 +73,8 @@ test('held keys and leaving the confirmation end nothing', async () => {
   assert.match(await screen('desk'), CONFIRM);
   assert.equal(await isRunning(gate.address), true);
   assert.deepEqual(endings(), []);
-  await press('desk', 'esc', /❯ 一覧へ戻る/);
-  await press('desk', 'enter', LIST);
+  await press('desk', 'esc', /操作選択中/);
+  await press('desk', 'esc', LIST);
 });
 
 test('a session whose child would end with it is not closed', async () => {

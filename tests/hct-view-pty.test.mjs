@@ -120,8 +120,15 @@ print(json.dumps({"code": code, "ipc": ipc_lines, "pty": raw_pty}))
 `;
 
 function findPython() {
-  for (const candidate of [process.env.AGENT_WAIT_GRAPH_TEST_PYTHON, '/run/current-system/sw/bin/python3', '/usr/bin/python3']) {
-    if (candidate && fs.existsSync(candidate)) return candidate;
+  for (const candidate of [process.env.AGENT_WAIT_GRAPH_TEST_PYTHON, '/run/current-system/sw/bin/python3', '/usr/bin/python3', 'python3']) {
+    if (!candidate) continue;
+    if (candidate.startsWith('/') && !fs.existsSync(candidate)) continue;
+    try {
+      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
+      return candidate;
+    } catch {
+      continue;
+    }
   }
   return 'python3';
 }
@@ -261,7 +268,11 @@ test('isolated PTY: rapid consecutive answers, multi-wait selection, and cursor 
       { op: 'send_backend', msg: { type: 'result', result: { ok: true, title: '承認した', lines: [], attach: null } } },
       { op: 'wait', ms: 120 },
       { op: 'send_backend', msg: { type: 'snapshot', snapshot: snap2 } },
-      { op: 'wait', ms: 60 },
+      { op: 'wait', ms: 30 },
+      { op: 'send_key', bytes: 'a' },
+      { op: 'wait', ms: 20 },
+      { op: 'send_key', bytes: 'a' },
+      { op: 'wait', ms: 20 },
       { op: 'send_key', bytes: 'o' },
       { op: 'wait', ms: 120 },
       { op: 'send_key', bytes: 'q' },
@@ -354,9 +365,15 @@ test('isolated PTY: narrow 60x15 expands detail on Enter and OSC 8 respects link
       { op: 'wait', ms: 150 },
       { op: 'send_key', bytes: '\x04' },
       { op: 'wait', ms: 150 },
+      { op: 'send_key', bytes: '\x04' },
+      { op: 'wait', ms: 150 },
       { op: 'send_key', bytes: 'q' },
     ],
   });
   assert.equal(linked.code, 0);
-  assert.ok(linked.pty.includes('\x1b]8;;https://github.com/acme/shop/pull/41\x07'));
+  const osc8Matches = linked.pty.match(/\x1b\]8;;https:\/\/github\.com\/acme\/shop\/pull\/41\x07/g) ?? [];
+  assert.ok(osc8Matches.length >= 2);
+  const firstOsc8 = linked.pty.indexOf('\x1b]8;;https://github.com/acme/shop/pull/41\x07');
+  const secondOsc8 = linked.pty.indexOf('\x1b]8;;https://github.com/acme/shop/pull/41\x07', firstOsc8 + 1);
+  assert.ok(!linked.pty.slice(firstOsc8, secondOsc8).includes('\x1b[?25h'));
 });

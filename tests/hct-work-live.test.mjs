@@ -11,7 +11,7 @@ before(async () => {
 test('work waits end together with hct done, once, and only for that reference', async () => {
   const all = where => sql(`SELECT * OMIT id FROM wait WHERE ext.kind = "work" AND ${where}`);
   const addressOf = async name => (await rpc('terminal.get', { terminal: name })).address;
-  await succeed('link', 'lead', '--issue', 'PAY-12');
+  await succeed('link', 'lead', '--url', 'https://linear.app/acme/issue/PAY-12');
   const [lead, gate] = await Promise.all(['lead', 'gate'].map(addressOf));
 
   const refused = await Promise.all([
@@ -43,8 +43,8 @@ test('work waits end together with hct done, once, and only for that reference',
   await press('chains', 'right', /\[質問 \d+\]/);
   await press('chains', 'right', /lead [^\n]*\d件が待つ[^]*└ ! api/);
   await moveTo('chains', /❯ \S lead [^\n]*\d件が待つ/);
-  assert.match(await press('chains', 'enter', /❯ 一覧へ戻る/), new RegExp(`hc attach ${lead}\\b`));
-  await press('chains', 'enter', /❯ \S lead [^\n]*\d件が待つ/);
+  assert.match(await press('chains', 'enter', /操作選択中/), new RegExp(`hc attach ${lead}\\b`));
+  await press('chains', 'esc', /❯ \S lead [^\n]*\d件が待つ/);
   assert.deepEqual(processes(/hc attach/), []);
 
   const rename = await hct('adopt', 'lead', '--as', 'renamed');
@@ -80,7 +80,7 @@ test('work waits end together with hct done, once, and only for that reference',
   sql('DELETE wait WHERE wait_id = "bob/api/work-1"');
   assert.deepEqual((await list()).dependencies, []);
   for (const id of [first, second, issue, other]) await succeed('ok', id, '--done');
-  await succeed('link', 'lead', '--remove', 'issue');
+  await succeed('link', 'lead', '--remove', 'url');
 });
 
 test('work reported as finished is not waited for again by accident', async () => {

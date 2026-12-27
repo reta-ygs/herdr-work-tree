@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildBoard, hideUnmanaged } from '../src/board.mjs';
 import { endingPrompt, endingText } from '../src/end.mjs';
+import { editLinks } from '../src/links.mjs';
 import { actionsFor, promptFor } from '../src/reply.mjs';
 import { buildPromptPayload, buildSnapshot } from '../src/view-model.mjs';
 import { NOW, reviewBoard, sampleBoard } from './hct-view-sample.mjs';
@@ -149,4 +150,46 @@ test('hct-view binary renders sample and question boards cleanly in wide, narrow
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('buildSnapshot deduplicates link.url entries and scopes links per detail line', () => {
+  const board = buildBoard({
+    terminals: [
+      {
+        address: 't1',
+        created_ms: 1000,
+        state: 'live',
+        cwd: '/w/shop',
+        status: { app: 'codex', state: 'idle' },
+        labels: {
+          'tree.slug': 'pay-api',
+          'tree.title': 'URL重複検証',
+          ...editLinks({}, {
+            url: [
+              'https://linear.app/acme/issue/OPS-7',
+              'https://github.com/acme/shop/pull/41',
+              'https://example.com/docs/spec',
+            ],
+          }),
+        },
+        status_ms: NOW - 60_000,
+      },
+    ],
+    waits: [],
+    now: NOW,
+    me: 'me',
+  });
+  const { snapshot } = buildSnapshot(board, { revision: 1, now: NOW, links: true });
+  const item = snapshot.tabs[0].sections[0].items[0];
+  const urlLines = item.detail.lines.filter(line => line.label === 'URL');
+  assert.equal(urlLines.length, 1);
+  assert.match(urlLines[0].value, /https:\/\/linear\.app\/acme\/issue\/OPS-7/);
+  assert.match(urlLines[0].value, /https:\/\/github\.com\/acme\/shop\/pull\/41/);
+  assert.match(urlLines[0].value, /https:\/\/example\.com\/docs\/spec/);
+  assert.deepEqual(
+    urlLines[0].links.map(l => l.url),
+    ['https://linear.app/acme/issue/OPS-7', 'https://github.com/acme/shop/pull/41'],
+  );
+  const nonUrlLinks = item.detail.lines.filter(line => line.label !== 'URL').flatMap(line => line.links);
+  assert.equal(nonUrlLinks.length, 0);
 });

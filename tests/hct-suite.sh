@@ -8,6 +8,7 @@ for name in HCT_CATALOG HCT_TEST_NODE HCT_TEST_PACKAGE HCT_TEST_RECORDER HCT_TES
   [ -n "${!name:-}" ] || { printf 'hct-suite: set %s\n' "$name" >&2; exit 1; }
   export "$name"
 done
+[ -n "${AGENT_WAIT_GRAPH_TEST_PYTHON:-}" ] && export AGENT_WAIT_GRAPH_TEST_PYTHON
 package=$HCT_TEST_PACKAGE
 node=$HCT_TEST_NODE
 runtime_path=$HCT_TEST_RUNTIME_PATH
@@ -98,7 +99,8 @@ if [ "$#" -eq 0 ]; then
     "$TESTS/hct-time.test.mjs" "$TESTS/hct-hyperlinks.test.mjs" \
     "$TESTS/hct-seats.test.mjs" "$TESTS/hct-rex.test.mjs" "$TESTS/hct-view.test.mjs" \
     "$TESTS/hct-view-ratatui.test.mjs" "$TESTS/hct-view-pty.test.mjs" \
-    "$TESTS/hct-question.test.mjs" "$TESTS/hct-closing.test.mjs" "$TESTS/hct-file-report.test.mjs" \
+    "$TESTS/hct-question.test.mjs" "$TESTS/hct-closing.test.mjs" \
+    "$TESTS/hct-file-report.test.mjs" "$TESTS/hct-seat-links.test.mjs" \
     >"$LOGS/unit" 2>&1 &
   pids=("$!")
 fi

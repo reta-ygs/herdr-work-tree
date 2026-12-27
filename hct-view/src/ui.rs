@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use crate::app::{App, FilterMode, Modal, PaneFocus};
 use crate::modal_ui::{render_busy_modal, render_prompt_modal, render_result_modal};
 use crate::protocol::{DetailData, LinkSpan, ListItem, StyledText};
-use crate::text::{display_width, fit_text, wrap_kv, wrap_text};
+use crate::text::{display_width, fit_text, wrap_kv_spanned, wrap_text};
 
 const SIDE_BY_SIDE_MIN_COLS: u16 = 100;
 const STACKED_MIN_BODY_HEIGHT: u16 = 14;
@@ -754,10 +754,58 @@ fn render_detail_pane(
     }
 }
 
+struct RowLinkPlacement {
+    col_offset: u16,
+    text: String,
+    url: String,
+}
+
 struct RenderedDetailRow {
     line: Line<'static>,
-    raw_text: String,
-    links: Vec<LinkSpan>,
+    links: Vec<RowLinkPlacement>,
+}
+
+fn link_ranges(value: &str, links: &[LinkSpan]) -> Vec<(usize, usize, String)> {
+    let mut ranges = Vec::new();
+    let mut search_from = 0usize;
+    for link in links {
+        if link.text.is_empty() {
+            continue;
+        }
+        let pos = value[search_from..]
+            .find(&link.text)
+            .map(|rel| search_from + rel)
+            .or_else(|| value.find(&link.text));
+        if let Some(start) = pos {
+            let end = start + link.text.len();
+            ranges.push((start, end, link.url.clone()));
+            search_from = end;
+        }
+    }
+    ranges
+}
+
+fn slice_row_links(
+    value: &str,
+    row_start: usize,
+    row_end: usize,
+    x_offset: usize,
+    ranges: &[(usize, usize, String)],
+) -> Vec<RowLinkPlacement> {
+    let mut out = Vec::new();
+    for (link_start, link_end, url) in ranges {
+        let ov_start = row_start.max(*link_start);
+        let ov_end = row_end.min(*link_end);
+        if ov_start < ov_end && value.is_char_boundary(ov_start) && value.is_char_boundary(ov_end) {
+            let col_offset = (x_offset + display_width(&value[row_start..ov_start])) as u16;
+            out.push(RowLinkPlacement {
+                col_offset,
+                text: value[ov_start..ov_end].to_string(),
+                url: url.clone(),
+            });
+        }
+    }
+    out
 }
 
 fn render_detail_lines(
@@ -774,7 +822,6 @@ fn render_detail_lines(
 
     for row in wrap_text(&detail.heading, limit) {
         rows.push(RenderedDetailRow {
-            raw_text: row.text.clone(),
             line: Line::from(Span::styled(
                 row.text,
                 Style::default().add_modifier(Modifier::BOLD),
@@ -785,7 +832,6 @@ fn render_detail_lines(
     if !detail.status_text.is_empty() {
         for row in wrap_text(&detail.status_text, limit) {
             rows.push(RenderedDetailRow {
-                raw_text: row.text.clone(),
                 line: Line::from(Span::styled(
                     row.text,
                     styled(detail.status_color.as_deref(), false, false, no_color),
@@ -796,49 +842,56 @@ fn render_detail_lines(
     }
 
     for entry in &detail.lines {
+        let ranges = if links_enabled && !entry.links.is_empty() {
+            link_ranges(&entry.value, &entry.links)
+        } else {
+            Vec::new()
+        };
         match entry.kind.as_str() {
             "blank" => rows.push(RenderedDetailRow {
                 line: Line::raw(""),
-                raw_text: String::new(),
                 links: Vec::new(),
             }),
             "kv" => {
                 let label = entry.label.as_deref().unwrap_or("");
-                for (lbl, val) in wrap_kv(label, &entry.value, limit) {
-                    let (raw_text, line) = if let Some(l) = lbl {
-                        let prefix = format!("{l}: ");
-                        let full = format!("{prefix}{val}");
-                        let line = Line::from(vec![
-                            Span::styled(prefix, styled(None, false, true, no_color)),
+                for row in wrap_kv_spanned(label, &entry.value, limit) {
+                    let line = if let Some(l) = row.label {
+                        Line::from(vec![
+                            Span::styled(format!("{l}: "), styled(None, false, true, no_color)),
                             Span::styled(
-                                val,
+                                row.text,
                                 styled(entry.color.as_deref(), entry.bold, entry.dim, no_color),
                             ),
-                        ]);
-                        (full, line)
+                        ])
                     } else {
-                        let line = Line::from(Span::styled(
-                            val.clone(),
+                        Line::from(Span::styled(
+                            row.text,
                             styled(entry.color.as_deref(), entry.bold, entry.dim, no_color),
-                        ));
-                        (val, line)
+                        ))
                     };
+                    let row_links = slice_row_links(
+                        &entry.value,
+                        row.value_start,
+                        row.value_end,
+                        row.x_offset,
+                        &ranges,
+                    );
                     rows.push(RenderedDetailRow {
                         line,
-                        raw_text,
-                        links: entry.links.clone(),
+                        links: row_links,
                     });
                 }
             }
             _ => {
                 for row in wrap_text(&entry.value, limit) {
+                    let row_end = row.start + row.text.len();
+                    let row_links = slice_row_links(&entry.value, row.start, row_end, 0, &ranges);
                     rows.push(RenderedDetailRow {
-                        raw_text: row.text.clone(),
                         line: Line::from(Span::styled(
                             row.text,
                             styled(entry.color.as_deref(), entry.bold, entry.dim, no_color),
                         )),
-                        links: entry.links.clone(),
+                        links: row_links,
                     });
                 }
             }
@@ -855,18 +908,15 @@ fn render_detail_lines(
     let mut visible: Vec<Line> = Vec::with_capacity(height);
     for (offset, row) in rows.into_iter().skip(clamped).take(body_height).enumerate() {
         if links_enabled && !row.links.is_empty() {
-            for link in &row.links {
-                if let Some(byte_pos) = row.raw_text.find(&link.text) {
-                    let col = display_width(&row.raw_text[..byte_pos]) as u16;
-                    let link_w = display_width(&link.text) as u16;
-                    if col + link_w <= area.width {
-                        rendered_links.push(RenderedLink {
-                            x: area.x + col,
-                            y: area.y + offset as u16,
-                            text: link.text.clone(),
-                            url: link.url.clone(),
-                        });
-                    }
+            for link in row.links {
+                let link_w = display_width(&link.text) as u16;
+                if link.col_offset + link_w <= area.width {
+                    rendered_links.push(RenderedLink {
+                        x: area.x + link.col_offset,
+                        y: area.y + offset as u16,
+                        text: link.text,
+                        url: link.url,
+                    });
                 }
             }
         }

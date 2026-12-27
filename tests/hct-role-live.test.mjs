@@ -48,7 +48,7 @@ test('each session learns its own role from inside its terminal', async () => {
   await rpc('terminal.wait', { terminal: 'coord' });
   await rpc('terminal.rm', { terminal: 'coord' });
   await session('coord', '--as', 'coord');
-  await session('pay-api', '--as', 'pay-api', '--parent', 'coord', '--issue', 'PAY-12');
+  await session('pay-api', '--as', 'pay-api', '--parent', 'coord', '--url', 'https://linear.app/acme/issue/PAY-12');
   await session('stranger');
   const id = (await register('review', '仕様\n- 承認済み', '--slug', 'pay-api', '--then', 'x')).split('/').at(-1);
   const { address } = await rpc('terminal.get', { terminal: 'coord' });
@@ -58,7 +58,7 @@ test('each session learns its own role from inside its terminal', async () => {
   assert.match(coordinator, /- pay-api（t\d+）確認待ち/);
   assert.match(coordinator, new RegExp(`\\[${id}\\] "pay-api" 確認 "仕様 - 承認済み"`));
   const lead = await askedIn('pay-api');
-  assert.match(lead, new RegExp(`リード pay-api（t\\d+）[^]*Issue PAY-12[^]*親: coord（${address}）`));
+  assert.match(lead, new RegExp(`リード pay-api（t\\d+）[^]*URL https://linear\\.app/acme/issue/PAY-12[^]*親: coord（${address}）`));
   assert.match(lead, new RegExp(id));
   const event = { hook_event_name: 'SessionStart', source: 'compact' };
   const hooked = input => askedIn('coord', `hook ${JSON.stringify(input)}`);

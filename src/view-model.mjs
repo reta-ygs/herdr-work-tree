@@ -1,7 +1,7 @@
 import { chainLines } from './dependencies.mjs';
 import { GROUPS, awaitedDetail, buildEntries, countEntries, endedText, isQuestionTarget, nodeEntry, questionGroups, reasonOf } from './entries.mjs';
 import { attachCommand } from './hc.mjs';
-import { trustedUrl } from './hyperlinks.mjs';
+import { hyperlink, trustedUrl } from './hyperlinks.mjs';
 import { KINDS } from './kinds.mjs';
 import { HC_UNAVAILABLE, SESSIONS_UNAVAILABLE, TOGGLE_UNMANAGED, WAITS_UNAVAILABLE, approvalsText, edgeText, lostText, partyName, treeLines, unknownDependencies, unmanagedText } from './layout.mjs';
 import { limitName, limitText } from './limits.mjs';
@@ -249,17 +249,9 @@ export function buildDetailData(target, { now = Date.now(), past = null, depende
   pushSection(mainLines);
 
   const relLines = [];
-  const seenUrls = new Set(waits.flatMap(({ wait }) => [wait.url, wait.link]).filter(Boolean));
-  const extraUrls = [];
   if (node) {
     for (const { label, value, links } of collectLinkLines(node)) {
       relLines.push(kv(label, value, { links }));
-      for (const item of links) {
-        if (!seenUrls.has(item.url)) {
-          seenUrls.add(item.url);
-          extraUrls.push(item.url);
-        }
-      }
     }
   }
   const holds = target.holds ?? [];
@@ -288,9 +280,10 @@ export function buildDetailData(target, { now = Date.now(), past = null, depende
     }
   }
   const link = node ? firstUrl(node) : '';
-  if (link && !seenUrls.has(link)) extraUrls.push(link);
-  for (const url of extraUrls) {
-    sessionLines.push(kv('URL', url, { links: linkSpan(url, url) }));
+  const hasLink = waits.some(({ wait }) => [wait.url, wait.link].includes(link))
+    || Boolean(node?.links?.url?.some(entry => entry.url === link));
+  if (link && !hasLink) {
+    sessionLines.push(kv('URL', link, { links: linkSpan(link, link) }));
   }
   const source = target.titleSource ?? node?.titleSource;
   if (source && !gone && TITLE_SOURCES[source]) sessionLines.push(kv('題名の出所', TITLE_SOURCES[source], { dim: true }));
@@ -598,19 +591,27 @@ function treeTab(board, entries, targets, { now, past }) {
   };
 }
 
-function collectLinkLines(node) {
-  const results = [];
-  const capture = [];
-  const mark = (text, url) => {
-    const safe = trustedUrl(url);
-    if (safe && text) capture.push({ text: String(text), url: safe });
-    return text;
-  };
-  for (const { label, value } of linkLines(node, mark)) {
-    const matched = capture.filter(({ text }) => value.includes(text));
-    results.push({ label, value, links: matched });
+const OSC8 = /\u001b\]8;;([!-~]+)\u001b\\([^\u0000-\u001f\u007f-\u009f]*)\u001b\]8;;\u001b\\/gu;
+
+function extractOsc8(text) {
+  const links = [];
+  let plain = '';
+  let last = 0;
+  for (const match of text.matchAll(OSC8)) {
+    plain += text.slice(last, match.index) + match[2];
+    const safe = trustedUrl(match[1]);
+    if (safe && match[2]) links.push({ text: match[2], url: safe });
+    last = match.index + match[0].length;
   }
-  return results;
+  plain += text.slice(last);
+  return { plain, links };
+}
+
+function collectLinkLines(node) {
+  return linkLines(node, hyperlink).map(({ kind, label, value }) => {
+    const { plain, links } = extractOsc8(value);
+    return { kind, label, value: plain, links };
+  });
 }
 
 export function buildSnapshot(board, { revision = 1, now = Date.now(), errors = {}, showUnmanaged = false, past = null, links = false, entries = buildEntries(board, now) } = {}) {

@@ -242,7 +242,7 @@ export function detailParts(target, { limit, now = Date.now(), links = false, pa
 
   const related = node ? linkLines(node, mark) : [];
   const link = node ? firstUrl(node) : '';
-  const url = waits.some(({ wait }) => [wait.url, wait.link].includes(link)) || (isPreview && links) ? '' : link;
+  const url = waits.some(({ wait }) => [wait.url, wait.link].includes(link)) || node?.links.url.some(entry => entry.url === link) || (isPreview && links) ? '' : link;
   const children = node?.children ?? [];
   const holds = target.holds ?? [];
   const waiting = dependencies && node ? [...new Map(dependencies.edges.filter(({ from }) => from.node?.address === node.address).map(({ to }) => [to.key, to.node ?? to])).values()].filter(party => !holds.includes(party)) : [];

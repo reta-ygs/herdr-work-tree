@@ -149,7 +149,7 @@ test('a plain message reaches a session whose review is still pending and leaves
 test('a message goes to a managed session that is free, and never to one that asks something', async () => {
   await becomes('lead', 'done');
   await shows('desk', /✕ lead [^\n]*\n +codex[^\n]*次の予定が未登録/);
-  assert.match(await choose('✕ lead', /❯ 一覧へ戻る\n +続きを頼む（メッセージを送る）/), /セッション: +lead（/);
+  assert.match(await choose('✕ lead', /操作選択中[^]*続きを頼む（メッセージを送る）/), /セッション: +lead（/);
   await choose('メッセージを送る', EDITING);
   await paste('続きを進めてください', CHECKING);
   await send(/lead（t\w+）に送った/);
@@ -158,7 +158,7 @@ test('a message goes to a managed session that is free, and never to one that as
 
   await becomes('api', 'blocked', 'permission');
   await shows('desk', /! api [^\n]*\n[^\n]*許可待ち/);
-  const asking = await choose('! api', /❯ 一覧へ戻る/);
+  const asking = await choose('! api', /操作選択中/);
   assert.match(asking, /hc attach t\w+[^]*ここからは送れない。開いて答える/);
   assert.doesNotMatch(asking, /メッセージを送る/);
   await press('desk', 'enter', LIST);

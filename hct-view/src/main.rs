@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::cursor::{Hide, MoveTo};
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -137,7 +137,6 @@ fn write_osc8_links(links: &[RenderedLink]) {
         let _ = execute!(stdout, MoveTo(link.x, link.y));
         let _ = write!(stdout, "\x1b]8;;{}\x07{}\x1b]8;;\x07", link.url, link.text);
     }
-    let _ = execute!(stdout, Show);
     let _ = stdout.flush();
 }
 

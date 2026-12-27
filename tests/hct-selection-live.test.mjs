@@ -54,21 +54,17 @@ test('a wait without an action of its own can be read in a small pane from both 
   await succeed('adopt', 'gate', '--as', 'gate', '--parent', 'coord', '--title', '門の作業');
   await openBoard('low', 60, 15);
   await choose('low', '門の作業');
-  await press('low', 'enter', /❯ 一覧へ戻る/);
+  await press('low', 'enter', /操作選択中/);
   await shows('low', new RegExp(`leadの後の手順[^]*hct ok ${first}`));
-  await moveTo('low', /❯ 待ちを見る 2\/2: coordの作業/);
-  await shows('low', new RegExp(`coordの後の手順[^]*hct ok ${second}`));
-  await press('low', 'enter', new RegExp(`coordの後の手順[^]*hct ok ${second}[^]*❯ 一覧へ戻る`));
-  await press('low', 'enter', /Enter: 詳細/);
+  await press('low', 'pagedown', new RegExp(`coordの後の手順[^]*hct ok ${second}`));
+  await press('low', 'esc', /Enter\/Tab: 操作/);
   await press('low', 'right', /\[質問 \d+\]/);
   await press('low', 'right', /\[依存 \d+\]/);
   for (const [slug, shown, other] of [['lead', first, second], ['coord', second, first]]) {
     await moveTo('low', new RegExp(`${slug} [^\\n]*\\d件が待つ\\n❯ └ \\S 門の作業`));
-    await press('low', 'enter', new RegExp(`hct ok ${shown}[^]*❯ 一覧へ戻る`));
-    await moveTo('low', /❯ 待ちを見る/);
-    await shows('low', new RegExp(`hct ok ${other}`));
-    await moveTo('low', /❯ 一覧へ戻る/);
-    await press('low', 'enter', /\[依存 \d+\]/);
+    await press('low', 'enter', /操作選択中/);
+    await shows('low', new RegExp(`hct ok (${shown}|${other})`));
+    await press('low', 'esc', /\[依存 \d+\]/);
   }
   await press('low', 'ctrl+c', /view exit 0/);
   for (const id of waits) await succeed('cancel', id);

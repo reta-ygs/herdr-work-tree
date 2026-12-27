@@ -404,7 +404,7 @@ fn immediate_typing_after_prompt_open_never_inserts_spurious_newlines() {
 }
 
 #[test]
-fn cursor_jump_guard_blocks_accidental_action_on_neighbour_after_disappearance() {
+fn cursor_jump_guard_blocks_rapid_fire_mashing_and_clears_on_explicit_move() {
     let mut app = App::new(false);
     let t0 = Instant::now();
     app.apply_backend(
@@ -424,16 +424,76 @@ fn cursor_jump_guard_blocks_accidental_action_on_neighbour_after_disappearance()
     );
     assert_eq!(app.selected_key(), Some("e:session:return-rules"));
 
-    let blocked = app.handle_event(key(KeyCode::Char('o')), t0 + Duration::from_millis(150));
-    assert!(blocked.is_empty());
+    assert!(app.handle_event(key(KeyCode::Char('a')), t0 + Duration::from_millis(120)).is_empty());
+    assert!(app.handle_event(key(KeyCode::Char('a')), t0 + Duration::from_millis(140)).is_empty());
+    assert!(app.handle_event(key(KeyCode::Char('o')), t0 + Duration::from_millis(160)).is_empty());
+    assert!(app.handle_event(key(KeyCode::Enter), t0 + Duration::from_millis(180)).is_empty());
     assert!(app.notice.as_ref().unwrap().text.contains("一覧が更新されたため操作を中止"));
 
-    let allowed = app.handle_event(
-        key(KeyCode::Char('o')),
-        t0 + Duration::from_millis(100) + CURSOR_JUMP_GUARD,
+    app.handle_event(key(KeyCode::Down), t0 + Duration::from_millis(200));
+    app.handle_event(key(KeyCode::Up), t0 + Duration::from_millis(220));
+    let allowed_after_move = app.handle_event(key(KeyCode::Char('a')), t0 + Duration::from_millis(240));
+    assert_eq!(allowed_after_move.len(), 1);
+    assert!(matches!(allowed_after_move[0], FrontendMessage::Action { ref key, .. } if key == "e:session:return-rules"));
+    assert!(app.pending_request);
+
+    app.apply_backend(
+        BackendMessage::Notice {
+            text: "対象の待ちが変わったため中止した".into(),
+            is_error: true,
+        },
+        t0 + Duration::from_millis(260),
     );
-    assert_eq!(allowed.len(), 1);
-    assert!(matches!(allowed[0], FrontendMessage::Open { ref key, .. } if key == "e:session:return-rules"));
+    assert!(!app.pending_request);
+
+    let mut updated3 = sample_snapshot();
+    updated3.revision = 3;
+    updated3.tabs[0].sections[0].items.remove(0);
+    app.apply_backend(
+        BackendMessage::Snapshot { snapshot: updated3 },
+        t0 + Duration::from_millis(300),
+    );
+    let allowed_after_wait = app.handle_event(
+        key(KeyCode::Char('o')),
+        t0 + Duration::from_millis(300) + CURSOR_JUMP_GUARD,
+    );
+    assert_eq!(allowed_after_wait.len(), 1);
+    assert!(matches!(allowed_after_wait[0], FrontendMessage::Open { ref key, .. } if key == "e:session:return-rules"));
+}
+
+#[test]
+fn wrapped_url_emits_osc8_links_on_every_wrapped_segment() {
+    let mut app = App::new(true);
+    let now = Instant::now();
+    let mut snap = sample_snapshot();
+    let long_url = "https://github.com/acme/shop/pull/41";
+    snap.tabs[0].sections[0].items[0].detail.as_mut().unwrap().lines = vec![DetailLine {
+        kind: "kv".into(),
+        label: Some("URL".into()),
+        value: format!("https://linear.app/acme/issue/OPS-7、{long_url}"),
+        color: None,
+        bold: false,
+        dim: false,
+        links: vec![
+            LinkSpan {
+                text: "https://linear.app/acme/issue/OPS-7".into(),
+                url: "https://linear.app/acme/issue/OPS-7".into(),
+            },
+            LinkSpan {
+                text: long_url.into(),
+                url: long_url.into(),
+            },
+        ],
+    }];
+    app.apply_backend(BackendMessage::Snapshot { snapshot: snap }, now);
+    let (_, links) = render_with_links(&mut app, 110, 24);
+    let pr_segments: Vec<&str> = links
+        .iter()
+        .filter(|l| l.url == long_url)
+        .map(|l| l.text.as_str())
+        .collect();
+    assert!(pr_segments.len() >= 2);
+    assert_eq!(pr_segments.concat(), long_url);
 }
 
 #[test]
