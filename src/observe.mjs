@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { agentName, resumeCommand, sessionOf, swapCommand } from './agents.mjs';
-import { inspectFileReport } from './file-report.mjs';
+import { inspectFileReport, isEligibleSeat } from './file-report.mjs';
 import { readSession, setLabels } from './hc.mjs';
 import { assess, findTranscript, outcomeOf, summarizeLimits } from './limits.mjs';
 import { appendHistory, archiveNode, conversationOf, isBusy, isLive, keptLabels, listRecords, newRecord, ownerOf, placeOf, readRecord, readSeat, reportOf, resultState, samePlace, withNode, writeRecord } from './nodes.mjs';
@@ -234,52 +234,59 @@ export function parentsFirst(lost) {
   return [...lost].sort((a, b) => depth(a) - depth(b) || a.slug.localeCompare(b.slug));
 }
 
-export function describeNodes(all, now = Date.now()) {
+export function describeNodes(all, now = Date.now(), { seatOf = readSeat, conversationFor = conversationOf } = {}) {
   const nodes = new Map();
   const outcomes = [];
+  const markerCandidates = [];
   const records = listRecords();
   const lost = describeLost(all, records);
   for (const { slug, record, error } of records) {
     if (error || record.phase === 'closed') continue;
-    const terminal = terminalOf(settle(record, all), all);
+    const settled = settle(record, all);
+    const terminal = terminalOf(settled, all);
     if (!terminal) continue;
-    const seat = record.kind === 'seat' ? readSeat(slug) : null;
-    const { id: result, problem } = resultState(slug, record);
-    const canCheckMarker = record.phase === 'running' && !record.swap && !record.generationRevoked
-      && seat?.alive && seat.phase === 'running' && seat.request === record.request
-      && ['idle', 'done'].includes(terminal.status?.state);
-    const marker = record.kind === 'seat' && record.generation
-      ? inspectFileReport(slug, record, canCheckMarker ? terminal : null)
-      : null;
+    const seat = settled.kind === 'seat' ? seatOf(slug) : null;
+    const { id: result, problem } = resultState(slug, settled);
     nodes.set(terminal.address, {
       slug,
-      kind: record.kind,
-      agent: record.agent ?? null,
-      model: record.model ?? null,
-      session: record.sessions[record.agent] ?? null,
-      phase: record.phase,
-      previous: record.kind === 'seat' ? record.previous : [],
-      resumable: Boolean(findTranscript(record.agent, record.sessions[record.agent])),
-      swapping: record.swap ? swapCommand(slug, record.swap) : null,
-      empty: record.kind === 'seat' && seat?.phase === 'empty',
+      kind: settled.kind,
+      agent: settled.agent ?? null,
+      model: settled.model ?? null,
+      session: settled.sessions[settled.agent] ?? null,
+      phase: settled.phase,
+      previous: settled.kind === 'seat' ? settled.previous : [],
+      resumable: Boolean(findTranscript(settled.agent, settled.sessions[settled.agent])),
+      swapping: settled.swap ? swapCommand(slug, settled.swap) : null,
+      empty: settled.kind === 'seat' && seat?.phase === 'empty',
       exit: seat?.exit ?? null,
       signal: seat?.signal ?? null,
       unread: result !== null,
       result,
       problem,
-      markerProblem: marker?.state === 'invalid' ? marker.reason : null,
-      markerUnconfirmed: marker?.state === 'unconfirmed' ? { status: marker.status, reason: marker.reason } : null,
-      reported: result === null ? reportOf(slug, record) : null,
+      markerProblem: null,
+      markerUnconfirmed: null,
+      reported: result === null ? reportOf(slug, settled) : null,
       limit: null,
     });
-    for (const [agent, session] of Object.entries(record.sessions)) {
+    if (settled.kind === 'seat' && settled.generation) {
+      markerCandidates.push({ slug, settled, terminal, seat });
+    }
+    for (const [agent, session] of Object.entries(settled.sessions)) {
       const outcome = outcomeOf(agent, session);
-      if (outcome) outcomes.push({ ...outcome, agent, address: agent === record.agent ? terminal.address : null });
+      if (outcome) outcomes.push({ ...outcome, agent, address: agent === settled.agent ? terminal.address : null });
     }
   }
   const limits = assess(outcomes, now);
   for (const limit of limits) {
     if (limit?.address) nodes.get(limit.address).limit = limit;
+  }
+  for (const { slug, settled, terminal, seat } of markerCandidates) {
+    const node = nodes.get(terminal.address);
+    const conversation = seat?.alive ? conversationFor(settled) : null;
+    const canCheck = isEligibleSeat(settled, terminal, { core: all.core, seat, limit: node.limit, conversation });
+    const marker = inspectFileReport(slug, settled, canCheck ? terminal : null);
+    node.markerProblem = marker.state === 'invalid' ? marker.reason : null;
+    node.markerUnconfirmed = marker.state === 'unconfirmed' ? { status: marker.status, reason: marker.reason } : null;
   }
   return {
     nodes,

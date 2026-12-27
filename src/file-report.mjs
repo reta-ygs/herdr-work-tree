@@ -7,7 +7,7 @@ import { describeNodes } from './observe.mjs';
 import { settle, terminalOf } from './seats.mjs';
 import { clean } from './text.mjs';
 import { slugOf } from './tree.mjs';
-import { completeWork } from './waits.mjs';
+import { completeWork, listReports } from './waits.mjs';
 
 export const MARKER_FILE = 'report.json';
 export const MAX_MARKER_BYTES = 1024;
@@ -43,23 +43,23 @@ const isStillQuiet = (terminal, session) => Boolean(session) && terminal.address
 export function turnFloor(record, terminal) {
   if (!Number.isInteger(terminal?.turn) || terminal.turn <= 0 || !Number.isFinite(terminal.created_ms)) return null;
   if (terminal.turn === (record.turn ?? 0) + 1 && Number.isFinite(record.requested_ms)) {
-    return { floor: Math.max(record.requested_ms, terminal.created_ms), strict: false };
+    return { floor: Math.max(record.requested_ms, terminal.created_ms), strict: false, exact: true };
   }
   const observed = record.observed;
   if (!observed || observed.address !== terminal.address || observed.created_ms !== terminal.created_ms || observed.generation !== record.generation) {
     return null;
   }
   if (observed.turn === terminal.turn && observed.previousTurn === terminal.turn - 1 && Number.isFinite(observed.previousEndedAt)) {
-    return { floor: Math.max(observed.previousEndedAt, terminal.created_ms), strict: true };
+    return { floor: Math.max(observed.previousEndedAt, terminal.created_ms), strict: true, exact: true };
   }
   if (observed.turn === terminal.turn - 1 && Number.isFinite(observed.endedAt)) {
-    return { floor: Math.max(observed.endedAt, terminal.created_ms), strict: true };
+    return { floor: Math.max(observed.endedAt, terminal.created_ms), strict: true, exact: true };
   }
   if (observed.turn === terminal.turn && Number.isFinite(observed.startedAt)) {
-    return { floor: Math.max(observed.startedAt, terminal.created_ms), strict: true };
+    return { floor: Math.max(observed.startedAt, terminal.created_ms), strict: true, exact: false };
   }
   if (observed.activeTurn === terminal.turn && Number.isFinite(observed.activeSince)) {
-    return { floor: Math.max(observed.activeSince, terminal.created_ms), strict: true };
+    return { floor: Math.max(observed.activeSince, terminal.created_ms), strict: true, exact: false };
   }
   return null;
 }
@@ -115,7 +115,10 @@ export function inspectFileReport(slug, record, terminal = null) {
       return { state: 'stale', reason: '現在のターンより前の報告' };
     }
     const bound = turnFloor(record, terminal);
-    if (!bound) {
+    if (!bound || !afterFloor(resultFile.mtimeMs, bound) || !afterFloor(markerFile.mtimeMs, bound)) {
+      if (bound?.exact) {
+        return { state: 'stale', reason: '現在のターンより前の報告' };
+      }
       const lower = knownLowerBound(record, terminal);
       if (lower && (!afterFloor(resultFile.mtimeMs, lower) || !afterFloor(markerFile.mtimeMs, lower))) {
         return { state: 'stale', reason: '現在のターンより前の報告' };
@@ -128,9 +131,6 @@ export function inspectFileReport(slug, record, terminal = null) {
         markerId: markerFile.id,
         reason: '現在のターンの開始時点を確認できない',
       };
-    }
-    if (!afterFloor(resultFile.mtimeMs, bound) || !afterFloor(markerFile.mtimeMs, bound)) {
-      return { state: 'stale', reason: '現在のターンより前の報告' };
     }
   }
   return {
@@ -190,6 +190,12 @@ function sweepFileReport(fileReport, latest, at) {
   return { fileReport: next, changed };
 }
 
+function isDoneForTurn(reports, slug, terminal) {
+  if (!Array.isArray(reports)) return false;
+  const own = reports.find(({ ref }) => ref === `work:${slug}`);
+  return Boolean(own && own.outcome === 'done' && isStillQuiet(terminal, own.session));
+}
+
 export async function collectFileReports({
   now = Date.now,
   complete = completeWork,
@@ -198,6 +204,7 @@ export async function collectFileReports({
   isRunning = coreIsRunning,
   seatOf = readSeat,
   conversationFor = conversationOf,
+  readReports = listReports,
 } = {}) {
   const candidates = listRecords().filter(({ slug, record }) => (
     record?.kind === 'seat' && record.phase === 'running' && slug !== 'coord' && Boolean(record.generation) && hasMarkerOrPending(slug, record)
@@ -210,9 +217,10 @@ export async function collectFileReports({
   } catch {
     return { entries: [], moved: [] };
   }
-  const seen = describeNodes(all, now());
+  const seen = describeNodes(all, now(), { seatOf, conversationFor });
   const entries = [];
   const moved = [];
+  let reports;
 
   for (const { slug } of candidates) {
     try {
@@ -233,7 +241,7 @@ export async function collectFileReports({
 
         const inspected = inspectFileReport(slug, baseRecord, latest);
         if (inspected.state === 'invalid') return { invalid: inspected.reason };
-        if (inspected.state === 'unconfirmed') return { unconfirmed: inspected.reason, status: inspected.status };
+        if (inspected.state === 'unconfirmed') return { unconfirmed: inspected.reason, status: inspected.status, terminal: latest };
         if (inspected.state !== 'ready') return null;
 
         let current = baseRecord.fileReport;
@@ -265,6 +273,8 @@ export async function collectFileReports({
         continue;
       }
       if (prepared.unconfirmed) {
+        if (reports === undefined) reports = await readReports().catch(() => null);
+        if (isDoneForTurn(reports, slug, prepared.terminal)) continue;
         entries.push({ slug, status: 'unconfirmed', markerStatus: prepared.status, done: 'none', reason: prepared.unconfirmed });
         continue;
       }
