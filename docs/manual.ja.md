@@ -652,7 +652,9 @@ programs.hct.settings = {
 - 反映されるのは、コーディネーターの端末を新しく作るときと、端末を作り直す・復元するとき（`hct up`、`hct up --restore`、待ちが終わったときの自動復元）である。
   すでに動いているコーディネーターへの `hct up` での再接続や、`hct swap coord` によるエージェントの差し替えでは、既存の端末名を変えず、終了も再起動もしない。
   通常の子セッションの端末名には影響しない。
-- `hc ls` や `hc attach shop-coord` など hc 側の表示・指定では設定した名前（例: `shop-coord`）を使う。
+- `hc ls` で実際の端末名か ID を確認したうえで `hc attach <端末名またはID>`（例: 衝突のない新規起動後なら `hc attach shop-coord`）のように hc 側で指定する。
+  設定した名前と現在の端末名は一致しないことがある。
+  ほかの端末と衝突したときは末尾に `-2` などの接尾辞（例: `shop-coord-2`）が付き、設定を変える前から動いていた既存端末は以前の端末名を維持するためである。
   一方、`hct swap coord`・`hct why coord`・`hct close coord`・`hct up --restore coord`・`hct wait work coord` など hct のコマンドや、内部の slug（`tree.slug`）、親子関係（`tree.parent`）、待ち（`work:coord`）、引き継ぎと状態ディレクトリ（`~/.local/state/hct/nodes/coord/`）は引き続き `coord` のまま維持する。
 - コーディネーターが動いていない状態で、設定した名前と同じ未管理のターミナルが動いているときは、`hct up` は誤って接続したり上書きしたりせず、`hct adopt <ID> --as coord` を案内して止まる。
   別の席がすでに同じ端末名を使っているときは、末尾に `-2` などを付けて衝突を避ける。
