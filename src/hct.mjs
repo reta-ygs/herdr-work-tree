@@ -953,7 +953,10 @@ async function replyFromStdin(args) {
   const waitId = typeof input.waitId === 'string' ? input.waitId : '';
   const waitKind = typeof input.waitKind === 'string' ? input.waitKind : '';
   const action = typeof input.action === 'string' ? input.action : '';
-  const address = input.address === undefined ? undefined : input.address === null ? null : typeof input.address === 'string' ? input.address : null;
+  const hasAddress = Object.hasOwn(input, 'address') && (input.address === null || typeof input.address === 'string');
+  const address = hasAddress ? input.address : undefined;
+  const hasCreatedMs = Object.hasOwn(input, 'createdMs') && (input.createdMs === null || Number.isInteger(input.createdMs));
+  const createdMs = hasCreatedMs ? input.createdMs : undefined;
   const note = typeof input.note === 'string' ? input.note.trim() : '';
   if (!waitId || !['question', 'review'].includes(waitKind)) throw usageError('waitId と waitKind（question / review）が必要');
 
@@ -980,6 +983,14 @@ async function replyFromStdin(args) {
   }
   if (address !== undefined && (item.address ?? null) !== address) {
     throw new HctError('対象の席が最新状態と一致しないため中止した');
+  }
+  if (item.address !== null) {
+    if (!Number.isInteger(createdMs) || !Number.isInteger(item.node?.created)) {
+      throw new HctError('対象のセッション識別情報（created_ms）を確認できないため中止した');
+    }
+    if (item.node.created !== createdMs) {
+      throw new HctError('対象のセッションが差し替わったため中止した');
+    }
   }
 
   let option;

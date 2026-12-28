@@ -48,3 +48,37 @@ export function clearPendingBoard(sync) {
 export function shouldKeepDraft(ok, resultState) {
   return !ok || ['failed', 'elsewhere', 'unconfirmed'].includes(resultState);
 }
+
+export function formatReplyFeedback(result) {
+  if (!result) return { ok: true, tone: 'ok', message: '回答を処理しました。' };
+  const title = result.title || result.message || '回答を処理しました。';
+  const rawLines = Array.isArray(result.lines) ? result.lines : [];
+  if (result.state === 'sent') {
+    const detail = rawLines.length > 0 ? ` — ${rawLines.map(([label, text]) => `${label}: ${text}`).join(' / ')}` : '';
+    return { ok: true, tone: 'ok', message: `${title}${detail}` };
+  }
+  if (result.state === 'pending' && result.automatic) {
+    const detail = rawLines.length > 0 ? ` — ${rawLines.map(([label, text]) => `${label}: ${text}`).join(' / ')}` : '';
+    return { ok: true, tone: 'warn', message: `${title}${detail}` };
+  }
+  if (result.state === 'pending') {
+    const filtered = rawLines.filter(([label]) => label !== '次にすること');
+    const reasonPart = filtered.length > 0 ? `${filtered.map(([label, text]) => `${label}: ${text}`).join(' / ')} / ` : '';
+    return {
+      ok: false,
+      tone: 'warn',
+      message: `${title} — ${reasonPart}次にすること: Web 画面には再送操作がありません。再送が必要な場合は端末で hct view を開き、この待ちの詳細から「回答をもう一度送る」を実行してください`,
+    };
+  }
+  if (result.state === 'unknown') {
+    const filtered = rawLines.filter(([label]) => label !== '次にすること');
+    const reasonPart = filtered.length > 0 ? `${filtered.map(([label, text]) => `${label}: ${text}`).join(' / ')} / ` : '';
+    return {
+      ok: false,
+      tone: 'warn',
+      message: `${title} — ${reasonPart}次にすること: 二重送信を防ぐため再送せず、端末で対象セッションの状態を確認してください`,
+    };
+  }
+  const detail = rawLines.length > 0 ? ` — ${rawLines.map(([label, text]) => `${label}: ${text}`).join(' / ')}` : '';
+  return { ok: false, tone: 'error', message: `${title}${detail}` };
+}

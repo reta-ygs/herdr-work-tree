@@ -829,8 +829,22 @@ function updateNodeWaits(nodes, waitId, mutator) {
   }
 }
 
+function attachCreatedMs(nodes, seed = ISO_BASE) {
+  let offset = 0;
+  const walk = list => {
+    for (const node of list) {
+      offset += 1000;
+      if (!Number.isInteger(node.created_ms)) node.created_ms = seed - offset;
+      if (Array.isArray(node.children) && node.children.length > 0) walk(node.children);
+    }
+  };
+  walk(nodes);
+}
+
 export function createDemoStore() {
   const boards = makeDemoBoards();
+  attachCreatedMs(boards['acme-east'].nodes, ISO_BASE - 60_000);
+  attachCreatedMs(boards['acme-west'].nodes, ISO_BASE - 120_000);
   return {
     sources: DEMO_SOURCE_DEFS.map(entry => ({ ...entry })),
     read(sourceId) {

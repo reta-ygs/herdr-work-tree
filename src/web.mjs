@@ -176,7 +176,7 @@ function rankTier(item) {
   return 3;
 }
 
-function canReplyFor(sourceState, item, serverAllowReplies, isDemo, tier) {
+function canReplyFor(sourceState, item, node, serverAllowReplies, isDemo, tier) {
   const { wait } = item;
   if (!wait) {
     if (tier === 0 || ['approval', 'question', 'starting', 'requested'].includes(item.category)) {
@@ -188,11 +188,17 @@ function canReplyFor(sourceState, item, serverAllowReplies, isDemo, tier) {
   if (wait.category !== 'human' || !['question', 'review'].includes(wait.kind)) {
     return { ok: false, reason: '質問と確認の待ちだけが Web から回答できます' };
   }
+  if (wait.refTruncated || wait.questionTruncated) {
+    return { ok: false, reason: '確認内容や質問の全文が表示上限を超えているため、Web からは回答できません（hct view で全文を確認してください）' };
+  }
   if (!isDemo && sourceState.source.kind !== 'local') {
     return { ok: false, reason: '遠隔コマンド取得先は安全性と宛先の一意性を保証できないため閲覧専用です' };
   }
   if (!isDemo && (!serverAllowReplies || !sourceState.source.allowReplies)) {
     return { ok: false, reason: '読み取り専用モードです（起動時に --allow-replies を指定するとローカル環境で回答できます）' };
+  }
+  if (!isDemo && item.address !== null && !Number.isInteger(node?.created_ms)) {
+    return { ok: false, reason: 'セッションの識別情報（created_ms）を確認できないため回答できません' };
   }
   if (sourceState.status !== 'ok') {
     return { ok: false, reason: '最新の状態を取得できていないため回答できません' };
@@ -284,7 +290,7 @@ function buildAggregatedBoard(states, { demo, allowReplies }) {
       const downstreamNames = addrMetrics?.downstreamNames ?? [];
       const unblockCount = downstreamNames.length;
       const tier = rankTier(item);
-      const replyCheck = canReplyFor(state, item, allowReplies, demo, tier);
+      const replyCheck = canReplyFor(state, item, node, allowReplies, demo, tier);
 
       items.push({
         key: itemKey(source.id, item),
@@ -294,6 +300,7 @@ function buildAggregatedBoard(states, { demo, allowReplies }) {
         snapshotVersion: state.snapshotVersion,
         tier,
         address: item.address,
+        createdMs: node?.created_ms ?? null,
         name: item.name,
         category: item.category,
         label: item.label,
@@ -457,15 +464,18 @@ export async function createWebServer({
       sessions.delete(cookieId);
       return null;
     }
+    const apiHeader = typeof req.headers['x-hct-session'] === 'string' ? req.headers['x-hct-session'] : '';
+    if (!timingEqual(apiHeader, session.apiToken)) return null;
     return session;
   }
 
   function createSession() {
     pruneSessions();
     const sessionId = crypto.randomBytes(32).toString('hex');
+    const apiToken = crypto.randomBytes(32).toString('hex');
     const csrfToken = crypto.randomBytes(24).toString('hex');
-    sessions.set(sessionId, { sessionId, csrfToken, createdAt: Date.now() });
-    return { sessionId, csrfToken };
+    sessions.set(sessionId, { sessionId, apiToken, csrfToken, createdAt: Date.now() });
+    return { sessionId, apiToken, csrfToken };
   }
 
   function cookieHeader(sessionId, clear = false) {
@@ -481,6 +491,8 @@ export async function createWebServer({
     const action = typeof body.action === 'string' ? body.action : '';
     const hasAddress = Object.hasOwn(body, 'address') && (body.address === null || typeof body.address === 'string');
     const address = hasAddress ? body.address : undefined;
+    const hasCreatedMs = Object.hasOwn(body, 'createdMs') && (body.createdMs === null || Number.isInteger(body.createdMs));
+    const createdMs = hasCreatedMs ? body.createdMs : undefined;
     const snapshotVersion = Number(body.snapshotVersion);
     const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
 
@@ -490,6 +502,10 @@ export async function createWebServer({
     }
     if (!hasAddress) {
       sendJson(res, 400, { error: '対象の席（address）の指定が必要です' });
+      return;
+    }
+    if (!hasCreatedMs) {
+      sendJson(res, 400, { error: '対象のセッション識別情報（createdMs）の指定が必要です' });
       return;
     }
     if (!idempotencyKey || idempotencyKey.length > 80) {
@@ -536,9 +552,23 @@ export async function createWebServer({
       sendJson(res, 409, { error: '対象の席が最新状態と一致しないため中止しました' });
       return;
     }
+    const targetNode = targetItem.address ? flattenNodes(state.data.nodes).get(targetItem.address) ?? null : null;
+    const expectedCreatedMs = targetNode?.created_ms ?? null;
+    if (!demo && targetItem.address !== null && !Number.isInteger(expectedCreatedMs)) {
+      sendJson(res, 409, { error: 'セッションの識別情報（created_ms）を確認できないため回答できません' });
+      return;
+    }
+    if (createdMs !== expectedCreatedMs) {
+      sendJson(res, 409, { error: '対象のセッションが差し替わったため中止しました。最新の内容を確認してからやり直してください' });
+      return;
+    }
     const { wait } = targetItem;
     if (wait.owner || wait.category !== 'human' || !['question', 'review'].includes(wait.kind)) {
       sendJson(res, 403, { error: 'この待ちには Web から回答できません' });
+      return;
+    }
+    if (wait.refTruncated || wait.questionTruncated) {
+      sendJson(res, 409, { error: '確認内容や質問の全文が表示上限を超えているため、Web からは回答できません（hct view で全文を確認してください）' });
       return;
     }
     if (waitKind !== wait.kind) {
@@ -596,8 +626,8 @@ export async function createWebServer({
       const result = demo
         ? demoStore.reply(sourceId, waitId, { action, optionIndex, note: rawNote })
         : replier
-          ? await replier(state.source, { waitId, waitKind: wait.kind, address: targetItem.address, action, optionIndex, note: rawNote })
-          : await replyToSource(state.source, { waitId, waitKind: wait.kind, address: targetItem.address, action, optionIndex, note: rawNote });
+          ? await replier(state.source, { waitId, waitKind: wait.kind, address: targetItem.address, createdMs: expectedCreatedMs, action, optionIndex, note: rawNote })
+          : await replyToSource(state.source, { waitId, waitKind: wait.kind, address: targetItem.address, createdMs: expectedCreatedMs, action, optionIndex, note: rawNote });
       await refreshSource(sourceId, { force: true });
       if (result.state === 'elsewhere') {
         sendJson(res, 409, { ok: false, error: result.title || 'この待ちはほかで先に終わっていました', result, board: getBoard() });
@@ -629,23 +659,6 @@ export async function createWebServer({
 
       const parsedUrl = new URL(req.url ?? '/', `http://${LOOPBACK_HOST}:${actualPort}`);
       const { pathname } = parsedUrl;
-
-      if (req.method === 'GET' && pathname === '/' && parsedUrl.searchParams.has('code')) {
-        const candidate = parsedUrl.searchParams.get('code') ?? '';
-        if (!activeLoginCode || !timingEqual(candidate, activeLoginCode)) {
-          sendJson(res, 401, { error: 'ワンタイムログインコードが無効または使用済みです' });
-          return;
-        }
-        activeLoginCode = null;
-        const { sessionId } = createSession();
-        setSecurityHeaders(res);
-        res.writeHead(303, {
-          Location: '/',
-          'Set-Cookie': cookieHeader(sessionId),
-        });
-        res.end();
-        return;
-      }
 
       if (req.method === 'GET' && STATIC_FILES.has(pathname)) {
         const { file, type } = STATIC_FILES.get(pathname);
@@ -681,19 +694,36 @@ export async function createWebServer({
           return;
         }
 
+        if (pathname === '/api/exchange') {
+          const body = await readJsonBody(req);
+          if (!activeLoginCode || !timingEqual(body.code ?? '', activeLoginCode)) {
+            sendJson(res, 401, { error: 'ワンタイムログインコードが無効または使用済みです' });
+            return;
+          }
+          activeLoginCode = null;
+          const { sessionId, apiToken, csrfToken } = createSession();
+          setSecurityHeaders(res);
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Set-Cookie': cookieHeader(sessionId),
+          });
+          res.end(JSON.stringify({ ok: true, apiToken, csrfToken }));
+          return;
+        }
+
         if (pathname === '/api/login') {
           const body = await readJsonBody(req);
           if (!timingEqual(body.token ?? '', token)) {
             sendJson(res, 401, { error: '認証トークンが正しくありません' });
             return;
           }
-          const { sessionId, csrfToken } = createSession();
+          const { sessionId, apiToken, csrfToken } = createSession();
           setSecurityHeaders(res);
           res.writeHead(200, {
             'Content-Type': 'application/json; charset=utf-8',
             'Set-Cookie': cookieHeader(sessionId),
           });
-          res.end(JSON.stringify({ ok: true, csrfToken }));
+          res.end(JSON.stringify({ ok: true, apiToken, csrfToken }));
           return;
         }
 

@@ -5,10 +5,12 @@ import {
   clearPendingBoard,
   createBoardSyncState,
   flushPendingBoard,
+  formatReplyFeedback,
   shouldKeepDraft,
 } from './board-state.js';
 
 const AUTO_REFRESH_MS = 15_000;
+const AUTH_STORAGE_KEY = 'hct_web_auth';
 
 const TABS = [
   { id: 'priority', label: '優先一覧' },
@@ -25,6 +27,7 @@ const SOURCE_STATUS_TEXT = {
 
 const state = {
   authenticated: false,
+  apiToken: null,
   csrfToken: null,
   sync: createBoardSyncState(),
   sourceFilter: 'all',
@@ -102,15 +105,46 @@ function isEditingDetailForm() {
   return active.tagName === 'TEXTAREA' || active.tagName === 'INPUT';
 }
 
+function saveAuth(apiToken, csrfToken) {
+  state.apiToken = apiToken;
+  state.csrfToken = csrfToken;
+  try {
+    sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ apiToken, csrfToken }));
+  } catch {}
+}
+
+function loadStoredAuth() {
+  try {
+    const raw = sessionStorage.getItem(AUTH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.apiToken === 'string' && typeof parsed?.csrfToken === 'string') {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function clearStoredAuth() {
+  state.apiToken = null;
+  state.csrfToken = null;
+  try {
+    sessionStorage.removeItem(AUTH_STORAGE_KEY);
+  } catch {}
+}
+
 async function apiGet(path) {
-  const response = await fetch(path, { credentials: 'same-origin' });
+  const headers = {};
+  if (state.apiToken) headers['X-HCT-Session'] = state.apiToken;
+  const response = await fetch(path, { credentials: 'same-origin', headers });
   const data = await response.json().catch(() => ({}));
   return { status: response.status, ok: response.ok, data };
 }
 
-async function apiPost(path, payload, requireCsrf = true) {
+async function apiPost(path, payload, requireSession = true) {
   const headers = { 'Content-Type': 'application/json' };
-  if (requireCsrf && state.csrfToken) headers['X-HCT-CSRF'] = state.csrfToken;
+  if (requireSession && state.apiToken) headers['X-HCT-Session'] = state.apiToken;
+  if (requireSession && state.csrfToken) headers['X-HCT-CSRF'] = state.csrfToken;
   const response = await fetch(path, {
     method: 'POST',
     credentials: 'same-origin',
@@ -121,9 +155,9 @@ async function apiPost(path, payload, requireCsrf = true) {
   return { status: response.status, ok: response.ok, data };
 }
 
-function showLogin(demo) {
+function showLogin(demo, errorMessage = '') {
   state.authenticated = false;
-  state.csrfToken = null;
+  clearStoredAuth();
   clearPendingBoard(state.sync);
   if (state.timer) {
     clearInterval(state.timer);
@@ -134,6 +168,13 @@ function showLogin(demo) {
   const badge = $('login-mode-badge');
   badge.textContent = demo ? 'デモ環境（架空）' : 'ローカル限定';
   badge.className = demo ? 'badge badge-demo' : 'badge badge-neutral';
+  const errorEl = $('login-error');
+  if (errorMessage) {
+    errorEl.textContent = errorMessage;
+    errorEl.hidden = false;
+  } else {
+    errorEl.hidden = true;
+  }
   $('token-input').focus();
 }
 
@@ -141,7 +182,7 @@ function filteredItems() {
   if (!state.sync.board) return [];
   return state.sync.board.items.filter(item => {
     if (state.sourceFilter !== 'all' && item.sourceId !== state.sourceFilter) return false;
-    if (state.tab === 'human') return item.tier === 0;
+    if (state.tab === 'human') return item.tier === 0 || item.wait?.category === 'human';
     return true;
   });
 }
@@ -706,18 +747,6 @@ function renderReplySection(item) {
   ]);
 }
 
-function classifyReplyFeedback(result) {
-  if (!result) return { ok: true, tone: 'ok', message: '回答を処理しました。' };
-  const detail = Array.isArray(result.lines) && result.lines.length > 0
-    ? ` — ${result.lines.map(([label, text]) => `${label}: ${text}`).join(' / ')}`
-    : '';
-  const title = result.title || result.message || '回答を処理しました。';
-  if (result.state === 'sent') return { ok: true, tone: 'ok', message: `${title}${detail}` };
-  if (result.state === 'pending' && result.automatic) return { ok: true, tone: 'warn', message: `${title}${detail}` };
-  if (result.state === 'pending' || result.state === 'unknown') return { ok: false, tone: 'warn', message: `${title}${detail}` };
-  return { ok: false, tone: 'error', message: `${title}${detail}` };
-}
-
 async function submitReply(item) {
   if (!state.pendingConfirm || state.submitting) return;
   state.submitting = true;
@@ -728,6 +757,7 @@ async function submitReply(item) {
     waitId: item.wait.id,
     waitKind: item.wait.kind,
     address: item.address ?? null,
+    createdMs: item.createdMs ?? null,
     snapshotVersion: pending.snapshotVersion,
     action: pending.action,
     optionIndex: pending.optionIndex,
@@ -745,7 +775,7 @@ async function submitReply(item) {
     state.drafts.delete(item.key);
   }
   state.feedback = data.result
-    ? classifyReplyFeedback(data.result)
+    ? formatReplyFeedback(data.result)
     : ok
       ? { ok: true, tone: 'ok', message: '回答を処理しました。' }
       : { ok: false, tone: 'error', message: data.error || '送信に失敗しました。' };
@@ -798,6 +828,9 @@ function renderItemDetail(item) {
     el('section', { className: 'detail-section' }, [
       el('h3', { className: 'section-title', text: wait ? '待ちの内容と再開後の予定' : '現在の状況' }),
       questionOrContent ? el('p', { className: 'body-text', text: questionOrContent }) : null,
+      wait?.refTruncated || wait?.questionTruncated
+        ? el('div', { className: 'notice-box is-error', text: '本文が表示上限を超えたため末尾を省略しています。全文を確認できないため Web からは回答できません（hct view で全文を確認してください）。' })
+        : null,
       wait ? el('dl', { className: 'kv-list', style: 'margin-top: 10px;' }, [
         el('dt', { text: '待ち ID' }),
         el('dd', { className: 'mono', text: wait.short }),
@@ -938,9 +971,9 @@ async function refreshBoard(force = false, bypassEditGuard = false) {
   return true;
 }
 
-async function enterApp(csrfToken) {
+async function enterApp(apiToken, csrfToken) {
   state.authenticated = true;
-  state.csrfToken = csrfToken;
+  saveAuth(apiToken, csrfToken);
   $('login-view').hidden = true;
   $('app-view').hidden = false;
   await refreshBoard(false, true);
@@ -970,7 +1003,7 @@ $('login-form').addEventListener('submit', async event => {
     return;
   }
   input.value = '';
-  await enterApp(data.csrfToken);
+  await enterApp(data.apiToken, data.csrfToken);
 });
 
 $('refresh-btn').addEventListener('click', () => {
@@ -1002,9 +1035,27 @@ document.addEventListener('keydown', event => {
 });
 
 async function bootstrap() {
+  const params = new URLSearchParams(location.search);
+  const code = params.get('code');
+  if (code) {
+    history.replaceState(null, '', '/');
+    const exchanged = await apiPost('/api/exchange', { code }, false);
+    if (exchanged.ok && exchanged.data.apiToken && exchanged.data.csrfToken) {
+      await enterApp(exchanged.data.apiToken, exchanged.data.csrfToken);
+      return;
+    }
+    const probe = await apiGet('/api/session');
+    showLogin(Boolean(probe.data?.demo), exchanged.data?.error || 'ワンタイムログインコードが無効または使用済みです。');
+    return;
+  }
+  const stored = loadStoredAuth();
+  if (stored) {
+    state.apiToken = stored.apiToken;
+    state.csrfToken = stored.csrfToken;
+  }
   const { ok, data } = await apiGet('/api/session');
-  if (ok && data.authenticated) {
-    await enterApp(data.csrfToken);
+  if (ok && data.authenticated && state.apiToken) {
+    await enterApp(state.apiToken, data.csrfToken);
   } else {
     showLogin(Boolean(data?.demo));
   }

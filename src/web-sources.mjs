@@ -18,9 +18,15 @@ const MIN_REPLY_TIMEOUT_MS = 5_000;
 const MAX_REPLY_TIMEOUT_MS = 120_000;
 const MAX_BUFFER = 4 * 1024 * 1024;
 const MAX_SOURCES = 20;
+const MAX_WAIT_TEXT = 4_100;
 
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const cleanText = (value, max = 500) => (typeof value === 'string' ? clean(value).slice(0, max) : '');
+const cleanTracked = (value, max) => {
+  if (typeof value !== 'string') return { text: '', truncated: false };
+  const cleaned = clean(value);
+  return { text: cleaned.slice(0, max), truncated: cleaned.length > max };
+};
 const cleanOptional = (value, max = 500) => {
   const text = cleanText(value, max);
   return text || null;
@@ -69,6 +75,8 @@ function sanitizeWait(wait) {
   if (!isRecord(wait)) return null;
   const id = cleanText(wait.id, 160);
   if (!id) return null;
+  const ref = cleanTracked(wait.ref, MAX_WAIT_TEXT);
+  const question = cleanTracked(wait.question, MAX_WAIT_TEXT);
   return {
     id,
     short: cleanText(wait.short, 80) || id.split('/').at(-1),
@@ -78,17 +86,19 @@ function sanitizeWait(wait) {
     tier: Number.isInteger(wait.tier) ? wait.tier : 3,
     label: cleanText(wait.label, 64),
     waiting: cleanText(wait.waiting, 64),
-    title: cleanText(wait.title, 300),
-    ref: cleanText(wait.ref, 400),
+    title: cleanText(wait.title, 500),
+    ref: ref.text,
+    refTruncated: Boolean(wait.refTruncated || ref.truncated),
     href: trustedUrl(typeof wait.url === 'string' ? wait.url : typeof wait.href === 'string' ? wait.href : ''),
     urlText: cleanText(typeof wait.url === 'string' ? wait.url : wait.urlText, 300),
     subject: cleanText(wait.subject, 120),
     target: cleanText(wait.target, 120),
-    instruction: cleanText(wait.instruction, 1000),
-    question: cleanText(wait.question, 2000),
+    instruction: cleanText(wait.instruction, MAX_WAIT_TEXT),
+    question: question.text,
+    questionTruncated: Boolean(wait.questionTruncated || question.truncated),
     options: Array.isArray(wait.options) ? wait.options.map(opt => cleanText(opt, 300)).filter(Boolean).slice(0, 8) : [],
     outcome: cleanText(wait.outcome, 64),
-    note: cleanText(wait.note, 2000),
+    note: cleanText(wait.note, MAX_WAIT_TEXT),
     due: cleanOptional(wait.due, 64),
     when: cleanText(wait.when, 80),
     since: cleanOptional(wait.since, 64),
@@ -109,6 +119,7 @@ function sanitizeNode(node, depth = 0) {
     managed: Boolean(node.managed),
     role: cleanOptional(node.role, 32),
     parent: cleanOptional(node.parent, 64),
+    created_ms: Number.isInteger(node.created_ms) ? node.created_ms : null,
     agent: cleanOptional(node.agent, 40),
     title: cleanOptional(node.title, 200),
     title_source: cleanOptional(node.title_source, 32),
@@ -470,7 +481,7 @@ function sanitizeReplyLines(lines) {
     .slice(0, 8);
 }
 
-export async function replyToSource(source, { waitId, waitKind, address, action, optionIndex, note }) {
+export async function replyToSource(source, { waitId, waitKind, address, createdMs, action, optionIndex, note }) {
   if (source.kind !== 'local') {
     throw new HctError('遠隔コマンド取得先には Web から回答できない');
   }
@@ -484,6 +495,7 @@ export async function replyToSource(source, { waitId, waitKind, address, action,
     waitId: id,
     waitKind,
     address: address ?? null,
+    createdMs: Number.isInteger(createdMs) ? createdMs : null,
     action,
     optionIndex: optionIndex ?? null,
     note: note ?? '',

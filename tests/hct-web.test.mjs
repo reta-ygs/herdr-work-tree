@@ -15,6 +15,7 @@ import {
   beginBoardFetch,
   createBoardSyncState,
   flushPendingBoard,
+  formatReplyFeedback,
   shouldKeepDraft,
 } from '../src/web/board-state.js';
 
@@ -65,7 +66,20 @@ async function loginClient(instance) {
   assert.match(setCookie, /HttpOnly/i);
   assert.match(setCookie, /SameSite=Strict/i);
   const cookie = setCookie.split(';')[0];
-  return { cookie, csrfToken: res.json.csrfToken };
+  assert.ok(typeof res.json.apiToken === 'string' && res.json.apiToken.length > 0);
+  return {
+    cookie,
+    apiToken: res.json.apiToken,
+    csrfToken: res.json.csrfToken,
+    getHeaders: { Cookie: cookie, 'X-HCT-Session': res.json.apiToken },
+    postHeaders: {
+      Cookie: cookie,
+      'X-HCT-Session': res.json.apiToken,
+      Origin: `http://127.0.0.1:${instance.port}`,
+      'Content-Type': 'application/json',
+      'X-HCT-CSRF': res.json.csrfToken,
+    },
+  };
 }
 
 test('demo server enforces one-time login code, auth, security headers, host/origin/csrf guards, and isolates two environments', async t => {
@@ -87,21 +101,49 @@ test('demo server enforces one-time login code, auth, security headers, host/ori
   });
   assert.equal(badHost.status, 403);
 
-  const firstCode = await rawRequest(instance.port, { path: `/?code=${instance.loginCode}` });
-  assert.equal(firstCode.status, 303);
-  assert.equal(firstCode.headers.location, '/');
+  const firstCode = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/exchange',
+    headers: {
+      Origin: `http://127.0.0.1:${instance.port}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ code: instance.loginCode }),
+  });
+  assert.equal(firstCode.status, 200);
   assert.match(firstCode.headers['set-cookie']?.[0] ?? '', /hct_web_session=/);
+  assert.ok(typeof firstCode.json.apiToken === 'string' && firstCode.json.apiToken.length > 0);
 
-  const replayCode = await rawRequest(instance.port, { path: `/?code=${instance.loginCode}` });
+  const replayCode = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/exchange',
+    headers: {
+      Origin: `http://127.0.0.1:${instance.port}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ code: instance.loginCode }),
+  });
   assert.equal(replayCode.status, 401);
 
-  const { cookie, csrfToken } = await loginClient(instance);
+  const client = await loginClient(instance);
+  const { cookie, apiToken, csrfToken, getHeaders, postHeaders } = client;
 
-  const boardStateJs = await rawRequest(instance.port, { path: '/board-state.js', headers: { Cookie: cookie } });
+  const cookieOnlyBoard = await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: cookie } });
+  assert.equal(cookieOnlyBoard.status, 401);
+
+  const cookieOnlySession = await rawRequest(instance.port, { path: '/api/session', headers: { Cookie: cookie } });
+  assert.equal(cookieOnlySession.status, 200);
+  assert.equal(cookieOnlySession.json.authenticated, false);
+  assert.equal(cookieOnlySession.json.csrfToken, null);
+
+  const headerOnlyBoard = await rawRequest(instance.port, { path: '/api/board', headers: { 'X-HCT-Session': apiToken } });
+  assert.equal(headerOnlyBoard.status, 401);
+
+  const boardStateJs = await rawRequest(instance.port, { path: '/board-state.js', headers: getHeaders });
   assert.equal(boardStateJs.status, 200);
   assert.match(boardStateJs.headers['content-type'] ?? '', /text\/javascript/);
 
-  const boardRes = await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: cookie } });
+  const boardRes = await rawRequest(instance.port, { path: '/api/board', headers: getHeaders });
   assert.equal(boardRes.status, 200);
   const board = boardRes.json;
   assert.equal(board.demo, true);
@@ -130,7 +172,7 @@ test('demo server enforces one-time login code, auth, security headers, host/ori
 
   const versionBefore = eastShop.snapshotVersion;
   await instance.refreshAll();
-  const boardAfterRefresh = await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: cookie } });
+  const boardAfterRefresh = await rawRequest(instance.port, { path: '/api/board', headers: getHeaders });
   const eastAfterRefresh = boardAfterRefresh.json.items.find(item => item.sourceId === 'acme-east' && item.wait?.id === eastShop.wait.id);
   assert.equal(eastAfterRefresh.snapshotVersion, versionBefore);
 
@@ -152,6 +194,7 @@ test('demo server enforces one-time login code, auth, security headers, host/ori
     path: '/api/reply',
     headers: {
       Cookie: cookie,
+      'X-HCT-Session': apiToken,
       Origin: `http://127.0.0.1:${instance.port}`,
       'Content-Type': 'application/json',
       'X-HCT-CSRF': 'wrong-token',
@@ -165,6 +208,7 @@ test('demo server enforces one-time login code, auth, security headers, host/ori
     path: '/api/reply',
     headers: {
       Cookie: cookie,
+      'X-HCT-Session': apiToken,
       Origin: `http://127.0.0.1:${instance.port}`,
       'Content-Type': 'text/plain',
       'X-HCT-CSRF': csrfToken,
@@ -177,17 +221,13 @@ test('demo server enforces one-time login code, auth, security headers, host/ori
   const replyRes = await rawRequest(instance.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: {
-      Cookie: cookie,
-      Origin: `http://127.0.0.1:${instance.port}`,
-      'Content-Type': 'application/json',
-      'X-HCT-CSRF': csrfToken,
-    },
+    headers: postHeaders,
     body: JSON.stringify({
       sourceId: 'acme-east',
       waitId: eastShop.wait.id,
       waitKind: 'question',
       address: eastShop.address,
+      createdMs: eastShop.createdMs,
       snapshotVersion: eastShop.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -208,17 +248,13 @@ test('demo server enforces one-time login code, auth, security headers, host/ori
   const dupRes = await rawRequest(instance.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: {
-      Cookie: cookie,
-      Origin: `http://127.0.0.1:${instance.port}`,
-      'Content-Type': 'application/json',
-      'X-HCT-CSRF': csrfToken,
-    },
+    headers: postHeaders,
     body: JSON.stringify({
       sourceId: 'acme-east',
       waitId: eastShop.wait.id,
       waitKind: 'question',
       address: eastShop.address,
+      createdMs: eastShop.createdMs,
       snapshotVersion: eastShop.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -434,7 +470,10 @@ if (args[0] === 'ls' && args[1] === '--json') {
       },
     ],
     dependencies: [],
-    nodes: [],
+    nodes: [
+      { address: 't2', slug: 'shop-api', managed: true, role: 'lead', parent: null, created_ms: 1700000001000, agent: 'claude', title: 'API キャッシュ調整', status: 'idle', reason: '回答待ち', seat: null, note: null, since: null, links: { pr: [], issue: [], project: [], url: [] }, waits: ['alice/question-fake01'], children: [] },
+      { address: 't3', slug: 'billing-ui', managed: true, role: 'lead', parent: null, created_ms: 1700000002000, agent: 'codex', title: '請求画面の仕様確認', status: 'idle', reason: '確認待ち', seat: null, note: null, since: null, links: { pr: [], issue: [], project: [], url: [] }, waits: ['alice/review-fake02'], children: [] },
+    ],
   };
   process.stdout.write(JSON.stringify(payload));
   process.exit(0);
@@ -494,7 +533,7 @@ process.exit(2);
   t.after(() => rwServer.close());
   const client = await loginClient(rwServer);
 
-  const boardRes = await rawRequest(rwServer.port, { path: '/api/board', headers: { Cookie: client.cookie } });
+  const boardRes = await rawRequest(rwServer.port, { path: '/api/board', headers: client.getHeaders });
   assert.equal(boardRes.status, 200);
   const { items, sources } = boardRes.json;
 
@@ -535,17 +574,13 @@ process.exit(2);
   const remoteReply = await rawRequest(rwServer.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: {
-      Cookie: client.cookie,
-      Origin: `http://127.0.0.1:${rwServer.port}`,
-      'Content-Type': 'application/json',
-      'X-HCT-CSRF': client.csrfToken,
-    },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'remote-ssh',
       waitId: 'alice/question-fake01',
       waitKind: 'question',
       address: 't2',
+      createdMs: remoteQ.createdMs,
       snapshotVersion: remoteQ.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -558,17 +593,13 @@ process.exit(2);
   const wrongSeat = await rawRequest(rwServer.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: {
-      Cookie: client.cookie,
-      Origin: `http://127.0.0.1:${rwServer.port}`,
-      'Content-Type': 'application/json',
-      'X-HCT-CSRF': client.csrfToken,
-    },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/question-fake01',
       waitKind: 'question',
       address: 't99',
+      createdMs: localQ.createdMs,
       snapshotVersion: localQ.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -578,21 +609,36 @@ process.exit(2);
   });
   assert.equal(wrongSeat.status, 409);
 
-  const shellCharsNote = '改行あり\n; $(whoami) `id` "quotes"';
-  const localReply = await rawRequest(rwServer.port, {
+  const wrongCreatedMs = await rawRequest(rwServer.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: {
-      Cookie: client.cookie,
-      Origin: `http://127.0.0.1:${rwServer.port}`,
-      'Content-Type': 'application/json',
-      'X-HCT-CSRF': client.csrfToken,
-    },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/question-fake01',
       waitKind: 'question',
       address: 't2',
+      createdMs: 9999999999999,
+      snapshotVersion: localQ.snapshotVersion,
+      action: 'answered',
+      optionIndex: 0,
+      note: 'replaced session',
+      idempotencyKey: 'wrong-created-1',
+    }),
+  });
+  assert.equal(wrongCreatedMs.status, 409);
+
+  const shellCharsNote = '改行あり\n; $(whoami) `id` "quotes"';
+  const localReply = await rawRequest(rwServer.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: client.postHeaders,
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/question-fake01',
+      waitKind: 'question',
+      address: 't2',
+      createdMs: localQ.createdMs,
       snapshotVersion: localQ.snapshotVersion,
       action: 'answered',
       optionIndex: 1,
@@ -610,17 +656,13 @@ process.exit(2);
   const elsewhereReply = await rawRequest(rwServer.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: {
-      Cookie: client.cookie,
-      Origin: `http://127.0.0.1:${rwServer.port}`,
-      'Content-Type': 'application/json',
-      'X-HCT-CSRF': client.csrfToken,
-    },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/review-fake02',
       waitKind: 'review',
       address: 't3',
+      createdMs: 1700000002000,
       snapshotVersion: localQ.snapshotVersion,
       action: 'approved',
       note: '',
@@ -632,24 +674,20 @@ process.exit(2);
 
   fs.writeFileSync(failFlag, '1');
   await rwServer.refreshAll();
-  const staleBoard = await rawRequest(rwServer.port, { path: '/api/board', headers: { Cookie: client.cookie } });
+  const staleBoard = await rawRequest(rwServer.port, { path: '/api/board', headers: client.getHeaders });
   const staleSource = staleBoard.json.sources.find(s => s.id === 'local');
   assert.equal(staleSource.status, 'stale');
 
   const staleReply = await rawRequest(rwServer.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: {
-      Cookie: client.cookie,
-      Origin: `http://127.0.0.1:${rwServer.port}`,
-      'Content-Type': 'application/json',
-      'X-HCT-CSRF': client.csrfToken,
-    },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/review-fake02',
       waitKind: 'review',
       address: 't3',
+      createdMs: 1700000002000,
       snapshotVersion: staleSource.snapshotVersion,
       action: 'approved',
       note: '',
@@ -665,6 +703,7 @@ process.exit(2);
   const sentPayload = JSON.parse(replyCalls[0].stdin);
   assert.equal(sentPayload.waitId, 'alice/question-fake01');
   assert.equal(sentPayload.address, 't2');
+  assert.equal(sentPayload.createdMs, 1700000001000);
   assert.equal(sentPayload.optionIndex, 1);
   assert.equal(sentPayload.note, shellCharsNote);
 });
@@ -672,9 +711,9 @@ process.exit(2);
 test('expired sessions are rejected with 401', async t => {
   const instance = await createWebServer({ port: 0, demo: true, pollMs: 0, sessionTtlMs: 25 });
   t.after(() => instance.close());
-  const { cookie } = await loginClient(instance);
+  const client = await loginClient(instance);
   await new Promise(resolve => setTimeout(resolve, 60));
-  const res = await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: cookie } });
+  const res = await rawRequest(instance.port, { path: '/api/board', headers: client.getHeaders });
   assert.equal(res.status, 401);
 });
 
@@ -760,7 +799,9 @@ test('failed and unconfirmed replies return 502 without idempotency caching, and
       since: '2026-12-28T09:00:00.000Z',
     }],
     dependencies: [],
-    nodes: [],
+    nodes: [
+      { address: 't2', slug: 'shop-api', managed: true, role: 'lead', parent: null, created_ms: 1700000010000, agent: 'claude', title: '境界テスト', status: 'idle', reason: '回答待ち', seat: null, note: null, since: null, links: { pr: [], issue: [], project: [], url: [] }, waits: ['alice/q-bound'], children: [] },
+    ],
   });
 
   const instance = await createWebServer({
@@ -782,17 +823,18 @@ test('failed and unconfirmed replies return 502 without idempotency caching, and
   });
   t.after(() => instance.close());
   const client = await loginClient(instance);
-  const board = (await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: client.cookie } })).json;
+  const board = (await rawRequest(instance.port, { path: '/api/board', headers: client.getHeaders })).json;
   const qItem = board.items[0];
 
   const missingAddr = await rawRequest(instance.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/q-bound',
       waitKind: 'question',
+      createdMs: qItem.createdMs,
       snapshotVersion: qItem.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -802,15 +844,34 @@ test('failed and unconfirmed replies return 502 without idempotency caching, and
   });
   assert.equal(missingAddr.status, 400);
 
-  const oversized = await rawRequest(instance.port, {
+  const missingCreated = await rawRequest(instance.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/q-bound',
       waitKind: 'question',
       address: 't2',
+      snapshotVersion: qItem.snapshotVersion,
+      action: 'answered',
+      optionIndex: 0,
+      note: '補足',
+      idempotencyKey: 'no-created',
+    }),
+  });
+  assert.equal(missingCreated.status, 400);
+
+  const oversized = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: client.postHeaders,
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/q-bound',
+      waitKind: 'question',
+      address: 't2',
+      createdMs: qItem.createdMs,
       snapshotVersion: qItem.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -824,12 +885,13 @@ test('failed and unconfirmed replies return 502 without idempotency caching, and
   const failedRes = await rawRequest(instance.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/q-bound',
       waitKind: 'question',
       address: 't2',
+      createdMs: qItem.createdMs,
       snapshotVersion: qItem.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -844,12 +906,13 @@ test('failed and unconfirmed replies return 502 without idempotency caching, and
   const unconfirmedRes = await rawRequest(instance.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/q-bound',
       waitKind: 'question',
       address: 't2',
+      createdMs: qItem.createdMs,
       snapshotVersion: qItem.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -864,12 +927,13 @@ test('failed and unconfirmed replies return 502 without idempotency caching, and
   const sentRes = await rawRequest(instance.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/q-bound',
       waitKind: 'question',
       address: 't2',
+      createdMs: qItem.createdMs,
       snapshotVersion: qItem.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -884,12 +948,13 @@ test('failed and unconfirmed replies return 502 without idempotency caching, and
   const cachedDup = await rawRequest(instance.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/q-bound',
       waitKind: 'question',
       address: 't2',
+      createdMs: qItem.createdMs,
       snapshotVersion: qItem.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -955,7 +1020,9 @@ test('post-reply refresh waits for in-flight poll and fetches fresh state instea
       since: '2026-12-28T09:00:00.000Z',
     }],
     dependencies: [],
-    nodes: [],
+    nodes: [
+      { address: 't2', slug: 'shop-api', managed: true, role: 'lead', parent: null, created_ms: 1700000020000, agent: 'claude', title: '競合テスト', status: 'idle', reason: '回答待ち', seat: null, note: null, since: null, links: { pr: [], issue: [], project: [], url: [] }, waits: ['alice/q-race'], children: [] },
+    ],
   });
 
   const instance = await createWebServer({
@@ -978,7 +1045,7 @@ test('post-reply refresh waits for in-flight poll and fetches fresh state instea
   });
   t.after(() => instance.close());
   const client = await loginClient(instance);
-  const initialBoard = (await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: client.cookie } })).json;
+  const initialBoard = (await rawRequest(instance.port, { path: '/api/board', headers: client.getHeaders })).json;
   const qItem = initialBoard.items[0];
 
   const slowPoll = instance.refreshAll();
@@ -987,12 +1054,13 @@ test('post-reply refresh waits for in-flight poll and fetches fresh state instea
   const replyPromise = rawRequest(instance.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/q-race',
       waitKind: 'question',
       address: 't2',
+      createdMs: qItem.createdMs,
       snapshotVersion: qItem.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -1065,7 +1133,9 @@ if (args[0] === 'ls' && args[1] === '--json') {
       since: '2026-12-28T09:00:00.000Z',
     }],
     dependencies: [],
-    nodes: [],
+    nodes: [
+      { address: 't2', slug: 'shop-api', managed: true, role: 'lead', parent: null, created_ms: 1700000030000, agent: 'claude', title: '遅延テスト', status: 'idle', reason: '回答待ち', seat: null, note: null, since: null, links: { pr: [], issue: [], project: [], url: [] }, waits: ['alice/q-slow'], children: [] },
+    ],
   }));
   process.exit(0);
 }
@@ -1079,18 +1149,19 @@ if (args[0] === 'reply' && args[1] === '--json') {
   const instance = await createWebServer({ port: 0, sources: [source], allowReplies: true, pollMs: 0 });
   t.after(() => instance.close());
   const client = await loginClient(instance);
-  const board = (await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: client.cookie } })).json;
+  const board = (await rawRequest(instance.port, { path: '/api/board', headers: client.getHeaders })).json;
   const qItem = board.items[0];
 
   const res = await rawRequest(instance.port, {
     method: 'POST',
     path: '/api/reply',
-    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    headers: client.postHeaders,
     body: JSON.stringify({
       sourceId: 'local',
       waitId: 'alice/q-slow',
       waitKind: 'question',
       address: 't2',
+      createdMs: qItem.createdMs,
       snapshotVersion: qItem.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -1101,6 +1172,158 @@ if (args[0] === 'reply' && args[1] === '--json') {
   assert.equal(res.status, 502);
   assert.equal(res.json.result.state, 'unconfirmed');
   assert.match(res.json.result.title, /時間切れ/);
+});
+
+test('unknown created_ms, truncated long review text, and reply feedback guidance are enforced safely', async t => {
+  const localSource = defaultSources()[0];
+  const mediumReview = `review:${'確認条件'.repeat(300)}`;
+  const hugeReview = `review:${'長文条件'.repeat(1200)}`;
+  const instance = await createWebServer({
+    port: 0,
+    sources: [localSource],
+    allowReplies: true,
+    pollMs: 0,
+    fetcher: async () => ({
+      summary: { user: 2, resumable: 0, stopped: 0, others: 1, planned: 0, questions: 3, asking: 1, working: 1, agents: 3, unmanaged: 0, closable: 0 },
+      errors: { waits: null, approvals: null, watcher: null },
+      limits: [],
+      lost: [],
+      items: [
+        {
+          key: 'i:human:alice/rev-medium',
+          tier: 0,
+          address: 't2',
+          name: 'shop-api',
+          category: 'human',
+          label: '確認',
+          text: '中長文確認',
+          wait: { id: 'alice/rev-medium', short: 'rev-medium', owner: null, kind: 'review', category: 'human', tier: 0, label: '確認', waiting: '確認待ち', title: '中長文確認', ref: mediumReview, url: '', subject: '', target: 'session:shop-api', instruction: '続ける', question: '', options: [], outcome: '', note: '', due: null, when: '', since: '2026-12-28T09:00:00.000Z', check: null, resume: null, reply: false, notice: '', stale: false },
+          title: '中長文確認',
+          links: { pr: [], issue: [], project: [], url: [] },
+          held: 1,
+          since: '2026-12-28T09:00:00.000Z',
+        },
+        {
+          key: 'i:human:alice/rev-huge',
+          tier: 0,
+          address: 't2',
+          name: 'shop-api',
+          category: 'human',
+          label: '確認',
+          text: '超長文確認',
+          wait: { id: 'alice/rev-huge', short: 'rev-huge', owner: null, kind: 'review', category: 'human', tier: 0, label: '確認', waiting: '確認待ち', title: '超長文確認', ref: hugeReview, url: '', subject: '', target: 'session:shop-api', instruction: '続ける', question: '', options: [], outcome: '', note: '', due: null, when: '', since: '2026-12-28T09:01:00.000Z', check: null, resume: null, reply: false, notice: '', stale: false },
+          title: '超長文確認',
+          links: { pr: [], issue: [], project: [], url: [] },
+          held: 1,
+          since: '2026-12-28T09:01:00.000Z',
+        },
+        {
+          key: 'i:human:alice/q-no-created',
+          tier: 3,
+          address: 't3',
+          name: 'working-seat',
+          category: 'human',
+          label: '質問',
+          text: '作業中の質問',
+          wait: { id: 'alice/q-no-created', short: 'q-no-created', owner: null, kind: 'question', category: 'human', tier: 3, label: '質問', waiting: '回答待ち', title: '作業中の質問', ref: 'question:作業中', url: '', subject: '', target: 'session:working-seat', instruction: '続ける', question: '作業中の質問', options: ['はい'], outcome: '', note: '', due: null, when: '', since: '2026-12-28T09:02:00.000Z', check: null, resume: null, reply: false, notice: '', stale: false },
+          title: '作業中の質問',
+          links: { pr: [], issue: [], project: [], url: [] },
+          held: 0,
+          since: '2026-12-28T09:02:00.000Z',
+        },
+      ],
+      dependencies: [],
+      nodes: [
+        { address: 't2', slug: 'shop-api', managed: true, role: 'lead', parent: null, created_ms: 1700000040000, agent: 'claude', title: '確認', status: 'idle', reason: '確認待ち', seat: null, note: null, since: null, links: { pr: [], issue: [], project: [], url: [] }, waits: ['alice/rev-medium', 'alice/rev-huge'], children: [] },
+        { address: 't3', slug: 'working-seat', managed: true, role: 'lead', parent: null, created_ms: null, agent: 'codex', title: '作業中', status: 'working', reason: '稼働', seat: null, note: null, since: null, links: { pr: [], issue: [], project: [], url: [] }, waits: ['alice/q-no-created'], children: [] },
+      ],
+    }),
+  });
+  t.after(() => instance.close());
+  const client = await loginClient(instance);
+  const board = (await rawRequest(instance.port, { path: '/api/board', headers: client.getHeaders })).json;
+
+  const med = board.items.find(i => i.wait?.id === 'alice/rev-medium');
+  const huge = board.items.find(i => i.wait?.id === 'alice/rev-huge');
+  const noCreated = board.items.find(i => i.wait?.id === 'alice/q-no-created');
+
+  assert.equal(med.wait.ref, mediumReview);
+  assert.equal(med.wait.refTruncated, false);
+  assert.equal(med.canReply, true);
+
+  assert.equal(huge.wait.refTruncated, true);
+  assert.equal(huge.canReply, false);
+  assert.match(huge.replyBlockedReason, /全文/);
+
+  assert.equal(noCreated.tier, 3);
+  assert.equal(noCreated.wait.category, 'human');
+  assert.equal(noCreated.canReply, false);
+  assert.match(noCreated.replyBlockedReason, /created_ms/);
+
+  const hugeAttempt = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: client.postHeaders,
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/rev-huge',
+      waitKind: 'review',
+      address: 't2',
+      createdMs: 1700000040000,
+      snapshotVersion: huge.snapshotVersion,
+      action: 'approved',
+      note: '',
+      idempotencyKey: 'huge-1',
+    }),
+  });
+  assert.equal(hugeAttempt.status, 409);
+
+  const noCreatedAttempt = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: client.postHeaders,
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/q-no-created',
+      waitKind: 'question',
+      address: 't3',
+      createdMs: null,
+      snapshotVersion: noCreated.snapshotVersion,
+      action: 'answered',
+      optionIndex: 0,
+      note: '',
+      idempotencyKey: 'no-created-node-1',
+    }),
+  });
+  assert.equal(noCreatedAttempt.status, 409);
+
+  const pendingManual = formatReplyFeedback({
+    state: 'pending',
+    automatic: false,
+    title: '回答は記録したが、セッションには届いていない',
+    lines: [['理由', '作業中'], ['次にすること', 'この待ちの詳細から「回答をもう一度送る」を選ぶ']],
+  });
+  assert.equal(pendingManual.tone, 'warn');
+  assert.match(pendingManual.message, /hct view/);
+  assert.doesNotMatch(pendingManual.message, /^.*この待ちの詳細から「回答をもう一度送る」を選ぶ$/);
+
+  const unknownRes = formatReplyFeedback({
+    state: 'unknown',
+    automatic: false,
+    title: '回答は記録した。回答が届いたか確認できない',
+    lines: [['次にすること', '確認する']],
+  });
+  assert.equal(unknownRes.tone, 'warn');
+  assert.match(unknownRes.message, /再送せず/);
+
+  const pendingAuto = formatReplyFeedback({
+    state: 'pending',
+    automatic: true,
+    title: '回答を記録した',
+    lines: [['届くとき', '待機中になると自動で届く']],
+  });
+  assert.equal(pendingAuto.ok, true);
+  assert.match(pendingAuto.message, /自動で届く/);
 });
 
 test('frontend board sync clears stale pendingBoard on failed/unconfirmed/elsewhere replies, discards delayed out-of-order fetches, and keeps drafts', () => {
