@@ -1,3 +1,13 @@
+import {
+  applyFetchedBoard,
+  applyReplyBoard,
+  beginBoardFetch,
+  clearPendingBoard,
+  createBoardSyncState,
+  flushPendingBoard,
+  shouldKeepDraft,
+} from './board-state.js';
+
 const AUTO_REFRESH_MS = 15_000;
 
 const TABS = [
@@ -16,8 +26,7 @@ const SOURCE_STATUS_TEXT = {
 const state = {
   authenticated: false,
   csrfToken: null,
-  board: null,
-  pendingBoard: null,
+  sync: createBoardSyncState(),
   sourceFilter: 'all',
   tab: 'priority',
   selectedKey: null,
@@ -115,7 +124,7 @@ async function apiPost(path, payload, requireCsrf = true) {
 function showLogin(demo) {
   state.authenticated = false;
   state.csrfToken = null;
-  state.pendingBoard = null;
+  clearPendingBoard(state.sync);
   if (state.timer) {
     clearInterval(state.timer);
     state.timer = null;
@@ -129,8 +138,8 @@ function showLogin(demo) {
 }
 
 function filteredItems() {
-  if (!state.board) return [];
-  return state.board.items.filter(item => {
+  if (!state.sync.board) return [];
+  return state.sync.board.items.filter(item => {
     if (state.sourceFilter !== 'all' && item.sourceId !== state.sourceFilter) return false;
     if (state.tab === 'human') return item.tier === 0;
     return true;
@@ -138,8 +147,8 @@ function filteredItems() {
 }
 
 function filteredDependencies() {
-  if (!state.board) return [];
-  return state.board.dependencies
+  if (!state.sync.board) return [];
+  return state.sync.board.dependencies
     .filter(edge => state.sourceFilter === 'all' || edge.sourceId === state.sourceFilter)
     .map((edge, index) => ({
       key: `dep:${edge.sourceId}:${edge.wait ?? index}:${edge.from.address ?? edge.from.name}:${edge.to.address ?? edge.to.name}`,
@@ -148,9 +157,9 @@ function filteredDependencies() {
 }
 
 function flattenTreeEntries() {
-  if (!state.board) return [];
+  if (!state.sync.board) return [];
   const entries = [];
-  for (const group of state.board.nodes) {
+  for (const group of state.sync.board.nodes) {
     if (state.sourceFilter !== 'all' && group.sourceId !== state.sourceFilter) continue;
     const walk = (nodes, depth) => {
       for (const node of nodes) {
@@ -202,7 +211,7 @@ function getDraft(key, item) {
 }
 
 function renderTopbar() {
-  const { board } = state;
+  const { board } = state.sync;
   const modeBadge = $('mode-badge');
   modeBadge.textContent = board.demo ? 'デモ（架空 2 環境）' : '実環境';
   modeBadge.className = board.demo ? 'badge badge-demo' : 'badge badge-neutral';
@@ -235,7 +244,7 @@ function renderTopbar() {
 }
 
 function renderToolbar() {
-  const { board } = state;
+  const { board } = state.sync;
   const filterWrap = $('source-filters');
   const buttons = [
     el('button', {
@@ -288,7 +297,7 @@ function renderBanner() {
   const notices = [];
   let hasHardError = false;
 
-  for (const source of state.board.sources) {
+  for (const source of state.sync.board.sources) {
     if (source.status === 'error') {
       hasHardError = true;
       notices.push(`${source.label}: 取得失敗（${source.error || '詳細不明'}）。まだ状態を取得できていません。`);
@@ -341,7 +350,7 @@ function renderFeedbackBanner() {
 
 function renderPendingUpdateBanner() {
   const banner = $('pending-update-banner');
-  if (!state.pendingBoard) {
+  if (!state.sync.pendingBoard) {
     banner.hidden = true;
     banner.replaceChildren();
     return;
@@ -353,9 +362,7 @@ function renderPendingUpdateBanner() {
       type: 'button',
       className: 'btn btn-secondary',
       onClick: () => {
-        state.board = state.pendingBoard;
-        state.pendingBoard = null;
-        render();
+        if (flushPendingBoard(state.sync)) render();
       },
     }, ['今すぐ反映']),
   );
@@ -560,9 +567,7 @@ function renderReplySection(item) {
         draft.note = event.target.value;
       },
       onBlur: () => {
-        if (state.pendingBoard && !isEditingDetailForm()) {
-          state.board = state.pendingBoard;
-          state.pendingBoard = null;
+        if (state.sync.pendingBoard && !isEditingDetailForm() && flushPendingBoard(state.sync)) {
           render();
         }
       },
@@ -607,9 +612,7 @@ function renderReplySection(item) {
         draft.note = event.target.value;
       },
       onBlur: () => {
-        if (state.pendingBoard && !isEditingDetailForm()) {
-          state.board = state.pendingBoard;
-          state.pendingBoard = null;
+        if (state.sync.pendingBoard && !isEditingDetailForm() && flushPendingBoard(state.sync)) {
           render();
         }
       },
@@ -655,7 +658,7 @@ function renderReplySection(item) {
     const summaryText = chosenOption
       ? state.pendingConfirm.note ? `${chosenOption}（補足: ${state.pendingConfirm.note}）` : chosenOption
       : state.pendingConfirm.note || '（メモなし）';
-    const actionLabel = state.board.demo
+    const actionLabel = state.sync.board.demo
       ? 'デモ環境へ模擬送信（実端末・実 DB には影響なし）'
       : wait.kind === 'question'
         ? 'hct view と同じ経路で回答を記録し、待機中なら対象席へ送信'
@@ -664,7 +667,7 @@ function renderReplySection(item) {
           : 'hct view と同じ経路で承認を記録し、待機中なら対象席へ送信';
 
     boxChildren.push(el('div', { className: 'confirm-box' }, [
-      el('p', { className: 'confirm-title', text: state.board.demo ? '模擬回答の最終確認（デモ環境のみ更新）' : '送信前の最終確認' }),
+      el('p', { className: 'confirm-title', text: state.sync.board.demo ? '模擬回答の最終確認（デモ環境のみ更新）' : '送信前の最終確認' }),
       el('dl', { className: 'kv-list' }, [
         el('dt', { text: '対象環境' }),
         el('dd', { text: `${item.sourceLabel}（${item.sourceId}）` }),
@@ -698,7 +701,7 @@ function renderReplySection(item) {
   }
 
   return el('section', { className: 'detail-section' }, [
-    el('h3', { className: 'section-title', text: state.board.demo ? '模擬回答（デモ）' : '回答・確認を記録して送る' }),
+    el('h3', { className: 'section-title', text: state.sync.board.demo ? '模擬回答（デモ）' : '回答・確認を記録して送る' }),
     el('div', { className: 'reply-box' }, boxChildren),
   ]);
 }
@@ -734,27 +737,25 @@ async function submitReply(item) {
   state.submitting = false;
 
   if (status === 401) {
-    showLogin(state.board?.demo ?? false);
+    showLogin(state.sync.board?.demo ?? false);
     return;
   }
-  if (!ok) {
-    state.pendingConfirm = null;
-    if (data.board) state.board = data.board;
-    state.feedback = data.result
-      ? classifyReplyFeedback(data.result)
-      : { ok: false, tone: 'error', message: data.error || '送信に失敗しました。' };
-    if (!data.board) await refreshBoard(false, true);
-    else render();
-    return;
-  }
-
   state.pendingConfirm = null;
-  state.pendingBoard = null;
-  const keepsDraft = ['failed', 'elsewhere', 'unconfirmed'].includes(data.result?.state);
-  if (!keepsDraft) state.drafts.delete(item.key);
-  if (data.board) state.board = data.board;
-  state.feedback = classifyReplyFeedback(data.result);
-  render();
+  if (!shouldKeepDraft(ok, data.result?.state)) {
+    state.drafts.delete(item.key);
+  }
+  state.feedback = data.result
+    ? classifyReplyFeedback(data.result)
+    : ok
+      ? { ok: true, tone: 'ok', message: '回答を処理しました。' }
+      : { ok: false, tone: 'error', message: data.error || '送信に失敗しました。' };
+  if (data.board) {
+    applyReplyBoard(state.sync, data.board);
+    render();
+    return;
+  }
+  const refreshed = await refreshBoard(false, true);
+  if (!refreshed) render();
 }
 
 function renderItemDetail(item) {
@@ -900,7 +901,7 @@ function renderTreeDetail(entry) {
 }
 
 function render() {
-  if (!state.authenticated || !state.board) return;
+  if (!state.authenticated || !state.sync.board) return;
   renderTopbar();
   renderToolbar();
   renderBanner();
@@ -920,20 +921,21 @@ function render() {
 }
 
 async function refreshBoard(force = false, bypassEditGuard = false) {
+  const seq = beginBoardFetch(state.sync);
   const { ok, status, data } = await apiGet(force ? '/api/board?refresh=1' : '/api/board');
   if (status === 401) {
-    showLogin(state.board?.demo ?? false);
-    return;
+    showLogin(state.sync.board?.demo ?? false);
+    return false;
   }
-  if (!ok) return;
-  if (!bypassEditGuard && isEditingDetailForm()) {
-    state.pendingBoard = data;
+  if (!ok) return false;
+  const outcome = applyFetchedBoard(state.sync, seq, data, { defer: !bypassEditGuard && isEditingDetailForm() });
+  if (outcome.stale) return false;
+  if (outcome.deferred) {
     renderPendingUpdateBanner();
-    return;
+    return true;
   }
-  state.board = data;
-  state.pendingBoard = null;
   render();
+  return true;
 }
 
 async function enterApp(csrfToken) {
@@ -978,7 +980,7 @@ $('refresh-btn').addEventListener('click', () => {
 
 $('logout-btn').addEventListener('click', async () => {
   await apiPost('/api/logout', {});
-  showLogin(state.board?.demo ?? false);
+  showLogin(state.sync.board?.demo ?? false);
 });
 
 document.addEventListener('keydown', event => {

@@ -9,6 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createWebServer } from '../src/web.mjs';
 import { defaultSources, loadSourcesFile, sanitizeBoard } from '../src/web-sources.mjs';
+import {
+  applyFetchedBoard,
+  applyReplyBoard,
+  beginBoardFetch,
+  createBoardSyncState,
+  flushPendingBoard,
+  shouldKeepDraft,
+} from '../src/web/board-state.js';
 
 const execFileAsync = promisify(execFile);
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -88,6 +96,10 @@ test('demo server enforces one-time login code, auth, security headers, host/ori
   assert.equal(replayCode.status, 401);
 
   const { cookie, csrfToken } = await loginClient(instance);
+
+  const boardStateJs = await rawRequest(instance.port, { path: '/board-state.js', headers: { Cookie: cookie } });
+  assert.equal(boardStateJs.status, 200);
+  assert.match(boardStateJs.headers['content-type'] ?? '', /text\/javascript/);
 
   const boardRes = await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: cookie } });
   assert.equal(boardRes.status, 200);
@@ -1089,6 +1101,54 @@ if (args[0] === 'reply' && args[1] === '--json') {
   assert.equal(res.status, 502);
   assert.equal(res.json.result.state, 'unconfirmed');
   assert.match(res.json.result.title, /時間切れ/);
+});
+
+test('frontend board sync clears stale pendingBoard on failed/unconfirmed/elsewhere replies, discards delayed out-of-order fetches, and keeps drafts', () => {
+  const sync = createBoardSyncState();
+  const boardV1 = { generatedAt: '2026-12-28T09:00:00Z', items: [{ key: 'w1', category: 'human' }] };
+  const boardV2 = { generatedAt: '2026-12-28T09:00:15Z', items: [{ key: 'w1', category: 'human' }] };
+  const boardV3 = { generatedAt: '2026-12-28T09:00:20Z', items: [{ key: 'w1', category: 'resumable' }] };
+  const boardV4 = { generatedAt: '2026-12-28T09:00:35Z', items: [{ key: 'w1', category: 'resumable' }] };
+
+  const seq1 = beginBoardFetch(sync);
+  assert.deepEqual(applyFetchedBoard(sync, seq1, boardV1, { defer: false }), { applied: true, deferred: false, stale: false });
+  assert.equal(sync.board, boardV1);
+
+  const seq2 = beginBoardFetch(sync);
+  assert.deepEqual(applyFetchedBoard(sync, seq2, boardV2, { defer: true }), { applied: false, deferred: true, stale: false });
+  assert.equal(sync.pendingBoard, boardV2);
+
+  const seqDelayedBeforeReply = beginBoardFetch(sync);
+
+  applyReplyBoard(sync, boardV3);
+  assert.equal(sync.board, boardV3);
+  assert.equal(sync.pendingBoard, null);
+  assert.equal(flushPendingBoard(sync), false);
+
+  assert.deepEqual(applyFetchedBoard(sync, seqDelayedBeforeReply, boardV2, { defer: false }), { applied: false, deferred: false, stale: true });
+  assert.equal(sync.board, boardV3);
+  assert.equal(sync.pendingBoard, null);
+
+  assert.deepEqual(applyFetchedBoard(sync, seqDelayedBeforeReply, boardV2, { defer: true }), { applied: false, deferred: false, stale: true });
+  assert.equal(sync.pendingBoard, null);
+
+  const seqOldPoll = beginBoardFetch(sync);
+  const seqManualRefresh = beginBoardFetch(sync);
+  assert.deepEqual(applyFetchedBoard(sync, seqManualRefresh, boardV4, { defer: false }), { applied: true, deferred: false, stale: false });
+  assert.equal(sync.board, boardV4);
+  assert.deepEqual(applyFetchedBoard(sync, seqOldPoll, boardV3, { defer: false }), { applied: false, deferred: false, stale: true });
+  assert.equal(sync.board, boardV4);
+
+  assert.equal(shouldKeepDraft(false, 'failed'), true);
+  assert.equal(shouldKeepDraft(false, 'unconfirmed'), true);
+  assert.equal(shouldKeepDraft(false, 'elsewhere'), true);
+  assert.equal(shouldKeepDraft(false, undefined), true);
+  assert.equal(shouldKeepDraft(true, 'failed'), true);
+  assert.equal(shouldKeepDraft(true, 'unconfirmed'), true);
+  assert.equal(shouldKeepDraft(true, 'elsewhere'), true);
+  assert.equal(shouldKeepDraft(true, 'sent'), false);
+  assert.equal(shouldKeepDraft(true, 'pending'), false);
+  assert.equal(shouldKeepDraft(true, 'unknown'), false);
 });
 
 test('hct CLI help and web argument validation work without touching real hct state', async () => {
