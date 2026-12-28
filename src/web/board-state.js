@@ -4,7 +4,18 @@ export function createBoardSyncState() {
     pendingBoard: null,
     nextSeq: 0,
     latestAppliedSeq: 0,
+    authGen: 0,
   };
+}
+
+export function advanceAuthGen(sync) {
+  sync.authGen += 1;
+  sync.pendingBoard = null;
+  return sync.authGen;
+}
+
+export function isCurrentAuthGen(sync, gen) {
+  return gen === sync.authGen;
 }
 
 export function beginBoardFetch(sync) {
@@ -54,31 +65,31 @@ export function formatReplyFeedback(result) {
   const title = result.title || result.message || '回答を処理しました。';
   const rawLines = Array.isArray(result.lines) ? result.lines : [];
   if (result.state === 'sent') {
-    const detail = rawLines.length > 0 ? ` — ${rawLines.map(([label, text]) => `${label}: ${text}`).join(' / ')}` : '';
+    const detail = rawLines.length > 0 ? `\n${rawLines.map(([label, text]) => `${label}: ${text}`).join('\n')}` : '';
     return { ok: true, tone: 'ok', message: `${title}${detail}` };
   }
-  if (result.state === 'pending' && result.automatic) {
-    const detail = rawLines.length > 0 ? ` — ${rawLines.map(([label, text]) => `${label}: ${text}`).join(' / ')}` : '';
+  if (result.state === 'pending' && (result.automatic || result.ok)) {
+    const detail = rawLines.length > 0 ? `\n${rawLines.map(([label, text]) => `${label}: ${text}`).join('\n')}` : '';
     return { ok: true, tone: 'warn', message: `${title}${detail}` };
   }
   if (result.state === 'pending') {
     const filtered = rawLines.filter(([label]) => label !== '次にすること');
-    const reasonPart = filtered.length > 0 ? `${filtered.map(([label, text]) => `${label}: ${text}`).join(' / ')} / ` : '';
+    const reasonPart = filtered.length > 0 ? `\n${filtered.map(([label, text]) => `${label}: ${text}`).join('\n')}` : '';
     return {
       ok: false,
       tone: 'warn',
-      message: `${title} — ${reasonPart}次にすること: Web 画面には再送操作がありません。再送が必要な場合は端末で hct view を開き、この待ちの詳細から「回答をもう一度送る」を実行してください`,
+      message: `${title}${reasonPart}\n次にすること: Web 画面には再送操作がありません。\n再送が必要な場合は端末で hct view を開き、この待ちの詳細から「回答をもう一度送る」を実行してください。`,
     };
   }
   if (result.state === 'unknown') {
     const filtered = rawLines.filter(([label]) => label !== '次にすること');
-    const reasonPart = filtered.length > 0 ? `${filtered.map(([label, text]) => `${label}: ${text}`).join(' / ')} / ` : '';
+    const reasonPart = filtered.length > 0 ? `\n${filtered.map(([label, text]) => `${label}: ${text}`).join('\n')}` : '';
     return {
       ok: false,
       tone: 'warn',
-      message: `${title} — ${reasonPart}次にすること: 二重送信を防ぐため再送せず、端末で対象セッションの状態を確認してください`,
+      message: `${title}${reasonPart}\n次にすること: 二重送信を防ぐため再送せず、端末で対象セッションの状態を確認してください。`,
     };
   }
-  const detail = rawLines.length > 0 ? ` — ${rawLines.map(([label, text]) => `${label}: ${text}`).join(' / ')}` : '';
+  const detail = rawLines.length > 0 ? `\n${rawLines.map(([label, text]) => `${label}: ${text}`).join('\n')}` : '';
   return { ok: false, tone: 'error', message: `${title}${detail}` };
 }

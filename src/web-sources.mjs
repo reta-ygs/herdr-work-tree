@@ -1,12 +1,10 @@
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { HctError, usageError } from './errors.mjs';
 import { trustedUrl } from './hyperlinks.mjs';
 import { clean } from './text.mjs';
 
-const execFileAsync = promisify(execFile);
 const HCT_SCRIPT = fileURLToPath(new URL('./hct.mjs', import.meta.url));
 const SOURCE_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const WAIT_ID = /^[A-Za-z0-9][A-Za-z0-9._/@:-]{0,127}$/;
@@ -16,6 +14,7 @@ const MAX_TIMEOUT_MS = 30_000;
 const DEFAULT_REPLY_TIMEOUT_MS = 60_000;
 const MIN_REPLY_TIMEOUT_MS = 5_000;
 const MAX_REPLY_TIMEOUT_MS = 120_000;
+const KILL_GRACE_MS = 500;
 const MAX_BUFFER = 4 * 1024 * 1024;
 const MAX_SOURCES = 20;
 const MAX_WAIT_TEXT = 4_100;
@@ -409,11 +408,9 @@ export function validateWaitId(waitId) {
 
 export async function fetchFromSource(source) {
   const [command, ...baseArgs] = source.argv;
-  const { stdout } = await execFileAsync(command, [...baseArgs, 'ls', '--json'], {
-    shell: false,
-    timeout: source.timeoutMs,
-    maxBuffer: MAX_BUFFER,
-    windowsHide: true,
+  const { stdout } = await execWithTimeout(command, [...baseArgs, 'ls', '--json'], {
+    timeoutMs: source.timeoutMs,
+    timeoutMessage: '状態取得コマンドが時間切れになった',
   });
   let parsed;
   try {
@@ -424,23 +421,44 @@ export async function fetchFromSource(source) {
   return sanitizeBoard(parsed);
 }
 
-function execWithStdin(command, args, stdinText, timeoutMs) {
+function execWithTimeout(command, args, { stdinText = null, timeoutMs, timeoutMessage, killGraceMs = KILL_GRACE_MS }) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       shell: false,
       windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: [stdinText === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     });
     const outChunks = [];
     const errChunks = [];
     let outBytes = 0;
     let errBytes = 0;
     let timedOut = false;
+    let settled = false;
+    let killTimer = null;
+
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      if (error) reject(error);
+      else resolve(value);
+    };
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGTERM');
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+      killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+        finish(Object.assign(new HctError(timeoutMessage), { timedOut: true }));
+      }, killGraceMs);
+      killTimer.unref();
     }, timeoutMs);
+    timer.unref();
 
     child.stdout.on('data', chunk => {
       outBytes += chunk.length;
@@ -451,24 +469,22 @@ function execWithStdin(command, args, stdinText, timeoutMs) {
       if (errBytes <= MAX_BUFFER) errChunks.push(chunk);
     });
     child.on('error', error => {
-      clearTimeout(timer);
-      reject(error);
+      finish(error);
     });
     child.on('close', code => {
-      clearTimeout(timer);
       const stdout = Buffer.concat(outChunks).toString('utf8');
       const stderr = Buffer.concat(errChunks).toString('utf8');
       if (timedOut) {
-        reject(Object.assign(new HctError('回答コマンドが時間切れになった'), { timedOut: true }));
+        finish(Object.assign(new HctError(timeoutMessage), { timedOut: true }));
         return;
       }
       if (code !== 0) {
-        reject(new HctError(cleanText(stderr.split('\n').find(line => line.trim()) || `終了コード ${code}`, 240)));
+        finish(new HctError(cleanText(stderr.split('\n').find(line => line.trim()) || `終了コード ${code}`, 240)));
         return;
       }
-      resolve({ stdout, stderr });
+      finish(null, { stdout, stderr });
     });
-    child.stdin.end(stdinText);
+    if (stdinText !== null) child.stdin.end(stdinText);
   });
 }
 
@@ -504,7 +520,11 @@ export async function replyToSource(source, { waitId, waitKind, address, created
   const replyTimeoutMs = Number.isInteger(source.replyTimeoutMs) ? source.replyTimeoutMs : DEFAULT_REPLY_TIMEOUT_MS;
   let stdout;
   try {
-    ({ stdout } = await execWithStdin(command, [...baseArgs, 'reply', '--json'], payload, replyTimeoutMs));
+    ({ stdout } = await execWithTimeout(command, [...baseArgs, 'reply', '--json'], {
+      stdinText: payload,
+      timeoutMs: replyTimeoutMs,
+      timeoutMessage: '回答コマンドが時間切れになった',
+    }));
   } catch (error) {
     if (error?.timedOut) {
       return {

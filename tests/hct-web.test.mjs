@@ -10,12 +10,14 @@ import { promisify } from 'node:util';
 import { createWebServer } from '../src/web.mjs';
 import { defaultSources, loadSourcesFile, sanitizeBoard } from '../src/web-sources.mjs';
 import {
+  advanceAuthGen,
   applyFetchedBoard,
   applyReplyBoard,
   beginBoardFetch,
   createBoardSyncState,
   flushPendingBoard,
   formatReplyFeedback,
+  isCurrentAuthGen,
   shouldKeepDraft,
 } from '../src/web/board-state.js';
 
@@ -1324,6 +1326,66 @@ test('unknown created_ms, truncated long review text, and reply feedback guidanc
   });
   assert.equal(pendingAuto.ok, true);
   assert.match(pendingAuto.message, /自動で届く/);
+
+  const pendingUnpinned = formatReplyFeedback({
+    state: 'pending',
+    ok: true,
+    automatic: false,
+    title: '回答を記録した',
+    lines: [
+      ['結果', '宛先のセッションを特定できないため、どのセッションにも送っていない'],
+      ['次にすること', '必要なら、続きを任せるセッションの行を開き、「メッセージを送る」で伝える'],
+    ],
+  });
+  assert.equal(pendingUnpinned.ok, true);
+  assert.equal(pendingUnpinned.tone, 'warn');
+  assert.match(pendingUnpinned.message, /メッセージを送る/);
+  assert.doesNotMatch(pendingUnpinned.message, /回答をもう一度送る/);
+  assert.match(pendingManual.message, /。\n/);
+});
+
+test('SIGTERM-ignoring source times out cleanly via SIGKILL without blocking healthy sources at startup', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hct-web-sigterm-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stubbornCli = path.join(dir, 'stubborn.mjs');
+  const healthyCli = path.join(dir, 'healthy.mjs');
+  fs.writeFileSync(stubbornCli, `
+process.on('SIGTERM', () => {});
+setInterval(() => {}, 1000);
+`);
+  fs.writeFileSync(healthyCli, `
+process.stdout.write(JSON.stringify({
+  summary: { user: 0, resumable: 0, stopped: 0, others: 0, planned: 0, questions: 0, asking: 0, working: 1, agents: 1, unmanaged: 0, closable: 0 },
+  errors: { waits: null, approvals: null, watcher: null },
+  limits: [],
+  lost: [],
+  items: [],
+  dependencies: [],
+  nodes: [],
+}));
+`);
+
+  const startedAt = Date.now();
+  const instance = await createWebServer({
+    port: 0,
+    sources: [
+      { id: 'healthy-a', label: '正常環境', kind: 'command', argv: [process.execPath, healthyCli], allowReplies: false, timeoutMs: 2000, replyTimeoutMs: 5000 },
+      { id: 'stubborn-b', label: '応答なし環境', kind: 'command', argv: [process.execPath, stubbornCli], allowReplies: false, timeoutMs: 150, replyTimeoutMs: 5000 },
+    ],
+    pollMs: 0,
+  });
+  t.after(() => instance.close());
+  const elapsed = Date.now() - startedAt;
+  assert.ok(elapsed < 4000, `expected startup within 4s, took ${elapsed}ms`);
+
+  const client = await loginClient(instance);
+  const boardRes = await rawRequest(instance.port, { path: '/api/board', headers: client.getHeaders });
+  assert.equal(boardRes.status, 200);
+  const healthy = boardRes.json.sources.find(s => s.id === 'healthy-a');
+  const stubborn = boardRes.json.sources.find(s => s.id === 'stubborn-b');
+  assert.equal(healthy.status, 'ok');
+  assert.equal(stubborn.status, 'error');
+  assert.match(stubborn.error, /時間切れ/);
 });
 
 test('frontend board sync clears stale pendingBoard on failed/unconfirmed/elsewhere replies, discards delayed out-of-order fetches, and keeps drafts', () => {
@@ -1372,6 +1434,12 @@ test('frontend board sync clears stale pendingBoard on failed/unconfirmed/elsewh
   assert.equal(shouldKeepDraft(true, 'sent'), false);
   assert.equal(shouldKeepDraft(true, 'pending'), false);
   assert.equal(shouldKeepDraft(true, 'unknown'), false);
+
+  const gen1 = advanceAuthGen(sync);
+  assert.equal(isCurrentAuthGen(sync, gen1), true);
+  const gen2 = advanceAuthGen(sync);
+  assert.equal(isCurrentAuthGen(sync, gen1), false);
+  assert.equal(isCurrentAuthGen(sync, gen2), true);
 });
 
 test('hct CLI help and web argument validation work without touching real hct state', async () => {

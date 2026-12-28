@@ -1,11 +1,12 @@
 import {
+  advanceAuthGen,
   applyFetchedBoard,
   applyReplyBoard,
   beginBoardFetch,
-  clearPendingBoard,
   createBoardSyncState,
   flushPendingBoard,
   formatReplyFeedback,
+  isCurrentAuthGen,
   shouldKeepDraft,
 } from './board-state.js';
 
@@ -158,7 +159,7 @@ async function apiPost(path, payload, requireSession = true) {
 function showLogin(demo, errorMessage = '') {
   state.authenticated = false;
   clearStoredAuth();
-  clearPendingBoard(state.sync);
+  advanceAuthGen(state.sync);
   if (state.timer) {
     clearInterval(state.timer);
     state.timer = null;
@@ -341,9 +342,9 @@ function renderBanner() {
   for (const source of state.sync.board.sources) {
     if (source.status === 'error') {
       hasHardError = true;
-      notices.push(`${source.label}: 取得失敗（${source.error || '詳細不明'}）。まだ状態を取得できていません。`);
+      notices.push(`${source.label}: 取得失敗（${source.error || '詳細不明'}）。\nまだ状態を取得できていません。`);
     } else if (source.status === 'stale') {
-      notices.push(`${source.label}: 最新の取得に失敗したため、${formatTime(source.lastOkAt)} の古い状態を表示しています（${source.error || '詳細不明'}）。回答操作は無効です。`);
+      notices.push(`${source.label}: 最新の取得に失敗したため、${formatTime(source.lastOkAt)} の古い状態を表示しています（${source.error || '詳細不明'}）。\n回答操作は無効です。`);
     }
     if (source.boardErrors) {
       for (const [key, message] of Object.entries(source.boardErrors)) {
@@ -398,7 +399,7 @@ function renderPendingUpdateBanner() {
   }
   banner.hidden = false;
   banner.replaceChildren(
-    el('span', { text: '新しい状態が届いています。入力を保護するため反映を保留しています。' }),
+    el('span', { text: '新しい状態が届いています。\n入力を保護するため反映を保留しています。' }),
     el('button', {
       type: 'button',
       className: 'btn btn-secondary',
@@ -607,11 +608,6 @@ function renderReplySection(item) {
       onInput: event => {
         draft.note = event.target.value;
       },
-      onBlur: () => {
-        if (state.sync.pendingBoard && !isEditingDetailForm() && flushPendingBoard(state.sync)) {
-          render();
-        }
-      },
     });
     textarea.value = draft.note;
     boxChildren.push(el('label', { className: 'field-label', text: noteLabel }), textarea);
@@ -651,11 +647,6 @@ function renderReplySection(item) {
       disabled: isConfirming || state.submitting ? 'disabled' : null,
       onInput: event => {
         draft.note = event.target.value;
-      },
-      onBlur: () => {
-        if (state.sync.pendingBoard && !isEditingDetailForm() && flushPendingBoard(state.sync)) {
-          render();
-        }
       },
     });
     textarea.value = draft.note;
@@ -749,43 +740,57 @@ function renderReplySection(item) {
 
 async function submitReply(item) {
   if (!state.pendingConfirm || state.submitting) return;
+  const authGen = state.sync.authGen;
   state.submitting = true;
   render();
   const pending = state.pendingConfirm;
-  const { ok, status, data } = await apiPost('/api/reply', {
-    sourceId: item.sourceId,
-    waitId: item.wait.id,
-    waitKind: item.wait.kind,
-    address: item.address ?? null,
-    createdMs: item.createdMs ?? null,
-    snapshotVersion: pending.snapshotVersion,
-    action: pending.action,
-    optionIndex: pending.optionIndex,
-    note: pending.note,
-    idempotencyKey: pending.idempotencyKey,
-  });
-  state.submitting = false;
-
-  if (status === 401) {
-    showLogin(state.sync.board?.demo ?? false);
-    return;
-  }
-  state.pendingConfirm = null;
-  if (!shouldKeepDraft(ok, data.result?.state)) {
-    state.drafts.delete(item.key);
-  }
-  state.feedback = data.result
-    ? formatReplyFeedback(data.result)
-    : ok
-      ? { ok: true, tone: 'ok', message: '回答を処理しました。' }
-      : { ok: false, tone: 'error', message: data.error || '送信に失敗しました。' };
-  if (data.board) {
-    applyReplyBoard(state.sync, data.board);
+  try {
+    const { ok, status, data } = await apiPost('/api/reply', {
+      sourceId: item.sourceId,
+      waitId: item.wait.id,
+      waitKind: item.wait.kind,
+      address: item.address ?? null,
+      createdMs: item.createdMs ?? null,
+      snapshotVersion: pending.snapshotVersion,
+      action: pending.action,
+      optionIndex: pending.optionIndex,
+      note: pending.note,
+      idempotencyKey: pending.idempotencyKey,
+    });
+    if (!isCurrentAuthGen(state.sync, authGen)) return;
+    if (status === 401) {
+      showLogin(state.sync.board?.demo ?? false);
+      return;
+    }
+    state.pendingConfirm = null;
+    if (!shouldKeepDraft(ok, data.result?.state)) {
+      state.drafts.delete(item.key);
+    }
+    state.feedback = data.result
+      ? formatReplyFeedback(data.result)
+      : ok
+        ? { ok: true, tone: 'ok', message: '回答を処理しました。' }
+        : { ok: false, tone: 'error', message: data.error || '送信に失敗しました。' };
+    if (data.board) {
+      applyReplyBoard(state.sync, data.board);
+      render();
+      return;
+    }
+    const refreshed = await refreshBoard(false, true);
+    if (!refreshed) render();
+  } catch {
+    if (!isCurrentAuthGen(state.sync, authGen)) return;
+    state.pendingConfirm = null;
+    state.feedback = {
+      ok: false,
+      tone: 'error',
+      message: '通信に失敗したため、回答の結果を確認できません。\n一覧を更新して状態を確認してください。\n二重送信を防ぐため自動では再送しません。',
+    };
     render();
-    return;
+  } finally {
+    state.submitting = false;
+    if (isCurrentAuthGen(state.sync, authGen) && state.authenticated) render();
   }
-  const refreshed = await refreshBoard(false, true);
-  if (!refreshed) render();
 }
 
 function renderItemDetail(item) {
@@ -810,7 +815,7 @@ function renderItemDetail(item) {
       el('dd', { text: item.blockedBy.length > 0 ? item.blockedBy.map(b => `${b.name}（${b.via}）`).join('、') : 'なし' }),
     ]));
     if (item.inCycle) {
-      depLines.push(el('div', { className: 'notice-box is-error', text: '互いに待ち合っている依存（循環）が含まれています。どちらかの待ちを見直してください。' }));
+      depLines.push(el('div', { className: 'notice-box is-error', text: '互いに待ち合っている依存（循環）が含まれています。\nどちらかの待ちを見直してください。' }));
     }
   }
 
@@ -829,7 +834,7 @@ function renderItemDetail(item) {
       el('h3', { className: 'section-title', text: wait ? '待ちの内容と再開後の予定' : '現在の状況' }),
       questionOrContent ? el('p', { className: 'body-text', text: questionOrContent }) : null,
       wait?.refTruncated || wait?.questionTruncated
-        ? el('div', { className: 'notice-box is-error', text: '本文が表示上限を超えたため末尾を省略しています。全文を確認できないため Web からは回答できません（hct view で全文を確認してください）。' })
+        ? el('div', { className: 'notice-box is-error', text: '本文が表示上限を超えたため末尾を省略しています。\n全文を確認できないため Web からは回答できません（hct view で全文を確認してください）。' })
         : null,
       wait ? el('dl', { className: 'kv-list', style: 'margin-top: 10px;' }, [
         el('dt', { text: '待ち ID' }),
@@ -954,8 +959,16 @@ function render() {
 }
 
 async function refreshBoard(force = false, bypassEditGuard = false) {
+  const authGen = state.sync.authGen;
   const seq = beginBoardFetch(state.sync);
-  const { ok, status, data } = await apiGet(force ? '/api/board?refresh=1' : '/api/board');
+  let res;
+  try {
+    res = await apiGet(force ? '/api/board?refresh=1' : '/api/board');
+  } catch {
+    return false;
+  }
+  if (!isCurrentAuthGen(state.sync, authGen)) return false;
+  const { ok, status, data } = res;
   if (status === 401) {
     showLogin(state.sync.board?.demo ?? false);
     return false;
@@ -972,6 +985,7 @@ async function refreshBoard(force = false, bypassEditGuard = false) {
 }
 
 async function enterApp(apiToken, csrfToken) {
+  advanceAuthGen(state.sync);
   state.authenticated = true;
   saveAuth(apiToken, csrfToken);
   $('login-view').hidden = true;

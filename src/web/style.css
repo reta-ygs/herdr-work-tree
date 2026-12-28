@@ -218,6 +218,7 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  white-space: pre-line;
 }
 
 .status-banner.is-error {
@@ -235,6 +236,7 @@ html, body {
   justify-content: space-between;
   gap: 12px;
   border-bottom: 1px solid var(--border);
+  white-space: pre-line;
 }
 
 .feedback-banner.is-ok {
@@ -659,6 +661,7 @@ html, body {
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--ink-muted);
+  white-space: pre-line;
 }
 
 .notice-box.is-ok {
