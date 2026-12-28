@@ -633,3 +633,68 @@ test('invalid PR specs never echo raw URLs or secrets and legacy link labels are
     assert.ok(!text.includes(secretValue), text);
   }
 });
+
+test('previously saved rejected URLs can be removed individually without deleting valid links or leaking secrets', () => {
+  const safeDoc = 'https://docs.example.com/specs/checkout';
+  const safeComma = 'https://docs.example.com/specs/a,b?x=1,2';
+  const secretValue = 'dummy_saved_secret_456';
+  const savedSecret = `https://docs.example.com/oauth?client_secret=${secretValue}`;
+  const wrongSecret = 'https://docs.example.com/oauth?client_secret=different_value';
+  const wrongFragment = `${savedSecret}#other`;
+  const commaSecretRaw = `https://docs.example.com/a,b?client_secret=x,y_${secretValue}`;
+  const commaSecretEncoded = `https://docs.example.com/a%2Cb?client_secret=x%2Cy_${secretValue}`;
+
+  const mixedLabels = {
+    'link.issue': 'TSK-711',
+    'link.url': [
+      safeDoc,
+      savedSecret,
+      safeComma.replace(/[%,]/g, encodeURIComponent),
+    ].join(','),
+  };
+
+  for (const mismatch of [wrongSecret, wrongFragment]) {
+    assert.throws(
+      () => editLinks({ labels: mixedLabels }, { remove: [mismatch] }),
+      error => error.exitCode === 3 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+      mismatch,
+    );
+  }
+
+  const afterRemove = editLinks({ labels: mixedLabels }, { remove: [savedSecret] });
+  assert.equal(afterRemove['link.issue'], undefined);
+  assert.deepEqual(readLinks({ labels: { ...mixedLabels, ...afterRemove } }, 'url').map(link => link.url), [safeDoc, safeComma]);
+  assert.ok(!afterRemove['link.url'].includes(secretValue));
+
+  assert.throws(
+    () => editLinks({ labels: { ...mixedLabels, ...afterRemove } }, { remove: [savedSecret] }),
+    error => error.exitCode === 3 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+  );
+
+  const encodedMixed = {
+    'link.url': [safeDoc, commaSecretRaw.replace(/[%,]/g, encodeURIComponent)].join(','),
+  };
+  assert.throws(
+    () => editLinks({ labels: encodedMixed }, { remove: [commaSecretEncoded] }),
+    error => error.exitCode === 3 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+  );
+  const removedEncoded = editLinks({ labels: encodedMixed }, { remove: [commaSecretRaw.replace('https://docs.example.com', 'HTTPS://DOCS.EXAMPLE.COM')] });
+  assert.deepEqual(readLinks({ labels: removedEncoded }, 'url').map(link => link.url), [safeDoc]);
+
+  const onlyRejected = { 'link.url': savedSecret };
+  const cleared = editLinks({ labels: onlyRejected }, { remove: [savedSecret] });
+  assert.equal(cleared['link.url'], '');
+  assert.equal(keptLabels(cleared)['link.url'], undefined);
+  assert.equal(storedLinkUrls(cleared), undefined);
+  assert.equal(recordLabels({ labels: cleared, link_urls: [safeDoc] })['link.url'], undefined);
+
+  const legacyMixed = {
+    'link.issue': `https://linear.app/acme/issue/TSK-711?client_secret=${secretValue},TSK-712`,
+  };
+  const removedLegacy = editLinks({ labels: legacyMixed }, { remove: [`https://linear.app/acme/issue/TSK-711?client_secret=${secretValue}`] });
+  assert.equal(removedLegacy['link.issue'], 'TSK-712');
+
+  const skillText = fs.readFileSync(path.resolve(import.meta.dirname, '../skills/work-tree/SKILL.md'), 'utf8');
+  assert.ok(!skillText.includes('node.json'));
+  assert.ok(!skillText.includes('control/'));
+});

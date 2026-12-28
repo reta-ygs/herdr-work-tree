@@ -214,7 +214,32 @@ export const encodeUrlList = urls => writeLinks('url', unique('url', (urls ?? []
 
 const REMOVAL_ORDER = ['url', 'pr', 'issue', 'project'];
 
-function removal(current, value) {
+function normalizeStoredUrl(raw) {
+  const value = String(raw ?? '');
+  if (RAW_CONTROL.test(value)) return null;
+  const text = value.replace(/^[ \t]+|[ \t]+$/g, '');
+  if (!text || !URL.canParse(text)) return null;
+  return new URL(text).href;
+}
+
+function readRejectedUrls(terminal, kind) {
+  const value = terminal.labels?.[`link.${kind}`];
+  if (!value) return [];
+  const found = [];
+  for (const part of String(value).split(',')) {
+    const raw = kind === 'url' ? decodeUrlPart(part) : /^https?:/i.test(part.trim()) ? part.trim() : decode(part);
+    try {
+      parseLink(kind, raw);
+      continue;
+    } catch {
+      const normalized = normalizeStoredUrl(raw);
+      if (normalized && !found.includes(normalized)) found.push(normalized);
+    }
+  }
+  return found;
+}
+
+function removal(current, rejected, value) {
   const text = clean(value);
   if (LINK_KINDS.includes(text)) return { kind: text, matches: () => true };
   for (const kind of REMOVAL_ORDER) {
@@ -228,6 +253,14 @@ function removal(current, value) {
       return { kind, matches: link => sameLink(kind, link, wanted) && (!isExact || Boolean(link.url)) };
     }
   }
+  const wantedRejected = normalizeStoredUrl(value);
+  if (wantedRejected) {
+    for (const kind of REMOVAL_ORDER) {
+      if (rejected[kind].includes(wantedRejected)) {
+        return { kind, rejected: true, matches: entry => entry === wantedRejected };
+      }
+    }
+  }
   if (LOOKS_LIKE_URL.test(text) || /^linear\.app\//i.test(text)) throw notFound('指定した URL は手動で付けたリンクにない');
   if (hasSecretText(value)) throw notFound('指定した対象は手動で付けたリンクにない');
   throw notFound(`手動で付けたリンクにない: ${text}`);
@@ -235,11 +268,13 @@ function removal(current, value) {
 
 export function editLinks(terminal, options) {
   const current = Object.fromEntries(LINK_KINDS.map(kind => [kind, readLinks(terminal, kind)]));
+  const rejected = Object.fromEntries(LINK_KINDS.map(kind => [kind, readRejectedUrls(terminal, kind)]));
   const touched = new Set();
   for (const value of options.remove ?? []) {
-    const { kind, matches } = removal(current, value);
-    current[kind] = current[kind].filter(link => !matches(link));
-    touched.add(kind);
+    const found = removal(current, rejected, value);
+    if (found.rejected) rejected[found.kind] = rejected[found.kind].filter(entry => !found.matches(entry));
+    else current[found.kind] = current[found.kind].filter(link => !found.matches(link));
+    touched.add(found.kind);
   }
   if (options.url?.length) {
     current.url = unique('url', [...current.url, ...options.url.map(value => parseLink('url', value))]);
