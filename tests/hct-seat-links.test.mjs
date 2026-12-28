@@ -9,6 +9,7 @@ import { judge } from '../src/closing.mjs';
 import { responsibleFor } from '../src/dependencies.mjs';
 import { detailParts } from '../src/detail.mjs';
 import { hyperlink } from '../src/hyperlinks.mjs';
+import { requirePullRequest } from '../src/kinds.mjs';
 import { compactLinks, describeLinks, editLinks, linkLines, parseFilters, parseLink, readLinks } from '../src/links.mjs';
 import { keptLabels, newRecord, readRecord, recordLabels, storedLinkUrls, writeRecord } from '../src/nodes.mjs';
 import { findLost } from '../src/observe.mjs';
@@ -553,4 +554,82 @@ test('mixed explicit issue links and guessed issues still allow legitimate close
   const autoOnlyMixed = check('confirmed-branch-plus-guessed-body', [doneAt('t36', 'issue:TSK-711')]);
   assert.equal(autoOnlyMixed.isReported, false);
   assert.equal(autoOnlyMixed.isCandidate, false);
+});
+
+test('invalid PR specs never echo raw URLs or secrets and legacy link labels are sanitized before saving, inheriting or restoring', () => {
+  const secretValue = 'dummy_legacy_secret_789';
+  const badPrInputs = [
+    `https://github.com/acme/shop/pull/41?client_secret=${secretValue}`,
+    `github.com/acme/shop/pull/41?client_secret=${secretValue}`,
+    `not a url client_secret=${secretValue}`,
+    'https://docs.example.com/not-a-pr?tab=1',
+  ];
+  for (const raw of badPrInputs) {
+    assert.throws(
+      () => parseLink('pr', raw),
+      error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com') && !error.message.includes('github.com/acme'),
+      raw,
+    );
+  }
+  assert.throws(
+    () => requirePullRequest(`https://docs.example.com/not-a-pr?client_secret=${secretValue}`),
+    error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+  );
+  for (const [kind, raw] of [
+    ['issue', `linear.app/acme/issue/TSK-711?client_secret=${secretValue}`],
+    ['project', `linear.app/acme/project/billing-0123456789ab?client_secret=${secretValue}`],
+  ]) {
+    assert.throws(
+      () => parseLink(kind, raw),
+      error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('linear.app/acme'),
+      `${kind} ${raw}`,
+    );
+  }
+
+  const dirtyLegacy = {
+    'tree.slug': 'shop-api',
+    'link.pr': `https://github.com/acme/shop/pull/41?client_secret=${secretValue},acme/shop#42`,
+    'link.issue': `https://linear.app/acme/issue/TSK-711?client_secret=${secretValue},https://linear.app/acme/issue/TSK-712,TSK-713`,
+    'link.project': `https://linear.app/acme/project/billing-0123456789ab?client_secret=${secretValue},決済基盤の刷新`,
+  };
+  const cleaned = keptLabels(dirtyLegacy);
+  assert.equal(cleaned['link.pr'], 'acme/shop#42');
+  assert.equal(cleaned['link.issue'], 'https://linear.app/acme/issue/TSK-712,TSK-713');
+  assert.equal(cleaned['link.project'], '決済基盤の刷新');
+  assert.ok(!JSON.stringify(cleaned).includes(secretValue));
+
+  const allDirtyLegacy = {
+    'link.pr': `https://github.com/acme/shop/pull/41?client_secret=${secretValue}`,
+    'link.issue': `linear.app/acme/issue/TSK-711?client_secret=${secretValue}`,
+    'link.project': `linear.app/acme/project/billing-0123456789ab?client_secret=${secretValue}`,
+  };
+  assert.deepEqual(keptLabels(allDirtyLegacy), {});
+  assert.deepEqual(recordLabels({ labels: allDirtyLegacy }), {});
+
+  const board = buildBoard({
+    terminals: [
+      terminal('t40', dirtyLegacy),
+      terminal('t41', { 'tree.slug': 'child-api', 'tree.parent': 'shop-api' }),
+    ],
+    waits: [],
+    facts: new Map([
+      ['t40', { status: 'known', issue: null, teams: new Set(), prs: [] }],
+      ['t41', { status: 'known', issue: null, teams: new Set(), prs: [] }],
+    ]),
+    now: NOW,
+  });
+  const [parent] = board.roots;
+  const [child] = parent.children;
+  assert.deepEqual(parent.links.pr.map(link => link.ref), ['acme/shop#42']);
+  assert.deepEqual(parent.links.issue.map(link => link.ref), ['TSK-712', 'TSK-713']);
+  assert.deepEqual(parent.links.project.map(link => link.ref), ['決済基盤の刷新']);
+  assert.deepEqual(child.links.issue.map(link => link.ref), ['TSK-712', 'TSK-713']);
+  for (const text of [
+    describeLinks(parent),
+    describeLinks(child),
+    describeRole(board, 't40', { now: new Date(NOW), isSeat: true }),
+    describeRole(board, 't41', { now: new Date(NOW), isSeat: true }),
+  ]) {
+    assert.ok(!text.includes(secretValue), text);
+  }
 });

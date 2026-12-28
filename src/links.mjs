@@ -110,22 +110,22 @@ function parseGenericUrl(raw) {
 
 const parsers = {
   pr(text) {
-    if (URL.canParse(text) && hasSecretUrl(new URL(text))) throw usageError('秘密情報を含み得る URL は指定できない');
+    if (hasSecretText(text)) throw usageError('秘密情報を含み得る URL は指定できない');
     const found = requirePullRequest(text);
     return { ref: found.ref.replace(/^pr:/, ''), url: found.url };
   },
   issue(text) {
-    if (URL.canParse(text) && hasSecretUrl(new URL(text))) throw usageError('秘密情報を含み得る URL は指定できない');
+    if (hasSecretText(text)) throw usageError('秘密情報を含み得る URL は指定できない');
     const key = issueKey(text);
     if (!key) {
-      throw usageError(LOOKS_LIKE_URL.test(text) || hasSecretText(text)
+      throw usageError(LOOKS_LIKE_URL.test(text) || /^linear\.app\//i.test(text) || hasSecretText(text)
         ? 'Issue は TSK-711 の形か linear.app の URL で指定する'
         : `Issue は TSK-711 の形か linear.app の URL で指定する: ${text}`);
     }
     return { ref: key, url: issueUrl(key, ISSUE_URL.exec(text)?.[1].toLowerCase()) };
   },
   project(text) {
-    if (URL.canParse(text) && hasSecretUrl(new URL(text))) throw usageError('秘密情報を含み得る URL は指定できない');
+    if (hasSecretText(text)) throw usageError('秘密情報を含み得る URL は指定できない');
     const match = PROJECT_URL.exec(text);
     if (match) {
       const slug = clean(decode(match[2]));
@@ -206,7 +206,7 @@ const writeLinks = (kind, links) => links
   .map(link => (kind === 'url' ? link.url.replace(/[%,]/g, encodeURIComponent) : (kind !== 'pr' && link.url) || link.ref.replace(/[%,]/g, encodeURIComponent)))
   .join(',');
 
-export const sanitizeUrlLabel = value => writeLinks('url', readLinks({ labels: { 'link.url': value } }, 'url'));
+export const sanitizeLinkLabel = (kind, value) => writeLinks(kind, readLinks({ labels: { [`link.${kind}`]: value } }, kind));
 
 export const encodeUrlList = urls => writeLinks('url', unique('url', (urls ?? []).flatMap(raw => {
   try { return [parseGenericUrl(raw)]; } catch { return []; }

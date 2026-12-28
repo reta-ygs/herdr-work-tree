@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { processStart, sessionOf } from './agents.mjs';
 import { HctError } from './errors.mjs';
-import { encodeUrlList, readLinks, sanitizeUrlLabel } from './links.mjs';
+import { encodeUrlList, readLinks, sanitizeLinkLabel } from './links.mjs';
 import { isLocked, withLock } from './lock.mjs';
 import { sliceRoot, nodeSlice } from './slices.mjs';
 import { clean, plainJson } from './text.mjs';
@@ -443,8 +443,8 @@ export function keptLabels(labels) {
   const kept = {};
   for (const [name, value] of Object.entries(labels ?? {})) {
     if (!KEPT_LABEL.test(name) || !value) continue;
-    if (name === 'link.url') {
-      const safe = sanitizeUrlLabel(value);
+    if (name.startsWith('link.')) {
+      const safe = sanitizeLinkLabel(name.slice(5), value);
       if (safe) kept[name] = safe;
     } else {
       kept[name] = value;
