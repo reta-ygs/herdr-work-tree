@@ -10,7 +10,7 @@ import { responsibleFor } from '../src/dependencies.mjs';
 import { detailParts } from '../src/detail.mjs';
 import { hyperlink } from '../src/hyperlinks.mjs';
 import { compactLinks, describeLinks, editLinks, linkLines, parseFilters, parseLink, readLinks } from '../src/links.mjs';
-import { keptLabels, newRecord, readRecord, writeRecord } from '../src/nodes.mjs';
+import { keptLabels, newRecord, readRecord, recordLabels, storedLinkUrls, writeRecord } from '../src/nodes.mjs';
 import { findLost } from '../src/observe.mjs';
 import { describeRole } from '../src/role.mjs';
 
@@ -360,6 +360,7 @@ test('seat records preserve link.url with commas, queries and fragments across s
       phase: 'running',
       terminal: { core: 'core-1', address: 't1', created_ms: NOW },
       labels,
+      link_urls: storedLinkUrls(labels),
     });
     writeRecord(record);
     const loaded = readRecord('shop-api');
@@ -371,6 +372,13 @@ test('seat records preserve link.url with commas, queries and fragments across s
       { ref: 'TSK-711', url: null },
     ]);
 
+    const { 'link.url': droppedUrl, ...olderLabels } = loaded.labels;
+    assert.ok(droppedUrl);
+    writeRecord({ ...loaded, labels: olderLabels });
+    const afterOlderObserve = readRecord('shop-api');
+    assert.equal(afterOlderObserve.labels['link.url'], undefined);
+    assert.deepEqual(readLinks({ labels: recordLabels(afterOlderObserve) }, 'url').map(link => link.url), [slackReply, complexUrl]);
+
     const lost = findLost({
       core: 'core-1',
       terminals: [{ address: 't1', state: 'exited', created_ms: NOW, finished_ms: NOW + 1000, reason: 'host_shutdown', labels: {} }],
@@ -378,6 +386,14 @@ test('seat records preserve link.url with commas, queries and fragments across s
     assert.equal(lost.length, 1);
     assert.deepEqual(readLinks({ labels: lost[0].labels }, 'url').map(link => link.url), [slackReply, complexUrl]);
     assert.equal(lost[0].labels['link.issue'], 'TSK-711');
+
+    assert.equal(recordLabels({
+      labels: olderLabels,
+      link_urls: ['https://docs.example.com/oauth?client_secret=dummy_secret_value'],
+    })['link.url'], undefined);
+
+    writeRecord({ ...loaded, labels: olderLabels, link_urls: undefined });
+    assert.equal(recordLabels(readRecord('shop-api'))['link.url'], undefined);
   } finally {
     if (previousState === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = previousState;

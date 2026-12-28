@@ -1085,6 +1085,12 @@ hct ls --url https://example.slack.com/archives/C0123ABC
 - 未管理のセッションにも付けられる。
 - 関連先の登録は `hct link`・`hct adopt`・`hct run` とも `--url` に統一されている。
   `--url` は繰り返し指定でき、PR やそのコメント・行アンカー、Linear の Issue やプロジェクト、Slack のチャンネルや特定の返信などの `https://` URL を、指定した行き先のまま個別に保存する。
+  認証情報や、`client_secret`・トークン・API キーなどの秘密情報を含み得るクエリやフラグメントを持つ URL は保存前に拒否し、拒否や削除のエラーにも生の URL や秘密値を出さない。
+  既に保存されていた場合も、一覧・引き継ぎ・起動時の出力・復元時には再出力しない。
+- 旧版（`v0.5.0` 以前）と混用する場合の移行条件は次のとおり。
+  新版は `node.json` 内の `link_urls` にも安全な URL を併せて保持するため、旧版の `observe` が `labels['link.url']` を落としても、新版で復元するときは URL を引き継げる。
+  ただし、旧版自身の `hct up --restore` や `hct check` による席の作り直しは `link.url` と `link_urls` を認識しないため、復元先の端末に URL を戻せない。
+  移行中に復元用 URL を失わないようにするには、`hct up --restore` と `hct check` タイマーを新版へ切り替えてから復元する。
 - `--url` で登録した URL はブランチからの PR・Issue 自動検出とは別に保存し、同じ種類の親からの引き継ぎ（`link.url`）より優先する。
   PR の終了による「閉じてよさそう」判定はブランチ検出または旧形式の `link.pr` のみを対象とし、`--url` で付けた参照 PR や親から引き継いだ PR では終了扱いにしない。
   `--url` で付けた Linear Issue への `hct done <Issue>` は、そのセッション自身の登録に限り完了報告として認識する。

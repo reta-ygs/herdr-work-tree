@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { processStart, sessionOf } from './agents.mjs';
 import { HctError } from './errors.mjs';
-import { sanitizeUrlLabel } from './links.mjs';
+import { encodeUrlList, readLinks, sanitizeUrlLabel } from './links.mjs';
 import { isLocked, withLock } from './lock.mjs';
 import { sliceRoot, nodeSlice } from './slices.mjs';
 import { clean, plainJson } from './text.mjs';
@@ -145,6 +145,7 @@ function parseRecord(text, slug) {
   const valid = isObject(found) && found.version === VERSION && found.slug === slug && ['seat', 'adopted'].includes(found.kind)
     && typeof found.cwd === 'string' && path.isAbsolute(found.cwd) && isObject(found.labels) && isObject(found.sessions)
     && (found.origins === undefined || (Array.isArray(found.origins) && found.origins.every(place => typeof place === 'string')))
+    && (found.link_urls === undefined || (Array.isArray(found.link_urls) && found.link_urls.every(value => typeof value === 'string')))
     && (found.auto_close === undefined || typeof found.auto_close === 'boolean')
     && (found.released_at === undefined || typeof found.released_at === 'string')
     && isPlace(found.terminal) && Array.isArray(found.previous) && found.previous.every(place => place !== null && isPlace(place));
@@ -450,6 +451,20 @@ export function keptLabels(labels) {
     }
   }
   return kept;
+}
+
+export function storedLinkUrls(labels) {
+  const urls = readLinks({ labels: labels ?? {} }, 'url').map(link => link.url);
+  return urls.length > 0 ? urls : undefined;
+}
+
+export function recordLabels(record) {
+  const labels = keptLabels(record?.labels);
+  if (!Object.hasOwn(record?.labels ?? {}, 'link.url') && Array.isArray(record?.link_urls) && record.link_urls.length > 0) {
+    const safe = encodeUrlList(record.link_urls);
+    if (safe) labels['link.url'] = safe;
+  }
+  return labels;
 }
 
 export const isLive = (record, core, terminals) => terminals.some(terminal => terminal.state === 'live'

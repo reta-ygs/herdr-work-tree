@@ -3,7 +3,7 @@ import { agentName, resumeCommand, sessionOf, swapCommand } from './agents.mjs';
 import { inspectFileReport } from './file-report.mjs';
 import { readSession, setLabels } from './hc.mjs';
 import { assess, findTranscript, outcomeOf, summarizeLimits } from './limits.mjs';
-import { appendHistory, archiveNode, conversationOf, isBusy, isLive, keptLabels, listRecords, newRecord, ownerOf, placeOf, readRecord, readSeat, reportOf, resultState, samePlace, withNode, writeRecord } from './nodes.mjs';
+import { appendHistory, archiveNode, conversationOf, isBusy, isLive, keptLabels, listRecords, newRecord, ownerOf, placeOf, readRecord, readSeat, recordLabels, reportOf, resultState, samePlace, storedLinkUrls, withNode, writeRecord } from './nodes.mjs';
 import { foregroundPids } from './resume.mjs';
 import { settle, terminalOf } from './seats.mjs';
 import { isSlug, slugOf } from './tree.mjs';
@@ -49,6 +49,7 @@ function nextObserved(record, terminal) {
 
 function refreshed(record, terminal, core) {
   const labels = keptLabels(terminal.labels);
+  const linkUrls = storedLinkUrls(labels);
   const agent = currentAgent(terminal);
   if (record?.kind === 'seat') {
     const seat = readSeat(record.slug);
@@ -58,6 +59,7 @@ function refreshed(record, terminal, core) {
     const { swap, ...rest } = record;
     const taken = swap?.switched ? { ...rest, swapped: { ...swap, request: record.request } } : record;
     const base = isStarted ? { ...taken, phase: 'running' } : record;
+    const { link_urls: ignoredUrls, ...cleanBase } = base;
     const observed = nextObserved(base, terminal);
     const generationSession = base.generation
       ? (base.generationSession ?? session ?? null)
@@ -65,10 +67,11 @@ function refreshed(record, terminal, core) {
     const generationRevoked = Boolean(base.generationRevoked)
       || Boolean(base.generation && base.generationSession && session && base.generationSession !== session);
     return {
-      ...base,
+      ...cleanBase,
       ...(observed !== undefined ? { observed } : {}),
       ...(generationSession !== undefined ? { generationSession } : {}),
       ...(generationRevoked ? { generationRevoked: true } : {}),
+      ...(linkUrls ? { link_urls: linkUrls } : {}),
       labels,
       sessions: session ? { ...record.sessions, [record.agent]: session } : record.sessions,
     };
@@ -78,13 +81,15 @@ function refreshed(record, terminal, core) {
   const running = agent ?? known?.agent ?? null;
   const session = agent && sessionOf(agent, foregroundPids(terminal.pid));
   const base = known ?? newRecord(slugOf(terminal), {});
+  const { link_urls: ignoredUrls, ...cleanBase } = base;
   return {
-    ...base,
+    ...cleanBase,
     kind: 'adopted',
     phase: 'running',
     terminal: place,
     agent: running,
     cwd: session || !known ? folderOf(terminal) : known.cwd,
+    ...(linkUrls ? { link_urls: linkUrls } : {}),
     labels,
     sessions: session ? { [agent]: session } : known && running === known.agent ? known.sessions : {},
   };
@@ -179,7 +184,7 @@ export function findLost(all, records = listRecords()) {
       agent: record.agent ?? null,
       cwd: record.cwd,
       parent: record.labels['tree.parent'] || null,
-      labels: keptLabels(record.labels),
+      labels: recordLabels(settled),
       places: [record.terminal, ...record.previous].filter(Boolean),
       session,
       resumable: Boolean(findTranscript(record.agent, session)),
