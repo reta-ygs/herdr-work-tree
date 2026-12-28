@@ -15,14 +15,28 @@ const SECRET_WORDS = new Set([
   'session', 'sessionid', 'sid', 'cookie', 'jwt', 'bearer',
 ]);
 const SECRET_JOINED = /^(?:api|access|secret|private|signing|client|app|consumer|webhook)?key$|^(?:client|app|consumer|webhook|shared|signing)?secret$|^(?:access|id|refresh|auth|oauth|csrf|xsrf|session|bearer|api)token$|^sessionid$|^passphrase$/i;
-export const SECRET_TOKEN = /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,})/;
+export const SECRET_TOKEN = /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,})/;
 const B64URL_CHAR = /[A-Za-z0-9_-]/;
 const B64URL = /^[A-Za-z0-9_-]+$/;
 
 const strip = text => stripVTControlCharacters(text).replace(CONTROLS, '');
 
-function decodePart(text) {
-  try { return decodeURIComponent(text); } catch { return text; }
+export function decodePart(text) {
+  const value = String(text ?? '');
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value.replace(/(?:%[0-9A-Fa-f]{2})+/g, match => {
+      try {
+        return decodeURIComponent(match);
+      } catch {
+        return match.replace(/%[0-9A-Fa-f]{2}/g, byte => {
+          const code = Number.parseInt(byte.slice(1), 16);
+          return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : byte;
+        });
+      }
+    });
+  }
 }
 
 function hasJwt(text) {

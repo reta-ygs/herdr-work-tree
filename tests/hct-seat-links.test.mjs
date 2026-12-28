@@ -836,4 +836,38 @@ test('token boundary preserves ordinary task-management references while rejecti
     () => editLinks({ labels: { 'link.url': docsUrl } }, { remove: [`access_token%3D${secretValue}`] }),
     error => error.exitCode === 3 && !error.message.includes(secretValue),
   );
+
+  const malformedSecretCases = [
+    `https://github.com/acme/shop#access_token%3D${secretValue}%`,
+    `https://github.com/acme/shop#access_token%3D%FF${secretValue}`,
+    `https://github.com/acme/shop?x=1%26access_token%3D${secretValue}%`,
+    `https://github.com/acme/shop?x=1%26client_secret%3D${secretValue}%FF`,
+  ];
+  for (const raw of malformedSecretCases) {
+    assert.throws(
+      () => parseLink('url', raw),
+      error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('github.com/acme'),
+      raw,
+    );
+    assert.equal(readLinks({ labels: { 'link.url': raw } }, 'url').length, 0, raw);
+    assert.equal(keptLabels({ 'link.url': raw })['link.url'], undefined, raw);
+    assert.equal(hyperlink('repo', raw), 'repo', raw);
+  }
+  for (const raw of [`access_token%3D${secretValue}%`, `access_token%3D%FF${secretValue}`]) {
+    assert.throws(
+      () => editLinks({ labels: { 'link.url': docsUrl } }, { remove: [raw] }),
+      error => error.exitCode === 3 && !error.message.includes(secretValue),
+      raw,
+    );
+  }
+
+  const embeddedGhp = `foo_${'ghp_'}${'a'.repeat(36)}`;
+  const embeddedGhpUrl = `https://github.com/acme/shop?t=${embeddedGhp}`;
+  assert.throws(
+    () => parseLink('url', embeddedGhpUrl),
+    error => error.exitCode === 2 && !error.message.includes(embeddedGhp),
+  );
+  assert.equal(hyperlink('repo', embeddedGhpUrl), 'repo');
+  assert.equal(keptLabels({ 'link.url': embeddedGhpUrl })['link.url'], undefined);
+  assert.equal(parseLink('url', 'https://docs.example.com/risk-management-implementation').url, 'https://docs.example.com/risk-management-implementation');
 });

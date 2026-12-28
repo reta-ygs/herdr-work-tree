@@ -1,5 +1,5 @@
 import { notFound, usageError } from './errors.mjs';
-import { hasSecretToken, hasSecretUrl, isSecretParam, issueUrl, onlyWorkspace, plain } from './hyperlinks.mjs';
+import { decodePart, hasSecretToken, hasSecretUrl, isSecretParam, issueUrl, onlyWorkspace, plain } from './hyperlinks.mjs';
 import { conditionLeaves, issueInRef, issueKey, requirePullRequest } from './kinds.mjs';
 import { clean, fit } from './text.mjs';
 import { TITLE_LABEL, parseTitle } from './titles.mjs';
@@ -85,7 +85,7 @@ function decode(text) {
 
 function hasSecretText(raw) {
   const text = String(raw ?? '');
-  const decoded = decode(text);
+  const decoded = decodePart(text);
   if (hasSecretToken(text) || hasSecretToken(decoded)) return true;
   if (URL.canParse(text) && hasSecretUrl(new URL(text))) return true;
   for (const candidate of text === decoded ? [text] : [text, decoded]) {
