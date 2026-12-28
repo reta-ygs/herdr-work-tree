@@ -697,6 +697,400 @@ test('sanitizeBoard strips control characters and rejects untrusted URLs', () =>
   assert.equal(sanitized.dependencies, null);
 });
 
+test('failed and unconfirmed replies return 502 without idempotency caching, and boundary checks reject missing address or oversized combined note', async t => {
+  let replyState = 'failed';
+  let replyCalls = 0;
+  const localSource = defaultSources()[0];
+  const sampleBoard = () => ({
+    summary: { user: 1, resumable: 0, stopped: 0, others: 0, planned: 0, questions: 1, asking: 0, working: 0, agents: 1, unmanaged: 0, closable: 0 },
+    errors: { waits: null, approvals: null, watcher: null },
+    limits: [],
+    lost: [],
+    items: [{
+      key: 'i:human:alice/q-bound',
+      tier: 0,
+      address: 't2',
+      name: 'shop-api',
+      category: 'human',
+      label: '質問',
+      text: '境界テスト',
+      wait: {
+        id: 'alice/q-bound',
+        short: 'q-bound',
+        owner: null,
+        kind: 'question',
+        category: 'human',
+        tier: 0,
+        label: '質問',
+        waiting: '回答待ち',
+        title: '境界テスト',
+        ref: 'question:境界テスト',
+        url: '',
+        subject: 'TSK-711',
+        target: 'session:shop-api',
+        instruction: '続ける',
+        question: '境界テスト',
+        options: ['選択肢A（10文字）'],
+        outcome: '',
+        note: '',
+        due: null,
+        when: '',
+        since: '2026-12-28T09:00:00.000Z',
+        check: null,
+        resume: null,
+        reply: false,
+        notice: '',
+        stale: false,
+      },
+      title: '境界テスト',
+      links: { pr: [], issue: [], project: [], url: [] },
+      held: 1,
+      since: '2026-12-28T09:00:00.000Z',
+    }],
+    dependencies: [],
+    nodes: [],
+  });
+
+  const instance = await createWebServer({
+    port: 0,
+    sources: [localSource],
+    allowReplies: true,
+    pollMs: 0,
+    fetcher: async () => sampleBoard(),
+    replier: async () => {
+      replyCalls += 1;
+      if (replyState === 'failed') {
+        return { mode: 'live', command: 'reply', state: 'failed', ok: false, delivered: false, recorded: false, automatic: false, outcome: 'answered', title: '回答を記録できなかった', lines: [] };
+      }
+      if (replyState === 'unconfirmed') {
+        return { mode: 'live', command: 'reply', state: 'unconfirmed', ok: false, delivered: false, recorded: false, automatic: false, outcome: 'answered', title: '回答を記録できたか確認できない', lines: [] };
+      }
+      return { mode: 'live', command: 'reply', state: 'sent', ok: true, delivered: true, recorded: true, automatic: false, outcome: 'answered', title: '回答を記録し、shop-api（t2）に送った', lines: [] };
+    },
+  });
+  t.after(() => instance.close());
+  const client = await loginClient(instance);
+  const board = (await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: client.cookie } })).json;
+  const qItem = board.items[0];
+
+  const missingAddr = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/q-bound',
+      waitKind: 'question',
+      snapshotVersion: qItem.snapshotVersion,
+      action: 'answered',
+      optionIndex: 0,
+      note: '補足',
+      idempotencyKey: 'no-addr',
+    }),
+  });
+  assert.equal(missingAddr.status, 400);
+
+  const oversized = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/q-bound',
+      waitKind: 'question',
+      address: 't2',
+      snapshotVersion: qItem.snapshotVersion,
+      action: 'answered',
+      optionIndex: 0,
+      note: 'あ'.repeat(3990),
+      idempotencyKey: 'oversized-1',
+    }),
+  });
+  assert.equal(oversized.status, 400);
+  assert.equal(replyCalls, 0);
+
+  const failedRes = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/q-bound',
+      waitKind: 'question',
+      address: 't2',
+      snapshotVersion: qItem.snapshotVersion,
+      action: 'answered',
+      optionIndex: 0,
+      note: '再試行テスト',
+      idempotencyKey: 'retry-key-1',
+    }),
+  });
+  assert.equal(failedRes.status, 502);
+  assert.equal(failedRes.json.result.state, 'failed');
+
+  replyState = 'unconfirmed';
+  const unconfirmedRes = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/q-bound',
+      waitKind: 'question',
+      address: 't2',
+      snapshotVersion: qItem.snapshotVersion,
+      action: 'answered',
+      optionIndex: 0,
+      note: '再試行テスト',
+      idempotencyKey: 'retry-key-1',
+    }),
+  });
+  assert.equal(unconfirmedRes.status, 502);
+  assert.equal(unconfirmedRes.json.result.state, 'unconfirmed');
+
+  replyState = 'sent';
+  const sentRes = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/q-bound',
+      waitKind: 'question',
+      address: 't2',
+      snapshotVersion: qItem.snapshotVersion,
+      action: 'answered',
+      optionIndex: 0,
+      note: '再試行テスト',
+      idempotencyKey: 'retry-key-1',
+    }),
+  });
+  assert.equal(sentRes.status, 200);
+  assert.equal(sentRes.json.result.state, 'sent');
+  assert.equal(replyCalls, 3);
+
+  const cachedDup = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/q-bound',
+      waitKind: 'question',
+      address: 't2',
+      snapshotVersion: qItem.snapshotVersion,
+      action: 'answered',
+      optionIndex: 0,
+      note: '再試行テスト',
+      idempotencyKey: 'retry-key-1',
+    }),
+  });
+  assert.equal(cachedDup.status, 200);
+  assert.equal(cachedDup.json.duplicate, true);
+  assert.equal(replyCalls, 3);
+});
+
+test('post-reply refresh waits for in-flight poll and fetches fresh state instead of returning stale poll result', async t => {
+  let answered = false;
+  let fetchCount = 0;
+  let releaseSlowPoll = null;
+  const localSource = defaultSources()[0];
+
+  const makeBoard = isAnswered => ({
+    summary: { user: isAnswered ? 0 : 1, resumable: isAnswered ? 1 : 0, stopped: 0, others: 0, planned: 0, questions: isAnswered ? 0 : 1, asking: 0, working: 0, agents: 1, unmanaged: 0, closable: 0 },
+    errors: { waits: null, approvals: null, watcher: null },
+    limits: [],
+    lost: [],
+    items: [{
+      key: isAnswered ? 'i:resumable:alice/q-race' : 'i:human:alice/q-race',
+      tier: isAnswered ? 1 : 0,
+      address: 't2',
+      name: 'shop-api',
+      category: isAnswered ? 'resumable' : 'human',
+      label: isAnswered ? '再開できる' : '質問',
+      text: '競合テスト',
+      wait: {
+        id: 'alice/q-race',
+        short: 'q-race',
+        owner: null,
+        kind: 'question',
+        category: isAnswered ? 'resumable' : 'human',
+        tier: isAnswered ? 1 : 0,
+        label: isAnswered ? '再開できる' : '質問',
+        waiting: '回答待ち',
+        title: '競合テスト',
+        ref: 'question:競合テスト',
+        url: '',
+        subject: 'TSK-711',
+        target: 'session:shop-api',
+        instruction: '続ける',
+        question: '競合テスト',
+        options: ['はい'],
+        outcome: isAnswered ? 'answered' : '',
+        note: isAnswered ? 'はい' : '',
+        due: null,
+        when: '',
+        since: '2026-12-28T09:00:00.000Z',
+        check: null,
+        resume: null,
+        reply: isAnswered,
+        notice: '',
+        stale: false,
+      },
+      title: '競合テスト',
+      links: { pr: [], issue: [], project: [], url: [] },
+      held: 1,
+      since: '2026-12-28T09:00:00.000Z',
+    }],
+    dependencies: [],
+    nodes: [],
+  });
+
+  const instance = await createWebServer({
+    port: 0,
+    sources: [localSource],
+    allowReplies: true,
+    pollMs: 0,
+    fetcher: async () => {
+      fetchCount += 1;
+      if (fetchCount === 2) {
+        await new Promise(resolve => { releaseSlowPoll = resolve; });
+        return makeBoard(false);
+      }
+      return makeBoard(answered);
+    },
+    replier: async () => {
+      answered = true;
+      return { mode: 'live', command: 'reply', state: 'sent', ok: true, delivered: true, recorded: true, automatic: false, outcome: 'answered', title: '回答を記録し、shop-api（t2）に送った', lines: [] };
+    },
+  });
+  t.after(() => instance.close());
+  const client = await loginClient(instance);
+  const initialBoard = (await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: client.cookie } })).json;
+  const qItem = initialBoard.items[0];
+
+  const slowPoll = instance.refreshAll();
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  const replyPromise = rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/q-race',
+      waitKind: 'question',
+      address: 't2',
+      snapshotVersion: qItem.snapshotVersion,
+      action: 'answered',
+      optionIndex: 0,
+      note: '',
+      idempotencyKey: 'race-1',
+    }),
+  });
+
+  await new Promise(resolve => setTimeout(resolve, 30));
+  releaseSlowPoll();
+  await slowPoll;
+  const replyRes = await replyPromise;
+
+  assert.equal(replyRes.status, 200);
+  assert.equal(fetchCount, 3);
+  assert.equal(replyRes.json.board.items[0].category, 'resumable');
+});
+
+test('reply timeout is separated from ls timeout and returns unconfirmed 502 without auto-retry', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hct-web-timeout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fakeCli = path.join(dir, 'slow-reply.mjs');
+  fs.writeFileSync(fakeCli, `
+const args = process.argv.slice(2);
+if (args[0] === 'ls' && args[1] === '--json') {
+  process.stdout.write(JSON.stringify({
+    summary: { user: 1, resumable: 0, stopped: 0, others: 0, planned: 0, questions: 1, asking: 0, working: 0, agents: 1, unmanaged: 0, closable: 0 },
+    errors: { waits: null, approvals: null, watcher: null },
+    limits: [],
+    lost: [],
+    items: [{
+      key: 'i:human:alice/q-slow',
+      tier: 0,
+      address: 't2',
+      name: 'shop-api',
+      category: 'human',
+      label: '質問',
+      text: '遅延テスト',
+      wait: {
+        id: 'alice/q-slow',
+        short: 'q-slow',
+        owner: null,
+        kind: 'question',
+        category: 'human',
+        tier: 0,
+        label: '質問',
+        waiting: '回答待ち',
+        title: '遅延テスト',
+        ref: 'question:遅延テスト',
+        url: '',
+        subject: 'TSK-711',
+        target: 'session:shop-api',
+        instruction: '続ける',
+        question: '遅延テスト',
+        options: ['はい'],
+        outcome: '',
+        note: '',
+        due: null,
+        when: '',
+        since: '2026-12-28T09:00:00.000Z',
+        check: null,
+        resume: null,
+        reply: false,
+        notice: '',
+        stale: false,
+      },
+      title: '遅延テスト',
+      links: { pr: [], issue: [], project: [], url: [] },
+      held: 1,
+      since: '2026-12-28T09:00:00.000Z',
+    }],
+    dependencies: [],
+    nodes: [],
+  }));
+  process.exit(0);
+}
+if (args[0] === 'reply' && args[1] === '--json') {
+  setTimeout(() => { process.exit(0); }, 2000);
+}
+`);
+
+  const source = { ...defaultSources([process.execPath, fakeCli])[0], timeoutMs: 5000, replyTimeoutMs: 120 };
+  assert.equal(defaultSources()[0].replyTimeoutMs, 60_000);
+  const instance = await createWebServer({ port: 0, sources: [source], allowReplies: true, pollMs: 0 });
+  t.after(() => instance.close());
+  const client = await loginClient(instance);
+  const board = (await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: client.cookie } })).json;
+  const qItem = board.items[0];
+
+  const res = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: { Cookie: client.cookie, Origin: `http://127.0.0.1:${instance.port}`, 'Content-Type': 'application/json', 'X-HCT-CSRF': client.csrfToken },
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: 'alice/q-slow',
+      waitKind: 'question',
+      address: 't2',
+      snapshotVersion: qItem.snapshotVersion,
+      action: 'answered',
+      optionIndex: 0,
+      note: '',
+      idempotencyKey: 'timeout-1',
+    }),
+  });
+  assert.equal(res.status, 502);
+  assert.equal(res.json.result.state, 'unconfirmed');
+  assert.match(res.json.result.title, /時間切れ/);
+});
+
 test('hct CLI help and web argument validation work without touching real hct state', async () => {
   const { stdout } = await execFileAsync(process.execPath, [path.join(ROOT, 'src/hct.mjs'), '--help']);
   assert.match(stdout, /hct web/);

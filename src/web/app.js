@@ -750,7 +750,8 @@ async function submitReply(item) {
 
   state.pendingConfirm = null;
   state.pendingBoard = null;
-  state.drafts.delete(item.key);
+  const keepsDraft = ['failed', 'elsewhere', 'unconfirmed'].includes(data.result?.state);
+  if (!keepsDraft) state.drafts.delete(item.key);
   if (data.board) state.board = data.board;
   state.feedback = classifyReplyFeedback(data.result);
   render();

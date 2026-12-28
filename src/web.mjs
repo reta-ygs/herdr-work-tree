@@ -20,6 +20,7 @@ const STATIC_DIR = fileURLToPath(new URL('./web/', import.meta.url));
 const SESSION_COOKIE = 'hct_web_session';
 const MAX_BODY_BYTES = 32 * 1024;
 const MAX_NOTE_LENGTH = 4_000;
+const ADDED_NOTE = '\n補足: ';
 const MAX_IDEMPOTENCY_CACHE = 200;
 const MAX_SESSIONS = 16;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -400,8 +401,12 @@ export async function createWebServer({
     }
   }
 
-  function refreshSource(sourceId) {
-    if (refreshPromises.has(sourceId)) return refreshPromises.get(sourceId);
+  function refreshSource(sourceId, { force = false } = {}) {
+    if (refreshPromises.has(sourceId)) {
+      const running = refreshPromises.get(sourceId);
+      if (!force) return running;
+      return running.then(() => refreshSource(sourceId, { force: false }));
+    }
     const state = states.get(sourceId);
     if (!state) return Promise.resolve();
     const promise = (async () => {
@@ -436,8 +441,8 @@ export async function createWebServer({
     return promise;
   }
 
-  async function refreshAll() {
-    await Promise.all([...states.keys()].map(id => refreshSource(id)));
+  async function refreshAll(options = {}) {
+    await Promise.all([...states.keys()].map(id => refreshSource(id, options)));
   }
 
   const getBoard = () => buildAggregatedBoard(states, { demo, allowReplies });
@@ -473,12 +478,17 @@ export async function createWebServer({
     const waitId = typeof body.waitId === 'string' ? body.waitId : '';
     const waitKind = typeof body.waitKind === 'string' ? body.waitKind : '';
     const action = typeof body.action === 'string' ? body.action : '';
-    const address = body.address === undefined ? undefined : body.address === null ? null : typeof body.address === 'string' ? body.address : null;
+    const hasAddress = Object.hasOwn(body, 'address') && (body.address === null || typeof body.address === 'string');
+    const address = hasAddress ? body.address : undefined;
     const snapshotVersion = Number(body.snapshotVersion);
     const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
 
     if (!sourceId || !states.has(sourceId)) {
       sendJson(res, 400, { error: '指定された環境は登録されていません' });
+      return;
+    }
+    if (!hasAddress) {
+      sendJson(res, 400, { error: '対象の席（address）の指定が必要です' });
       return;
     }
     if (!idempotencyKey || idempotencyKey.length > 80) {
@@ -565,8 +575,12 @@ export async function createWebServer({
       }
     }
 
-    if (rawNote.length > MAX_NOTE_LENGTH) {
-      sendJson(res, 400, { error: `回答は ${MAX_NOTE_LENGTH} 文字以内にしてください` });
+    const combinedLength = optionIndex !== null
+      ? wait.options[optionIndex].length + (rawNote ? ADDED_NOTE.length + rawNote.length : 0)
+      : rawNote.length;
+
+    if (combinedLength > MAX_NOTE_LENGTH) {
+      sendJson(res, 400, { error: `回答は選択肢と補足を含めて ${MAX_NOTE_LENGTH} 文字以内にしてください` });
       return;
     }
 
@@ -583,16 +597,21 @@ export async function createWebServer({
         : replier
           ? await replier(state.source, { waitId, waitKind: wait.kind, address: targetItem.address, action, optionIndex, note: rawNote })
           : await replyToSource(state.source, { waitId, waitKind: wait.kind, address: targetItem.address, action, optionIndex, note: rawNote });
-      await refreshSource(sourceId);
+      await refreshSource(sourceId, { force: true });
       if (result.state === 'elsewhere') {
         sendJson(res, 409, { ok: false, error: result.title || 'この待ちはほかで先に終わっていました', result, board: getBoard() });
+        return;
+      }
+      if (result.state === 'failed' || result.state === 'unconfirmed') {
+        sendJson(res, 502, { ok: false, error: result.title || '回答の結果を確認できませんでした', result, board: getBoard() });
         return;
       }
       const response = { ok: true, result };
       rememberIdempotency(cachedKey, response);
       sendJson(res, 200, { ...response, board: getBoard() });
     } catch (error) {
-      sendJson(res, 502, { error: clean(error?.message || '回答の記録に失敗しました').slice(0, 240) });
+      await refreshSource(sourceId, { force: true }).catch(() => {});
+      sendJson(res, 502, { ok: false, error: clean(error?.message || '回答の記録に失敗しました').slice(0, 240), board: getBoard() });
     } finally {
       inFlight.delete(lockKey);
     }
@@ -715,7 +734,7 @@ export async function createWebServer({
           return;
         }
         if (parsedUrl.searchParams.get('refresh') === '1') {
-          await refreshAll();
+          await refreshAll({ force: true });
         }
         sendJson(res, 200, getBoard());
         return;

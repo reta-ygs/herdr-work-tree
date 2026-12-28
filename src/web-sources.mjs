@@ -13,6 +13,9 @@ const WAIT_ID = /^[A-Za-z0-9][A-Za-z0-9._/@:-]{0,127}$/;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MIN_TIMEOUT_MS = 1_000;
 const MAX_TIMEOUT_MS = 30_000;
+const DEFAULT_REPLY_TIMEOUT_MS = 60_000;
+const MIN_REPLY_TIMEOUT_MS = 5_000;
+const MAX_REPLY_TIMEOUT_MS = 120_000;
 const MAX_BUFFER = 4 * 1024 * 1024;
 const MAX_SOURCES = 20;
 
@@ -334,6 +337,7 @@ export function defaultSources(argv = [process.execPath, HCT_SCRIPT]) {
     argv: [...argv],
     allowReplies: true,
     timeoutMs: DEFAULT_TIMEOUT_MS,
+    replyTimeoutMs: DEFAULT_REPLY_TIMEOUT_MS,
   }];
 }
 
@@ -376,8 +380,12 @@ export function loadSourcesFile(filePath) {
     if (!Number.isInteger(timeoutMs) || timeoutMs < MIN_TIMEOUT_MS || timeoutMs > MAX_TIMEOUT_MS) {
       throw usageError(`取得先 ${id} の timeoutMs は ${MIN_TIMEOUT_MS}〜${MAX_TIMEOUT_MS} の整数にする`);
     }
+    const replyTimeoutMs = entry.replyTimeoutMs === undefined ? DEFAULT_REPLY_TIMEOUT_MS : Number(entry.replyTimeoutMs);
+    if (!Number.isInteger(replyTimeoutMs) || replyTimeoutMs < MIN_REPLY_TIMEOUT_MS || replyTimeoutMs > MAX_REPLY_TIMEOUT_MS) {
+      throw usageError(`取得先 ${id} の replyTimeoutMs は ${MIN_REPLY_TIMEOUT_MS}〜${MAX_REPLY_TIMEOUT_MS} の整数にする`);
+    }
 
-    return { id, label, kind, argv, allowReplies, timeoutMs };
+    return { id, label, kind, argv, allowReplies, timeoutMs, replyTimeoutMs };
   });
 }
 
@@ -440,7 +448,7 @@ function execWithStdin(command, args, stdinText, timeoutMs) {
       const stdout = Buffer.concat(outChunks).toString('utf8');
       const stderr = Buffer.concat(errChunks).toString('utf8');
       if (timedOut) {
-        reject(new HctError('回答コマンドが時間切れになった'));
+        reject(Object.assign(new HctError('回答コマンドが時間切れになった'), { timedOut: true }));
         return;
       }
       if (code !== 0) {
@@ -481,7 +489,28 @@ export async function replyToSource(source, { waitId, waitKind, address, action,
     note: note ?? '',
   });
 
-  const { stdout } = await execWithStdin(command, [...baseArgs, 'reply', '--json'], payload, source.timeoutMs);
+  const replyTimeoutMs = Number.isInteger(source.replyTimeoutMs) ? source.replyTimeoutMs : DEFAULT_REPLY_TIMEOUT_MS;
+  let stdout;
+  try {
+    ({ stdout } = await execWithStdin(command, [...baseArgs, 'reply', '--json'], payload, replyTimeoutMs));
+  } catch (error) {
+    if (error?.timedOut) {
+      return {
+        mode: 'live',
+        command: 'reply',
+        state: 'unconfirmed',
+        ok: false,
+        delivered: false,
+        recorded: false,
+        automatic: false,
+        outcome: action,
+        title: '回答コマンドが時間切れになり、結果を確認できない',
+        lines: [['次にすること', '一覧を更新して状態を確認する。二重送信を防ぐため自動では再送しない']],
+        message: '回答コマンドが時間切れになり、結果を確認できない（一覧を更新して状態を確認する。二重送信を防ぐため自動では再送しない）',
+      };
+    }
+    throw error;
+  }
   let parsed;
   try {
     parsed = JSON.parse(stdout);
