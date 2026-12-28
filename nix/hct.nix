@@ -29,7 +29,7 @@ let
 in
 stdenv.mkDerivation {
   pname = "hct";
-  version = "0.6.0";
+  version = "0.7.0";
 
   src = ../src;
   strictDeps = true;
