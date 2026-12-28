@@ -726,14 +726,14 @@ export const howToFixResult = slug => `${sharedDirectory(slug)}/result.md を直
 
 const UNFINISHED = { working: '作業中', blocked: '承認か回答を待っている', error: 'エラーで止まった' };
 
-export async function close(slug, { force = false, guard = async () => {} } = {}) {
+export async function close(slug, { force = false, onlySeat = false, guard = async () => {} } = {}) {
   return withNode(slug, async () => {
     const all = await readAllSessions();
     const stored = readRecord(assertSlug(slug));
     if (!stored || stored.phase === 'closed') throw notFound(`閉じる席が見つからない: ${slug}`);
     const record = settle(stored, all);
     if (record.kind === 'adopted') {
-      if (isLive(record, all.core, all.terminals)) throw new HctError(`${slug} は席ではないため、このコマンドでは終了しない。hct view の詳細で「閉じる」を選ぶか、エージェントを終了すればツリーから消える`);
+      if (onlySeat || isLive(record, all.core, all.terminals)) throw new HctError(`${slug} は席ではないため、このコマンドでは終了しない。hct view の詳細で「閉じる」を選ぶか、エージェントを終了すればツリーから消える`);
       writeRecord({ ...record, phase: 'closed' });
       return { record, forgotten: true };
     }

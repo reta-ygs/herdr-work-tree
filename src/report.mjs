@@ -231,7 +231,11 @@ export function whyLines({ slug, node, lost, seat, waitsKnown }) {
   const { limit } = seat ?? {};
   const isSeat = seat?.kind === 'seat';
   const isStopped = node.status !== 'working' && !node.starting;
-  const lines = [`${slug}: ${node.reason}`, `  エージェント: ${node.agent || '不明'}（${node.status ?? '報告なし'}）`];
+  const lines = [
+    `${slug}: ${node.reason}`,
+    `  端末: ${node.address}（作成 ${node.created ?? '不明'}、親 ${node.parent?.slug ?? 'なし'}、${isSeat ? '席' : '席ではない'}）`,
+    `  エージェント: ${node.agent || '不明'}（${node.status ?? '報告なし'}）`,
+  ];
   if (node.message) lines.push(`  表示: ${node.message}`);
   if (seat?.empty) lines.push(`  席: エージェントなし${seat.signal ? `（シグナル ${seat.signal}）` : seat.exit === null ? '' : `（終了コード ${seat.exit}）`}`);
   if (seat?.swapping) lines.push(`  差し替えの途中。続き: ${seat.swapping}`);
