@@ -35,7 +35,7 @@ function pullRequest(text) {
 
 export function requirePullRequest(text) {
   const found = pullRequest(text);
-  if (!found) throw usageError(`PR は org/repo#番号 か GitHub の URL で指定する: ${text}`);
+  if (!found) throw usageError('PR は org/repo#番号 か GitHub の URL で指定する');
   return found;
 }
 

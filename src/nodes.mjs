@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { processStart, sessionOf } from './agents.mjs';
 import { HctError } from './errors.mjs';
+import { encodeUrlList, readLinks, sanitizeLinkLabel } from './links.mjs';
 import { isLocked, withLock } from './lock.mjs';
 import { sliceRoot, nodeSlice } from './slices.mjs';
 import { clean, plainJson } from './text.mjs';
@@ -144,6 +145,7 @@ function parseRecord(text, slug) {
   const valid = isObject(found) && found.version === VERSION && found.slug === slug && ['seat', 'adopted'].includes(found.kind)
     && typeof found.cwd === 'string' && path.isAbsolute(found.cwd) && isObject(found.labels) && isObject(found.sessions)
     && (found.origins === undefined || (Array.isArray(found.origins) && found.origins.every(place => typeof place === 'string')))
+    && (found.link_urls === undefined || (Array.isArray(found.link_urls) && found.link_urls.every(value => typeof value === 'string')))
     && (found.auto_close === undefined || typeof found.auto_close === 'boolean')
     && (found.released_at === undefined || typeof found.released_at === 'string')
     && isPlace(found.terminal) && Array.isArray(found.previous) && found.previous.every(place => place !== null && isPlace(place));
@@ -437,7 +439,33 @@ export function earlierPlaces(slug, place) {
 }
 
 const KEPT_LABEL = /^(?:tree\.(?:slug|parent|role|title)|wait\.subject|link\.(?:pr|issue|project|url))$/;
-export const keptLabels = labels => Object.fromEntries(Object.entries(labels ?? {}).filter(([name, value]) => KEPT_LABEL.test(name) && value));
+export function keptLabels(labels) {
+  const kept = {};
+  for (const [name, value] of Object.entries(labels ?? {})) {
+    if (!KEPT_LABEL.test(name) || !value) continue;
+    if (name.startsWith('link.')) {
+      const safe = sanitizeLinkLabel(name.slice(5), value);
+      if (safe) kept[name] = safe;
+    } else {
+      kept[name] = value;
+    }
+  }
+  return kept;
+}
+
+export function storedLinkUrls(labels) {
+  const urls = readLinks({ labels: labels ?? {} }, 'url').map(link => link.url);
+  return urls.length > 0 ? urls : undefined;
+}
+
+export function recordLabels(record) {
+  const labels = keptLabels(record?.labels);
+  if (!Object.hasOwn(record?.labels ?? {}, 'link.url') && Array.isArray(record?.link_urls) && record.link_urls.length > 0) {
+    const safe = encodeUrlList(record.link_urls);
+    if (safe) labels['link.url'] = safe;
+  }
+  return labels;
+}
 
 export const isLive = (record, core, terminals) => terminals.some(terminal => terminal.state === 'live'
   && (samePlace(record.terminal, placeOf(core, terminal)) || slugOf(terminal) === record.slug));

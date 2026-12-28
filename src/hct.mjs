@@ -109,8 +109,11 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
   hct link <slug|ターミナル> [--title <題名>] [--url <URL>]... [--remove <対象>]...
       セッションに PR・Issue・プロジェクト・Slack チャンネルやスレッドなどの関連 URL を結び付ける。指定なしなら手動のリンクを表示する
       --url で登録した URL はブランチの PR・Issue 自動検出とは別に保存し、同じ種類の親からの引き継ぎより優先する
+      認証情報や秘密情報を含み得る URL は登録を拒否し、保存済みの値も一覧・引き継ぎ・復元時には出力しない
       以前の版で保存された PR・Issue・プロジェクトの手動リンクは、同じ種類の自動検出と親からの引き継ぎより優先する
-      --remove には外す URL やまとめて外す url を指定する（旧形式で保存された参照や pr / issue / project も外せる）
+      --remove には外す URL やまとめて外す url を指定する（旧形式で保存された参照や pr / issue / project、現行基準で拒否される保存済み URL も個別指定で外せる）
+      同じラベルを編集すると安全なリンクは残したまま他の拒否対象 URL も除去し、エラーに生 URL や秘密値は出さない
+      明示登録した Issue があるときは、ブランチ名や PR 本文の推測 Issue 候補で完了報告を打ち消さない（候補だけでは完了扱いしない）
       --title は、何の作業かを一覧に表示する短い 1 行。--title "" で消す
       ないときは、PR の題名・プロジェクト名・待ちの題名・端末の題名・slug の順に使う
   hct wait <種類> <対象> --then "<再開時にすること>" [--slug <slug>] [--title <題名>] [--url <URL>] [--resume] [--again] [--merged]
@@ -259,9 +262,9 @@ async function checkRename(terminal, slug) {
   }
 }
 
-async function observeOne(address) {
+async function observeOne(address, options) {
   const all = await readAllSessions();
-  await observe({ ...all, terminals: all.terminals.filter(terminal => terminal.address === address) });
+  await observe({ ...all, terminals: all.terminals.filter(terminal => terminal.address === address) }, options);
 }
 
 function checkSeat(terminal, slug) {
@@ -293,7 +296,7 @@ async function adopt(args) {
     throw error;
   }
   if (hasLinkOptions(options)) await changeLinks(terminal.address, options);
-  await observeOne(terminal.address);
+  await observeOne(terminal.address, { limit: 2_000, onError: error => warn(`席の記録を更新できなかった（${clean(error.message)}）。操作終了後に hct ls などで再同期する`) });
   process.stdout.write(`${terminal.address} を ${options.as} としてツリーに加えた\n`);
 }
 
@@ -312,7 +315,7 @@ async function link(args) {
   let terminal = findSession(await listTerminals(), target);
   if (hasLinkOptions(options)) {
     terminal = await changeLinks(terminal.address, options);
-    await observeOne(terminal.address);
+    await observeOne(terminal.address, { limit: 2_000, onError: error => warn(`席の記録を更新できなかった（${clean(error.message)}）。操作終了後に hct ls などで再同期する`) });
   }
   const lines = LINK_KINDS.flatMap(kind => {
     const found = readLinks(terminal, kind);

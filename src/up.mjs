@@ -7,7 +7,7 @@ import { HctError, usageError } from './errors.mjs';
 import { attachCommand, listTerminals, readAllSessions } from './hc.mjs';
 import { findTranscript } from './limits.mjs';
 import { withLock } from './lock.mjs';
-import { hasRequest, readRecord, readSeat, recoverNode, withNode } from './nodes.mjs';
+import { hasRequest, readRecord, readSeat, recordLabels, recoverNode, withNode } from './nodes.mjs';
 import { describeLost, findLost, isAutomatic, observe, parentsFirst } from './observe.mjs';
 import { readConfig } from './policy.mjs';
 import { describeShown, showInsteadOfAttaching } from './rex.mjs';
@@ -106,7 +106,7 @@ async function openCoordinator({ agent, cwd, fresh, force }) {
   const start = () => withNode(SLUG, () => createSeat({
     slug: SLUG, agent: adopted ? record.agent : chooseAgent(agent), cwd: adopted ? record.cwd : chooseFolder(cwd),
     brief: BRIEF, prompt: 'coordinator', force, fresh: true, adopted,
-    labels: { ...(adopted ? record.labels : {}), 'tree.slug': SLUG, 'tree.role': 'coordinator', 'wait.subject': `work:${SLUG}` },
+    labels: { ...(adopted ? recordLabels(record) : {}), 'tree.slug': SLUG, 'tree.role': 'coordinator', 'wait.subject': `work:${SLUG}` },
   }));
   const canRestore = canContinue && record.kind === 'seat' && (record.terminal !== null || record.previous.length > 0);
   const result = canRestore ? await restoreSeat(SLUG, { force }) : await start();
