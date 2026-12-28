@@ -64,21 +64,36 @@ export function turnFloor(record, terminal) {
   return null;
 }
 
+function tighten(best, candidate) {
+  if (!candidate) return best;
+  if (!best) return candidate;
+  if (candidate.floor > best.floor) return candidate;
+  if (candidate.floor === best.floor && candidate.strict && !best.strict) return candidate;
+  return best;
+}
+
 function knownLowerBound(record, terminal) {
   if (!Number.isInteger(terminal?.turn) || terminal.turn <= 0 || !Number.isFinite(terminal.created_ms)) return null;
+  let bound = Number.isFinite(record.requested_ms)
+    ? { floor: Math.max(record.requested_ms, terminal.created_ms), strict: false }
+    : { floor: terminal.created_ms, strict: false };
   const observed = record.observed;
   const sameObserved = observed && observed.address === terminal.address && observed.created_ms === terminal.created_ms && observed.generation === record.generation;
+  if (!sameObserved) return bound;
   const baseTurn = record.turn ?? 0;
-  if (sameObserved && observed.turn < terminal.turn && observed.turn > baseTurn && Number.isFinite(observed.endedAt)) {
-    return { floor: Math.max(observed.endedAt, terminal.created_ms), strict: true };
+  if (observed.turn < terminal.turn && observed.turn > baseTurn && Number.isFinite(observed.endedAt)) {
+    bound = tighten(bound, { floor: Math.max(observed.endedAt, terminal.created_ms), strict: true });
   }
-  if (sameObserved && observed.turn === terminal.turn && Number.isInteger(observed.previousTurn) && observed.previousTurn > baseTurn && Number.isFinite(observed.previousEndedAt)) {
-    return { floor: Math.max(observed.previousEndedAt, terminal.created_ms), strict: true };
+  if (observed.turn === terminal.turn && Number.isInteger(observed.previousTurn) && observed.previousTurn > baseTurn && Number.isFinite(observed.previousEndedAt)) {
+    bound = tighten(bound, { floor: Math.max(observed.previousEndedAt, terminal.created_ms), strict: true });
   }
-  if (Number.isFinite(record.requested_ms)) {
-    return { floor: Math.max(record.requested_ms, terminal.created_ms), strict: false };
+  if (Number.isInteger(observed.priorActiveTurn) && observed.priorActiveTurn < terminal.turn && Number.isFinite(observed.priorActiveAt)) {
+    bound = tighten(bound, { floor: Math.max(observed.priorActiveAt, terminal.created_ms), strict: true });
   }
-  return { floor: terminal.created_ms, strict: false };
+  if (Number.isInteger(observed.activeTurn) && observed.activeTurn < terminal.turn && Number.isFinite(observed.activeSince)) {
+    bound = tighten(bound, { floor: Math.max(observed.activeSince, terminal.created_ms), strict: true });
+  }
+  return bound;
 }
 
 const afterFloor = (time, { floor, strict }) => (strict ? time > floor : time >= floor);
@@ -129,6 +144,7 @@ export function inspectFileReport(slug, record, terminal = null) {
         generation: parsed.generation,
         resultId: resultFile.id,
         markerId: markerFile.id,
+        markerTime: markerFile.mtimeMs,
         reason: '現在のターンの開始時点を確認できない',
       };
     }
@@ -190,10 +206,11 @@ function sweepFileReport(fileReport, latest, at) {
   return { fileReport: next, changed };
 }
 
-function isDoneForTurn(reports, slug, terminal) {
-  if (!Array.isArray(reports)) return false;
+export function isUnconfirmedRecovered(reports, slug, terminal, marker) {
+  if (!Array.isArray(reports) || !marker || marker.status !== 'done') return false;
   const own = reports.find(({ ref }) => ref === `work:${slug}`);
-  return Boolean(own && own.outcome === 'done' && isStillQuiet(terminal, own.session));
+  if (!own || own.outcome !== 'done' || !isStillQuiet(terminal, own.session)) return false;
+  return !Number.isFinite(marker.markerTime) || (Number.isFinite(own.time) && own.time >= marker.markerTime);
 }
 
 export async function collectFileReports({
@@ -241,7 +258,9 @@ export async function collectFileReports({
 
         const inspected = inspectFileReport(slug, baseRecord, latest);
         if (inspected.state === 'invalid') return { invalid: inspected.reason };
-        if (inspected.state === 'unconfirmed') return { unconfirmed: inspected.reason, status: inspected.status, terminal: latest };
+        if (inspected.state === 'unconfirmed') {
+          return { unconfirmed: inspected.reason, status: inspected.status, markerTime: inspected.markerTime, terminal: latest };
+        }
         if (inspected.state !== 'ready') return null;
 
         let current = baseRecord.fileReport;
@@ -273,8 +292,10 @@ export async function collectFileReports({
         continue;
       }
       if (prepared.unconfirmed) {
-        if (reports === undefined) reports = await readReports().catch(() => null);
-        if (isDoneForTurn(reports, slug, prepared.terminal)) continue;
+        if (prepared.status === 'done') {
+          if (reports === undefined) reports = await readReports().catch(() => null);
+          if (isUnconfirmedRecovered(reports, slug, prepared.terminal, { status: prepared.status, markerTime: prepared.markerTime })) continue;
+        }
         entries.push({ slug, status: 'unconfirmed', markerStatus: prepared.status, done: 'none', reason: prepared.unconfirmed });
         continue;
       }

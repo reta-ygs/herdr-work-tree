@@ -4,6 +4,7 @@ import path from 'node:path';
 import { buildBoard } from './board.mjs';
 import { judgeNow, known, markOf } from './closing.mjs';
 import { HctError, notFound, usageError } from './errors.mjs';
+import { isUnconfirmedRecovered } from './file-report.mjs';
 import { follow, listTerminals, readAllSessions, readSession } from './hc.mjs';
 import { limitName, limitText } from './limits.mjs';
 import { linkFacts } from './lookup.mjs';
@@ -205,7 +206,7 @@ export async function why(slug) {
   const flatten = nodes => nodes.flatMap(node => [node, ...flatten(node.children)]);
   const node = terminal ? flatten(board.roots).find(entry => entry.address === terminal.address) : null;
   if (node) await judgeNow(board, known({ waits, reports, terminals, seats: seen }), node);
-  return { slug, node, lost: lost ?? null, seat: terminal ? seen.nodes.get(terminal.address) ?? null : null, waitsKnown: waits !== null };
+  return { slug, node, lost: lost ?? null, seat: terminal ? seen.nodes.get(terminal.address) ?? null : null, waitsKnown: waits !== null, reports };
 }
 
 function closingLines({ isCandidate, reason, remaining, unconfirmed }) {
@@ -217,7 +218,7 @@ function closingLines({ isCandidate, reason, remaining, unconfirmed }) {
   ];
 }
 
-export function whyLines({ slug, node, lost, seat, waitsKnown }) {
+export function whyLines({ slug, node, lost, seat, waitsKnown, reports = null }) {
   if (lost?.starting) return [`${slug}: 起動中。ほかの hct が席を起動している`];
   if (lost) {
     return [
@@ -252,7 +253,7 @@ export function whyLines({ slug, node, lost, seat, waitsKnown }) {
   if (seat?.problem) lines.push(`  結果: 使えない。${seat.problem}。${howToFixResult(slug)}`);
   else if (seat?.unread) lines.push(`  結果: hct result ${slug}`);
   if (seat?.markerProblem) lines.push(`  報告マーカー: 使えない（${seat.markerProblem}）`);
-  else if (seat?.markerUnconfirmed && !node.closing?.isReported) {
+  else if (seat?.markerUnconfirmed && !isUnconfirmedRecovered(reports, slug, { address: node.address, created_ms: node.created, turn: node.turn }, seat.markerUnconfirmed)) {
     const recover = seat.markerUnconfirmed.status === 'done'
       ? `hct result ${slug} で内容を確認し、完了なら hct done ${slug}`
       : `hct result ${slug} で内容を確認し、必要なら hct report <ファイル> --slug ${slug}`;

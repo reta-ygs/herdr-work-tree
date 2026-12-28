@@ -28,6 +28,18 @@ function folderOf(terminal) {
   }
 }
 
+function nextPriorActive(previous, targetTurn) {
+  const fromActive = Number.isInteger(previous.activeTurn) && previous.activeTurn < targetTurn && Number.isFinite(previous.activeSince)
+    ? { turn: previous.activeTurn, at: previous.activeSince }
+    : null;
+  const fromPrior = Number.isInteger(previous.priorActiveTurn) && previous.priorActiveTurn < targetTurn && Number.isFinite(previous.priorActiveAt)
+    ? { turn: previous.priorActiveTurn, at: previous.priorActiveAt }
+    : null;
+  if (!fromActive) return fromPrior;
+  if (!fromPrior) return fromActive;
+  return fromActive.at >= fromPrior.at ? fromActive : fromPrior;
+}
+
 export function nextObserved(record, terminal) {
   const state = terminal.status?.state;
   if (!record.generation || !Number.isInteger(terminal.turn) || !Number.isFinite(terminal.status_ms) || !Number.isFinite(terminal.created_ms)) {
@@ -45,7 +57,13 @@ export function nextObserved(record, terminal) {
         const activeSince = Number.isFinite(previous.activeSince) ? Math.min(previous.activeSince, terminal.status_ms) : terminal.status_ms;
         return activeSince === previous.activeSince ? previous : { ...previous, activeSince };
       }
-      return { ...previous, activeTurn, activeSince: terminal.status_ms };
+      const prior = nextPriorActive(previous, activeTurn);
+      return {
+        ...previous,
+        activeTurn,
+        activeSince: terminal.status_ms,
+        ...(prior ? { priorActiveTurn: prior.turn, priorActiveAt: prior.at } : {}),
+      };
     }
     return {
       address: terminal.address,
@@ -62,6 +80,7 @@ export function nextObserved(record, terminal) {
   if (!['idle', 'done'].includes(state) || terminal.turn <= 0) return record.observed;
   if (sameTerminal && terminal.turn <= previous.turn) return previous;
   const startedAt = sameTerminal && previous.activeTurn === terminal.turn && Number.isFinite(previous.activeSince) ? previous.activeSince : undefined;
+  const prior = sameTerminal ? nextPriorActive(previous, terminal.turn) : null;
   return {
     address: terminal.address,
     created_ms: terminal.created_ms,
@@ -71,6 +90,7 @@ export function nextObserved(record, terminal) {
     previousTurn: sameTerminal ? previous.turn : (record.turn ?? 0),
     previousEndedAt: sameTerminal ? previous.endedAt : (record.requested_ms ?? null),
     ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(prior ? { priorActiveTurn: prior.turn, priorActiveAt: prior.at } : {}),
   };
 }
 
@@ -288,7 +308,9 @@ export function describeNodes(all, now = Date.now(), { seatOf = readSeat, conver
     const canCheck = isEligibleSeat(settled, terminal, { core: all.core, seat, limit: node.limit, conversation });
     const marker = inspectFileReport(slug, settled, canCheck ? terminal : null);
     node.markerProblem = marker.state === 'invalid' ? marker.reason : null;
-    node.markerUnconfirmed = marker.state === 'unconfirmed' ? { status: marker.status, reason: marker.reason } : null;
+    node.markerUnconfirmed = marker.state === 'unconfirmed'
+      ? { status: marker.status, reason: marker.reason, markerTime: marker.markerTime }
+      : null;
   }
   return {
     nodes,

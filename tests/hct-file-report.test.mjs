@@ -1005,19 +1005,103 @@ test('describeNodes matches isEligibleSeat rules and formatCheckOutput / whyLine
 
   const baseWhy = {
     slug: 'shop-web',
-    node: { reason: '次の予定が未登録', agent: 'codex', status: 'idle', waits: [], closing: { isCandidate: false, isReported: false, remaining: [], unconfirmed: [] } },
+    node: { address: 't62', created: BASE_MS, turn: 2, reason: '次の予定が未登録', agent: 'codex', status: 'idle', waits: [], closing: { isCandidate: false, isReported: false, remaining: [], unconfirmed: [] } },
     lost: null,
-    seat: { kind: 'seat', agent: 'codex', markerUnconfirmed: { status: 'report', reason: '現在のターンの開始時点を確認できない' } },
+    seat: { kind: 'seat', agent: 'codex', markerUnconfirmed: { status: 'report', markerTime: BASE_MS + 19_000, reason: '現在のターンの開始時点を確認できない' } },
     waitsKnown: true,
+    reports: [],
   };
   assert.ok(whyLines(baseWhy).some(line => line.includes('hct report <ファイル> --slug shop-web')));
-  assert.ok(whyLines({
+  const doneWhy = {
     ...baseWhy,
     slug: 'shop-api',
-    seat: { ...baseWhy.seat, markerUnconfirmed: { status: 'done', reason: '現在のターンの開始時点を確認できない' } },
-  }).some(line => line.includes('hct result shop-api で内容を確認し、完了なら hct done shop-api')));
+    seat: { ...baseWhy.seat, markerUnconfirmed: { status: 'done', markerTime: BASE_MS + 19_000, reason: '現在のターンの開始時点を確認できない' } },
+  };
+  assert.ok(whyLines(doneWhy).some(line => line.includes('hct result shop-api で内容を確認し、完了なら hct done shop-api')));
+
+  assert.equal(whyLines({
+    ...doneWhy,
+    node: { ...doneWhy.node, closing: { isCandidate: false, isReported: true, remaining: [], unconfirmed: [] } },
+    reports: [{ ref: 'issue:TSK-711', outcome: 'done', time: BASE_MS + 21_000, session: { address: 't62', created_ms: BASE_MS, turn: 2 } }],
+  }).some(line => line.includes('報告マーカー: 未確認')), true);
+
   assert.equal(whyLines({
     ...baseWhy,
     node: { ...baseWhy.node, closing: { isCandidate: false, isReported: true, remaining: [], unconfirmed: [] } },
+    reports: [{ ref: 'work:shop-web', outcome: 'done', time: BASE_MS + 21_000, session: { address: 't62', created_ms: BASE_MS, turn: 2 } }],
+  }).some(line => line.includes('報告マーカー: 未確認')), true);
+
+  assert.equal(whyLines({
+    ...doneWhy,
+    node: { ...doneWhy.node, closing: { isCandidate: false, isReported: true, remaining: [], unconfirmed: [] } },
+    reports: [{ ref: 'work:shop-api', outcome: 'done', time: BASE_MS + 18_000, session: { address: 't62', created_ms: BASE_MS, turn: 2 } }],
+  }).some(line => line.includes('報告マーカー: 未確認')), true);
+
+  assert.equal(whyLines({
+    ...doneWhy,
+    node: { ...doneWhy.node, closing: { isCandidate: false, isReported: true, remaining: [], unconfirmed: [] } },
+    reports: [{ ref: 'work:shop-api', outcome: 'done', time: BASE_MS + 21_000, session: { address: 't62', created_ms: BASE_MS, turn: 2 } }],
   }).some(line => line.includes('報告マーカー: 未確認')), false);
+});
+
+test('unconfirmed report markers and newer done markers are not suppressed by earlier hct done in collectFileReports', async () => {
+  const reportSlug = 'gap-report-keep';
+  const newerDoneSlug = 'gap-newer-done';
+  createNode(reportSlug);
+  createNode(newerDoneSlug);
+
+  writeRecord(makeRecord(reportSlug, { agent: 'agy', sessions: {}, terminal: { core: 'core-1', address: 't70', created_ms: BASE_MS } }));
+  writeShared(reportSlug, 'result.md', '途中報告の本文\n', { time: new Date(BASE_MS + 18_000) });
+  writeShared(reportSlug, MARKER_FILE, JSON.stringify({ version: 1, status: 'report', generation: GEN }), { time: new Date(BASE_MS + 19_000) });
+
+  writeRecord(makeRecord(newerDoneSlug, { agent: 'agy', sessions: {}, terminal: { core: 'core-1', address: 't71', created_ms: BASE_MS } }));
+  writeShared(newerDoneSlug, 'result.md', '新しい完了本文\n', { time: new Date(BASE_MS + 22_000) });
+  writeShared(newerDoneSlug, MARKER_FILE, JSON.stringify({ version: 1, status: 'done', generation: GEN }), { time: new Date(BASE_MS + 23_000) });
+
+  const termReport = makeTerminal(reportSlug, { address: 't70', pid: 9000, turn: 2, status_ms: BASE_MS + 25_000, status: { app: 'antigravity', state: 'idle' } });
+  const termNewer = makeTerminal(newerDoneSlug, { address: 't71', pid: 9001, turn: 2, status_ms: BASE_MS + 25_000, status: { app: 'antigravity', state: 'idle' } });
+  const collected = await collectFileReports({
+    isRunning: async () => true,
+    readAll: async () => ({ core: 'core-1', terminals: [makeParent(), termReport, termNewer] }),
+    readOne: async address => ({ core: 'core-1', terminal: [makeParent(), termReport, termNewer].find(t => t.address === address) }),
+    seatOf: slug => makeSeat({ pid: slug === reportSlug ? 9000 : 9001 }),
+    conversationFor: () => null,
+    readReports: async () => [
+      { ref: `work:${reportSlug}`, outcome: 'done', time: BASE_MS + 24_000, session: { address: 't70', created_ms: BASE_MS, turn: 2 } },
+      { ref: `work:${newerDoneSlug}`, outcome: 'done', time: BASE_MS + 21_000, session: { address: 't71', created_ms: BASE_MS, turn: 2 } },
+    ],
+    complete: async () => ({ moved: [], refused: [] }),
+  });
+  assert.ok(collected.entries.some(entry => entry.slug === reportSlug && entry.status === 'unconfirmed' && entry.markerStatus === 'report'));
+  assert.ok(collected.entries.some(entry => entry.slug === newerDoneSlug && entry.status === 'unconfirmed' && entry.markerStatus === 'done'));
+});
+
+test('skipped active turn preserves priorActiveAt only as stale lower bound and never enables auto-acceptance', () => {
+  const slug = 'gap-prior-active';
+  createNode(slug);
+  let rec = makeRecord(slug, { agent: 'agy', sessions: {}, terminal: { core: 'core-1', address: 't72', created_ms: BASE_MS } });
+
+  writeShared(slug, 'result.md', 'ターン1の古い結果\n', { time: new Date(BASE_MS + 1_000) });
+  writeShared(slug, MARKER_FILE, JSON.stringify({ version: 1, status: 'done', generation: GEN }), { time: new Date(BASE_MS + 1_500) });
+
+  const working2 = makeTerminal(slug, { address: 't72', pid: 9100, turn: 1, status_ms: BASE_MS + 2_000, status: { app: 'antigravity', state: 'working' } });
+  rec = { ...rec, observed: nextObserved(rec, working2) };
+  assert.equal(rec.observed.activeTurn, 2);
+  assert.equal(rec.observed.activeSince, BASE_MS + 2_000);
+
+  const idle3 = makeTerminal(slug, { address: 't72', pid: 9100, turn: 3, status_ms: BASE_MS + 4_000, status: { app: 'antigravity', state: 'idle' } });
+  assert.equal(turnFloor(rec, idle3), null);
+  assert.equal(inspectFileReport(slug, rec, idle3).state, 'stale');
+
+  rec = { ...rec, observed: nextObserved(rec, idle3) };
+  assert.equal(rec.observed.turn, 3);
+  assert.equal(rec.observed.startedAt, undefined);
+  assert.equal(rec.observed.priorActiveTurn, 2);
+  assert.equal(rec.observed.priorActiveAt, BASE_MS + 2_000);
+  assert.equal(turnFloor(rec, idle3), null);
+  assert.equal(inspectFileReport(slug, rec, idle3).state, 'stale');
+
+  writeShared(slug, 'result.md', 'ターン2後半か3の結果\n', { time: new Date(BASE_MS + 2_500) });
+  writeShared(slug, MARKER_FILE, JSON.stringify({ version: 1, status: 'done', generation: GEN }), { time: new Date(BASE_MS + 3_000) });
+  assert.equal(inspectFileReport(slug, rec, idle3).state, 'unconfirmed');
 });
