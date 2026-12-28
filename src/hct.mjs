@@ -5,6 +5,7 @@ import { buildBoard, filterBoard, serializeLimit, serializeLost, serializeNode, 
 import { check, inspectBeforeWait } from './check.mjs';
 import { judgeNow, known as knownFacts, markOf } from './closing.mjs';
 import { responsibleFor, serializeDependencies, slugInRef } from './dependencies.mjs';
+import { closeClosableChild } from './seat-close.mjs';
 import { HctError, notFound, usageError } from './errors.mjs';
 import { coreIsRunning, listTerminals, readAllSessions, readSessions, setLabels } from './hc.mjs';
 import { supportsLinks } from './hyperlinks.mjs';
@@ -77,7 +78,9 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
   hct why <slug> [--json]
       停止の理由、上限と解除時刻、閉じる前に残っているもの、次に使えるコマンドを表示する
   hct close <slug> [--force]
+  hct close <slug> --if-closable --parent <親slug> --address <端末ID> --created <作成時刻ms> --turn <ターン>
       終わった席を閉じる。子・まだ読んでいない結果・待ちが残っているか、確認できなければ閉じない
+      --if-closable は、利用者の明示依頼で指定した親直下の管理された子の席を安全に閉じる専用経路。依頼時に hct ls --json や hct why --json で得た端末 ID・作成時刻・ターンを固定し、ロック下で同一の席と最新の「閉じてよさそう」を確かめてから閉じる。--force とは同時に使えない
       席ではないセッションは終了しない。hct view の詳細で、確認してから閉じる
       --force は、上限やエラーで止まったもの、回答待ち、作業中のエージェントを打ち切って閉じる。子・結果・待ちの確認は省かない
   hct close --auto [--dry-run] [--json]
@@ -781,7 +784,11 @@ function whyLines({ slug, node, lost, seat, waitsKnown }) {
   const { limit } = seat ?? {};
   const isSeat = seat?.kind === 'seat';
   const isStopped = node.status !== 'working' && !node.starting;
-  const lines = [`${slug}: ${node.reason}`, `  エージェント: ${node.agent || '不明'}（${node.status ?? '報告なし'}）`];
+  const lines = [
+    `${slug}: ${node.reason}`,
+    `  端末: ${node.address}（作成 ${node.created ?? '不明'}、親 ${node.parent?.slug ?? 'なし'}、${isSeat ? '席' : '席ではない'}）`,
+    `  エージェント: ${node.agent || '不明'}（${node.status ?? '報告なし'}）`,
+  ];
   if (node.message) lines.push(`  表示: ${node.message}`);
   if (seat?.empty) lines.push(`  席: エージェントなし${seat.signal ? `（シグナル ${seat.signal}）` : seat.exit === null ? '' : `（終了コード ${seat.exit}）`}`);
   if (seat?.phase === 'releasing') lines.push('  解放の途中で中断した（空の席が残っている）');
@@ -816,11 +823,33 @@ async function explain(args) {
   print(JSON.stringify({ slug, node: found.node && serializeNode(found.node), lost: found.lost && serializeLost(found.lost) }, null, 2));
 }
 
+const NON_NEGATIVE_INT = /^\d+$/;
+
+function parseNonNegativeInt(value, flagName) {
+  if (typeof value !== 'string' || !NON_NEGATIVE_INT.test(value)) throw usageError(`${flagName} は 0 以上の整数で指定する`);
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) throw usageError(`${flagName} の値が大きすぎる`);
+  return parsed;
+}
+
 async function closeSeat(args) {
-  const { values: options, positionals } = parseMany(args, { force: flag, auto: flag, 'dry-run': flag, json: flag });
+  const { values: options, positionals } = parseMany(args, {
+    force: flag,
+    auto: flag,
+    'dry-run': flag,
+    json: flag,
+    'if-closable': flag,
+    parent: string,
+    address: string,
+    created: string,
+    turn: string,
+  });
+  const guarded = Boolean(options['if-closable']);
+  const hasPin = options.parent !== undefined || options.address !== undefined || options.created !== undefined || options.turn !== undefined;
   if (options.auto) {
     if (positionals.length > 0) throw usageError('--auto は slug と同時に使えない');
     if (options.force) throw usageError('--auto は --force と同時に使えない');
+    if (guarded || hasPin) throw usageError('--auto は --if-closable・--parent・--address・--created・--turn と同時に使えない');
     const result = await autoCloseCompleted({ dryRun: Boolean(options['dry-run']) });
     if (options.json) {
       print(JSON.stringify(result, null, 2));
@@ -857,8 +886,23 @@ async function closeSeat(args) {
   if (options['dry-run'] || options.json) throw usageError('--dry-run と --json は --auto と一緒に使う');
   if (positionals.length !== 1) throw usageError('引数は <slug>');
   const [slug] = positionals;
-  const { forgotten } = await close(slug, { force: options.force });
-  print(forgotten ? `${slug} の記録を閉じた` : `${slug} を閉じた。指示・引き継ぎ・結果は ${sharedDirectory(slug)} に残る`);
+  if (!guarded) {
+    if (hasPin) throw usageError('--parent・--address・--created・--turn は --if-closable と一緒に指定する');
+    const { forgotten } = await close(slug, { force: Boolean(options.force) });
+    print(forgotten ? `${slug} の記録を閉じた` : `${slug} を閉じた。指示・引き継ぎ・結果は ${sharedDirectory(slug)} に残る`);
+    return;
+  }
+  if (options.force) throw usageError('--if-closable と --force は同時に使えない');
+  if (!options.parent || !options.address || options.created === undefined || options.turn === undefined) {
+    throw usageError('--if-closable には --parent・--address・--created・--turn がすべて必要');
+  }
+  await closeClosableChild(slug, {
+    parent: assertSlug(options.parent),
+    address: options.address,
+    created_ms: parseNonNegativeInt(options.created, '--created'),
+    turn: parseNonNegativeInt(options.turn, '--turn'),
+  });
+  print(`${slug} を閉じた。指示・引き継ぎ・結果は ${sharedDirectory(slug)} に残る`);
 }
 
 function parseMany(args, options) {

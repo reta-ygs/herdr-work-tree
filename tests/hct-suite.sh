@@ -98,7 +98,8 @@ if [ "$#" -eq 0 ]; then
     "$TESTS/hct-time.test.mjs" "$TESTS/hct-hyperlinks.test.mjs" \
     "$TESTS/hct-seats.test.mjs" "$TESTS/hct-rex.test.mjs" "$TESTS/hct-view.test.mjs" \
     "$TESTS/hct-question.test.mjs" "$TESTS/hct-closing.test.mjs" \
-    "$TESTS/hct-auto-close.test.mjs" "$TESTS/hct-file-report.test.mjs" "$TESTS/hct-seat-links.test.mjs" \
+    "$TESTS/hct-auto-close.test.mjs" "$TESTS/hct-coord-close.test.mjs" \
+    "$TESTS/hct-file-report.test.mjs" "$TESTS/hct-seat-links.test.mjs" \
     >"$LOGS/unit" 2>&1 &
   pids=("$!")
 fi

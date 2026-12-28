@@ -10,7 +10,8 @@ import { withLock } from './lock.mjs';
 import { conversationOf, endingsFile, placeOf, readRecord, recordEnding, samePlace, withNode, writeRecord } from './nodes.mjs';
 import { describeNodes } from './observe.mjs';
 import { foregroundPids, readiness } from './resume.mjs';
-import { close, dependents, settle } from './seats.mjs';
+import { seatIn } from './seat-close.mjs';
+import { close, dependents } from './seats.mjs';
 import { clean } from './text.mjs';
 import { slugOf } from './tree.mjs';
 import { listActive, listReports } from './waits.mjs';
@@ -33,13 +34,7 @@ const DRAFT = '入力欄に書きかけの文章があるかは、hc からは�
 const pause = time => new Promise(resolve => { setTimeout(resolve, time); });
 const flatten = nodes => nodes.flatMap(node => [node, ...flatten(node.children)]);
 
-export function seatIn(stored, all, terminal) {
-  const isOpen = stored?.kind === 'seat' && stored.phase !== 'closed';
-  if (!isOpen && !terminal.labels?.['seat.launch']) return null;
-  const record = isOpen ? settle(stored, all) : null;
-  if (samePlace(record?.terminal, placeOf(all.core, terminal))) return record;
-  throw new HctError('席の記録とターミナルが合わず、席かどうかを確かめられない');
-}
+export { seatIn };
 
 function identityOf(all, terminal) {
   const { core } = all;

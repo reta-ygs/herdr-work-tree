@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -888,5 +889,29 @@ test('auto-close respects closing permission import boundaries and check JSON co
   } finally {
     if (prevState === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prevState;
+  }
+});
+
+test('close CLI enforces mutual exclusion between --auto and --if-closable options', () => {
+  const cli = path.join(import.meta.dirname, '../src/hct.mjs');
+  const cfg = path.join(work, 'cli-excl.json');
+  fs.writeFileSync(cfg, JSON.stringify({ autoCloseCompletedChildren: false }));
+  const env = { ...process.env, HCT_CONFIG: cfg, XDG_STATE_HOME: path.join(work, 'state-cli-excl') };
+  for (const args of [
+    ['close', '--auto', '--if-closable'],
+    ['close', '--auto', '--parent', 'coord'],
+    ['close', '--auto', '--address', 't2'],
+    ['close', '--auto', '--created', '1'],
+    ['close', '--auto', '--turn', '1'],
+    ['close', '--auto', '--force'],
+    ['close', '--auto', 'shop-api'],
+    ['close', 'shop-api', '--if-closable', '--dry-run'],
+    ['close', 'shop-api', '--if-closable', '--json'],
+  ]) {
+    assert.throws(
+      () => execFileSync(process.execPath, [cli, ...args], { env, stdio: 'pipe' }),
+      error => error.status === 2,
+      args.join(' '),
+    );
   }
 });
