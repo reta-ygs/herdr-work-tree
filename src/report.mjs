@@ -140,8 +140,8 @@ export function childNews({ terminals, nodes, lost }, parent, seen) {
     }
     if (stop && before.stop !== next[slug].stop) news.push({ slug, address: terminal.address, ...stop });
   }
-  for (const { slug, kind, parent: above, reason, starting } of lost) {
-    if (kind !== 'seat' || above !== parent) continue;
+  for (const { slug, kind, parent: above, reason, starting, phase } of lost) {
+    if (kind !== 'seat' || above !== parent || phase === 'released') continue;
     children += 1;
     const before = seen[slug] ?? {};
     if (starting) {
@@ -221,9 +221,13 @@ export function whyLines({ slug, node, lost, seat, waitsKnown }) {
   if (lost?.starting) return [`${slug}: 起動中。ほかの hct が席を起動している`];
   if (lost) {
     return [
-      `${slug}: 動いていない（${lost.reason ?? lost.error}）`,
+      lost.phase === 'released'
+        ? `${slug}: 完了後に解放済み（会話履歴と引き継ぎを保持）`
+        : lost.phase === 'releasing'
+          ? `${slug}: 解放の途中で中断した（会話履歴と引き継ぎを保持）`
+          : `${slug}: 動いていない（${lost.reason ?? lost.error}）`,
       ...(lost.phase === 'closing' ? [`閉じる途中。続き: ${lost.command}`] : [
-        ...(lost.command ? [`再開: ${lost.command}`] : []),
+        ...(lost.command ? [`${['released', 'releasing'].includes(lost.phase) ? '復元' : '再開'}: ${lost.command}`] : []),
         `不要なら: hct close ${slug}`,
       ]),
     ];
@@ -238,6 +242,7 @@ export function whyLines({ slug, node, lost, seat, waitsKnown }) {
   ];
   if (node.message) lines.push(`  表示: ${node.message}`);
   if (seat?.empty) lines.push(`  席: エージェントなし${seat.signal ? `（シグナル ${seat.signal}）` : seat.exit === null ? '' : `（終了コード ${seat.exit}）`}`);
+  if (seat?.phase === 'releasing') lines.push('  解放の途中で中断した（空の席が残っている）');
   if (seat?.swapping) lines.push(`  差し替えの途中。続き: ${seat.swapping}`);
   if (seat?.session) lines.push(`  会話: ${seat.session}`);
   if (limit) lines.push(`  上限: ${clean(limitName(limit))} ${limit.lifted ? `解除済み（${limit.evidence === 'reset' ? '解除時刻を過ぎた' : 'ほかの会話で使えている'}）` : limitText(limit)}`);

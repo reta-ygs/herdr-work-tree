@@ -75,6 +75,16 @@ in
         description = "Enforce maxAgents in addition to the working and memory limits.";
       };
       recordMemoryRefusals = lib.mkEnableOption "recording the time and reason of starts refused for lack of memory";
+      autoCloseCompletedChildren = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Release idle processes of newly created hct-managed child seats after explicit completion and result collection, keeping history and handoff for explicit restore.";
+      };
+      autoCloseIdleSeconds = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 300;
+        description = "Minimum continuous idle seconds before an eligible completed child seat can be auto-released.";
+      };
       maxAgents = lib.mkOption {
         type = lib.types.ints.positive;
         default = 8;

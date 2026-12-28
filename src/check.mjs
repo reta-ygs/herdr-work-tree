@@ -1,3 +1,4 @@
+import { autoCloseCompleted } from './auto-close.mjs';
 import {
   chooseEnding, judgeCommit, judgeOwnReview, judgePullRequest, judgeRelease, judgeReleasePullRequest, judgeRun, lastReview, millis, newTags, tagCommit, tagRuns, tagTime,
 } from './endings.mjs';
@@ -240,9 +241,9 @@ async function checkGitHub({ began, before, checks, watched, pending, report, sc
   }
 }
 
-export async function check({ scheduled = false, run, now = Date.now, send = deliver, restore = revive, collect = collectFileReports, startedAt = now() } = {}) {
+export async function check({ scheduled = false, run, now = Date.now, send = deliver, restore = revive, collect = collectFileReports, autoClose = autoCloseCompleted, list = listPending, startedAt = now() } = {}) {
   const began = now();
-  const pending = await listPending();
+  const pending = await list();
   const before = readChecks();
   const report = { checked: 0, triggered: [], unresolved: [], resumed: [], restored: [], error: null };
   const watched = pending.filter(wait => wait.state === 'waiting').map(wait => ({ wait, target: githubTarget(wait) })).filter(({ target }) => target);
@@ -300,6 +301,9 @@ export async function check({ scheduled = false, run, now = Date.now, send = del
     checks.resumes = Object.fromEntries(report.resumed.filter(({ state }) => state === 'pending').map(({ id, reason }) => [id, { reason, ...retries.get(id) }]));
     save();
   }
+  const closed = await autoClose({ now }).catch(() => ({ released: [] }));
+  const released = (closed?.released ?? []).map(({ slug }) => slug);
+  if (released.length > 0) report.released = released;
   return report;
 }
 
@@ -322,6 +326,7 @@ function deliveryCategory(reason) {
 
 export function formatCheckOutput(report, { scheduled = false } = {}) {
   const sent = report.resumed.filter(({ state }) => state === 'sent').length;
+  const released = report.released ?? [];
   const reports = report.reports ?? [];
   const reportOnly = reports.filter(({ status }) => status === 'report').length;
   const reportDone = reports.filter(({ done }) => done === 'done').length;
@@ -332,12 +337,13 @@ export function formatCheckOutput(report, { scheduled = false } = {}) {
     `確認できない ${report.unresolved.length}件`,
     `再開の指示 ${sent}件`,
     ...(report.restored.length > 0 ? [`席の作り直し ${report.restored.length}件`] : []),
+    ...(released.length > 0 ? [`解放 ${released.length}件`] : []),
     ...(reportOnly > 0 ? [`結果の報告 ${reportOnly}件`] : []),
     ...(reportDone > 0 ? [`作業完了 ${reportDone}件`] : []),
     ...(reportPending > 0 ? [`結果処理の保留 ${reportPending}件`] : []),
   ].join(' ・ ');
   if (scheduled) {
-    if (report.triggered.length + report.unresolved.length + report.resumed.length + report.restored.length + reports.length === 0 && !report.error) {
+    if (report.triggered.length + report.unresolved.length + report.resumed.length + report.restored.length + released.length + reports.length === 0 && !report.error) {
       return '';
     }
     const failures = new Map();
@@ -368,6 +374,7 @@ export function formatCheckOutput(report, { scheduled = false } = {}) {
     ...report.triggered.map(({ id, outcome, note }) => `  再開できる: ${clean(id)}（${note ?? outcome}）`),
     ...report.unresolved.map(({ id, reason }) => `  確認できない: ${clean(id)}（${reason}）`),
     ...report.restored.map(slug => `  席を作り直した: ${slug}`),
+    ...released.map(slug => `  完了後に解放した: ${slug}（復元: hct up --restore ${slug}）`),
     ...report.resumed.map(({ id, state, reason }) => `  ${RESUMES[state]}: ${clean(id)}${reason ? `（${reason}）` : ''}`),
     ...reportLines,
     '',

@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { AGENTS, DEFAULT_AGENTS } from './agents.mjs';
+import { autoCloseCompleted } from './auto-close.mjs';
 import { buildBoard, filterBoard, serializeLimit, serializeLost, serializeNode, serializeWait, settleClosable } from './board.mjs';
 import { check, formatCheckOutput, inspectBeforeWait } from './check.mjs';
 import { judgeNow, known as knownFacts, markOf } from './closing.mjs';
@@ -52,7 +53,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       設定の coordinatorName で hc の端末名を変えられる（既定は coord）。新規起動と端末の作り直し・復元で反映し、hct のコマンドでは引き続き coord を使う
   hct up --restore [<slug>...] [--force]
       同じ slug・親・リンクで親から順に作り直し、会話を再開できないときは引き継ぎで新しく始める。基準を超える分は起動しない
-      slug を省くと、再起動などで失われた席をすべて作り直す。hc kill や終了で止まった席と、最後の起動の結果が分からない席は slug で指定する
+      slug を省くと、再起動などで失われた席をすべて作り直す。hc kill や終了、完了後の解放で止まった席と、最後の起動の結果が分からない席は slug で指定する
   hct run <slug> [--agent <${AGENTS.join('|')}>] --cwd <フォルダー> --brief <ファイル>
           [--title <題名>] [--model <モデル>] [--parent <slug>] [--subject <参照>] [--force] [--url <URL>]...
       席を作り、指示（brief）を渡してエージェントを起動する。親の既定は実行したセッション
@@ -81,6 +82,10 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       --if-closable は、利用者の明示依頼で指定した親直下の管理された子の席を安全に閉じる専用経路。依頼時に hct ls --json や hct why --json で得た端末 ID・作成時刻・ターンを固定し、ロック下で同一の席と最新の「閉じてよさそう」を確かめてから閉じる。--force とは同時に使えない
       席ではないセッションは終了しない。hct view の詳細で、確認してから閉じる
       --force は、上限やエラーで止まったもの、回答待ち、作業中のエージェントを打ち切って閉じる。子・結果・待ちの確認は省かない
+  hct close --auto [--dry-run] [--json]
+      設定 autoCloseCompletedChildren を有効化した後に新規作成した子席のうち、明示的な完了・最新結果の回収・引き継ぎと復元可能性・アイドル継続・残作業なしを確認できた席のプロセスだけを解放する
+      会話履歴・作業場所・結果・引き継ぎは残し、必要時は hct up --restore <slug> で明示的に復元できる。--force は使えない
+      --dry-run は何も終了せずに候補と除外理由を表示する
   hct role [--hook]
       このセッションの役割と、子と待ちの現在の状況を短く表示する。会話の圧縮後や再開時に、フックが自動で実行する
       コーディネーターの席では、handoff.md の場所と最後に書いた時刻も表示する
@@ -136,6 +141,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       席の共有フォルダーに書かれた result.md と report.json も確認し、完了マーカー（"status":"done"）の作業完了を記録する
       --resume 付きで終わった待ちの指示も、宛先のエージェントが待機中なら送る
       宛先の席が再起動で失われていれば、起動の基準の範囲で、待ちを登録したときの会話のまま 1 席ずつ作り直してから送る
+      設定 autoCloseCompletedChildren が有効なら、条件を満たした完了済みの子席のプロセスも解放する
 
 リンクの指定:
   --url        関連先の https:// URL（PR・Linear Issue・プロジェクト・Slack チャンネルやスレッドなど。繰り返し指定可）
@@ -707,16 +713,59 @@ function parseNonNegativeInt(value, flagName) {
 }
 
 async function closeSeat(args) {
-  const { options, positionals: [slug] } = parse(args, {
+  const { values: options, positionals } = parseMany(args, {
     force: flag,
+    auto: flag,
+    'dry-run': flag,
+    json: flag,
     'if-closable': flag,
     parent: string,
     address: string,
     created: string,
     turn: string,
-  }, ['slug']);
+  });
   const guarded = Boolean(options['if-closable']);
   const hasPin = options.parent !== undefined || options.address !== undefined || options.created !== undefined || options.turn !== undefined;
+  if (options.auto) {
+    if (positionals.length > 0) throw usageError('--auto は slug と同時に使えない');
+    if (options.force) throw usageError('--auto は --force と同時に使えない');
+    if (guarded || hasPin) throw usageError('--auto は --if-closable・--parent・--address・--created・--turn と同時に使えない');
+    const result = await autoCloseCompleted({ dryRun: Boolean(options['dry-run']) });
+    if (options.json) {
+      print(JSON.stringify(result, null, 2));
+      return;
+    }
+    if (!result.enabled) {
+      print(result.error ? `自動解放を実行できない: ${result.error}` : '自動解放は無効（設定 autoCloseCompletedChildren が false）');
+      return;
+    }
+    if (result.error) throw new HctError(result.error);
+    if (result.busy) {
+      print('ほかの自動解放が実行中のため見送った');
+      return;
+    }
+    if (options['dry-run']) {
+      print(`解放候補: ${result.candidates.length}件 ・ 見送り: ${result.skipped.length}件`);
+      for (const { slug, agent, restoreMode, restoreCommand } of result.candidates) {
+        print(`  候補: ${slug}（${agent}、復元方式: ${restoreMode === 'resume' ? '同じ会話を再開' : '引き継ぎから新しい会話'}、復元: ${restoreCommand}）`);
+      }
+      for (const { slug, reasons } of result.skipped) {
+        print(`  見送り: ${slug}（${reasons.join('、')}）`);
+      }
+      return;
+    }
+    print(`解放: ${result.released.length}件 ・ 見送り: ${result.skipped.length}件`);
+    for (const { slug, restoreCommand } of result.released) {
+      print(`  解放した: ${slug}（復元: ${restoreCommand}）`);
+    }
+    for (const { slug, reasons } of result.skipped) {
+      print(`  見送り: ${slug}（${reasons.join('、')}）`);
+    }
+    return;
+  }
+  if (options['dry-run'] || options.json) throw usageError('--dry-run と --json は --auto と一緒に使う');
+  if (positionals.length !== 1) throw usageError('引数は <slug>');
+  const [slug] = positionals;
   if (!guarded) {
     if (hasPin) throw usageError('--parent・--address・--created・--turn は --if-closable と一緒に指定する');
     const { forgotten } = await close(slug, { force: Boolean(options.force) });

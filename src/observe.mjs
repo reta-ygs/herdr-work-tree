@@ -125,14 +125,14 @@ async function remember(terminal, core) {
   };
   const isForeign = record => record?.kind === 'seat' && record.phase !== 'closed' && !samePlace(record.terminal, placeOf(core, terminal));
   const before = read();
-  if (isForeign(before) || before?.phase === 'closing') return;
+  if (isForeign(before) || ['closing', 'releasing'].includes(before?.phase)) return;
   const usable = record => (record?.phase === 'closed' ? null : record);
   if (isSame(refreshed(usable(before), terminal, core), readRecord(slug))) return;
   await withNode(slug, async () => {
     const { core: owner, terminal: latest } = await readSession(terminal.address);
     if (owner !== core || latest.state !== 'live' || latest.created_ms !== terminal.created_ms || slugOf(latest) !== slug) return;
     const current = read();
-    if (isForeign(current) || current?.phase === 'closing') return;
+    if (isForeign(current) || ['closing', 'releasing'].includes(current?.phase)) return;
     const next = refreshed(usable(current), latest, core);
     if (current?.kind === 'seat' && current.phase === 'closed') archiveNode(slug);
     writeRecord(next);
@@ -168,6 +168,8 @@ function endedBefore(record, { finished_ms: finished }) {
 }
 
 function whyGone(record, { core, terminals }) {
+  if (record.phase === 'released') return { reason: '完了後に解放', restarted: false };
+  if (record.phase === 'releasing') return { reason: '解放の途中で中断', restarted: false };
   const last = record.terminal ?? record.previous.at(-1) ?? null;
   const gone = terminals.filter(terminal => terminal.state !== 'live');
   const launched = !record.terminal && record.launch ? gone.find(terminal => terminal.labels?.['seat.launch'] === record.launch) : null;
@@ -182,7 +184,7 @@ function whyGone(record, { core, terminals }) {
   return { reason: ended.signal ? `シグナル ${ended.signal}` : '終了', restarted: false };
 }
 
-export const isAutomatic = ({ kind, restarted, phase }) => kind === 'seat' && Boolean(restarted) && phase !== 'closing';
+export const isAutomatic = ({ kind, restarted, phase }) => kind === 'seat' && Boolean(restarted) && !['closing', 'releasing', 'released'].includes(phase);
 
 export function findLost(all, records = listRecords()) {
   return records.flatMap(({ slug, record, error }) => {
@@ -292,7 +294,7 @@ export function describeNodes(all, now = Date.now(), { seatOf = readSeat, conver
     nodes,
     limits: summarizeLimits(limits),
     lost,
-    open: records.flatMap(({ slug, record }) => (record?.kind === 'seat' && record.phase !== 'closed' ? [{ slug, parent: record.labels['tree.parent'] ?? null }] : [])),
+    open: records.flatMap(({ slug, record }) => (record?.kind === 'seat' && !['closed', 'released'].includes(record.phase) ? [{ slug, parent: record.labels['tree.parent'] ?? null }] : [])),
     unreadable: records.filter(({ error }) => error).map(({ slug }) => slug),
   };
 }
