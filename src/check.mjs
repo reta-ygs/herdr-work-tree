@@ -47,9 +47,10 @@ async function inspect(target, answer, { github, loadComments, now, baseline, pr
       if (registering && pr.state !== 'OPEN') return { ...judgePullRequestComments(pr, { comments: [], reviews: [], reviewComments: [] }, viewer, baseline, target.comments), facts };
       const fetched = await loadComments(target);
       if (fetched.error) return fetched;
+      const current = fetched.value.pr ? { ...pr, ...fetched.value.pr } : pr;
       return {
-        ...judgePullRequestComments(pr, fetched.value, viewer, baseline, target.comments),
-        facts: { pr_state: pr.state === 'OPEN' ? 'open' : undefined, ...commentBaseline(fetched.value), head_sha: pr.headRefOid },
+        ...judgePullRequestComments(current, fetched.value, viewer, baseline, target.comments),
+        facts: { pr_state: current.state === 'OPEN' ? 'open' : undefined, ...commentBaseline(fetched.value), head_sha: pr.headRefOid },
       };
     }
     if (target.kind === 'pr') return { ...judgePullRequest(pr, viewer, baseline), facts };

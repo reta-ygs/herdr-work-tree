@@ -1001,3 +1001,59 @@ test('normalizeWaitArgs preserves option values named --comments and ci-actor ac
   assert.equal(chooseEnding(judgePullRequestComments(pr(), commentData({ comments: [emuCi] }), 'me', baseline(), { from: 'human', ci_actors: ['acme_ci'] }).endings, baseline()).chosen, null);
   assert.equal(chooseEnding(judgePullRequestComments(pr(), commentData({ comments: [emuCi] }), 'me', baseline(), { from: 'ci', ci_actors: ['acme_ci'] }).endings, baseline()).chosen.payload.author, 'acme_ci');
 });
+
+test('a pull request merged or closed between ask and prComments records merged or closed instead of a later comment', async () => {
+  const human = register('pr', 'acme/shop#1', { comments: 'human' });
+  const ci = register('pr', 'acme/shop#1', { comments: 'ci' });
+  const entries = [human, ci].map(wait => ({ wait, target: githubTarget(wait), previous: {} }));
+  const runScenario = async ({ prInComments, comments = [], failComments = false }) => {
+    const run = async (_, __, { input }) => {
+      const { query } = JSON.parse(input);
+      if (query.includes('reviewThreads')) {
+        if (failComments) return reply('', 1, 'gh: HTTP 502');
+        return reply({
+          data: {
+            rateLimit: { remaining: 4000, resetAt: at(70) },
+            r0: {
+              pullRequest: {
+                ...prInComments,
+                comments: { nodes: comments, pageInfo: { hasPreviousPage: false } },
+                reviews: { nodes: [], pageInfo: { hasPreviousPage: false } },
+                reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } },
+              },
+            },
+          },
+        });
+      }
+      return reply({ data: { viewer: { login: 'me' }, r0: { pullRequest: pr() } } });
+    };
+    const results = new Map();
+    await examine(entries, createGitHub({ run, now: () => NOW }), NOW, (wait, result, base) => {
+      results.set(wait.wait_id, result.error ? result : chooseEnding(result.endings, base).chosen);
+    });
+    return { results, run };
+  };
+
+  const postMergeComment = issueComment(6, { author: { __typename: 'User', login: 'bob' } });
+  const postMergeCi = issueComment(6, { author: { __typename: 'Bot', login: 'github-actions' } });
+  const { results: mergedRace } = await runScenario({ prInComments: merged(5), comments: [postMergeComment, postMergeCi] });
+  assert.equal(mergedRace.get(human.wait_id).outcome, 'merged');
+  assert.equal(mergedRace.get(ci.wait_id).outcome, 'merged');
+
+  const { results: closedRace } = await runScenario({ prInComments: { state: 'CLOSED', closedAt: at(5), mergedAt: null, mergeCommit: null }, comments: [postMergeComment] });
+  assert.equal(closedRace.get(human.wait_id).outcome, 'closed');
+  assert.equal(closedRace.get(ci.wait_id).outcome, 'closed');
+
+  const preMergeComment = issueComment(4, { author: { __typename: 'User', login: 'bob' } });
+  const { results: commentBeforeMerge } = await runScenario({ prInComments: merged(5), comments: [preMergeComment] });
+  assert.equal(commentBeforeMerge.get(human.wait_id).outcome, 'commented');
+  assert.equal(commentBeforeMerge.get(ci.wait_id).outcome, 'merged');
+
+  const { results: failed } = await runScenario({ prInComments: merged(5), comments: [postMergeComment], failComments: true });
+  assert.ok(failed.get(human.wait_id).error);
+  assert.ok(failed.get(ci.wait_id).error);
+
+  const { run: regRaceRun } = await runScenario({ prInComments: merged(-5), comments: [] });
+  const regEnded = await inspectBeforeWait(register('pr', 'acme/shop#1', { comments: 'human' }), { run: regRaceRun, now: () => NOW });
+  assert.deepEqual([regEnded.status, regEnded.ending.outcome], ['ended', 'merged']);
+});

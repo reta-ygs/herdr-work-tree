@@ -8,6 +8,7 @@ const LOW_BUDGET = 100;
 const PAGE_INFO = 'pageInfo { hasNextPage endCursor }';
 const BACK_PAGE_INFO = 'pageInfo { hasPreviousPage startCursor }';
 const ACTOR = 'author { __typename login }';
+const PR_STATE = 'state mergedAt closedAt mergeCommit { oid }';
 const ISSUE_COMMENTS = `${BACK_PAGE_INFO} nodes { databaseId url createdAt ${ACTOR} }`;
 const ALL_REVIEWS = `${BACK_PAGE_INFO} nodes { databaseId url state submittedAt createdAt body ${ACTOR} }`;
 const REVIEW_COMMENTS = `${BACK_PAGE_INFO} nodes { databaseId url createdAt state pullRequestReview { state submittedAt } ${ACTOR} }`;
@@ -238,6 +239,7 @@ export function createGitHub({ run = runCommand, now = Date.now, deadline = Infi
         rateLimit { remaining resetAt }
         r0: repository(owner: $o, name: $n) {
           pullRequest(number: $p) {
+            ${PR_STATE}
             comments(last: 100) { ${ISSUE_COMMENTS} }
             reviews(last: 100) { ${ALL_REVIEWS} }
             reviewThreads(first: 100) { ${REVIEW_THREADS} }
@@ -251,6 +253,10 @@ export function createGitHub({ run = runCommand, now = Date.now, deadline = Infi
     if (initial.errors.length > 0 || !found || !Array.isArray(found.comments?.nodes) || !Array.isArray(found.reviews?.nodes) || !Array.isArray(found.reviewThreads?.nodes)) {
       return failure('GitHub の応答を読み取れない');
     }
+    const readPrState = pull => (typeof pull?.state === 'string'
+      ? { state: pull.state, mergedAt: pull.mergedAt ?? null, closedAt: pull.closedAt ?? null, mergeCommit: pull.mergeCommit ?? null }
+      : null);
+    let prState = readPrState(found);
 
     const comments = [...found.comments.nodes];
     let commentsPage = found.comments.pageInfo;
@@ -261,14 +267,16 @@ export function createGitHub({ run = runCommand, now = Date.now, deadline = Infi
         query: `query($o: String!, $n: String!, $p: Int!, $c: String!) {
           rateLimit { remaining resetAt }
           r0: repository(owner: $o, name: $n) {
-            pullRequest(number: $p) { comments(last: 100, before: $c) { ${ISSUE_COMMENTS} } }
+            pullRequest(number: $p) { ${PR_STATE} comments(last: 100, before: $c) { ${ISSUE_COMMENTS} } }
           }
         }`,
         variables: { o: target.owner, n: target.name, p: target.pr, c: commentsPage.startCursor },
       });
       if (next.error) return { error: next.error };
-      const part = next.data.r0?.pullRequest?.comments;
+      const pull = next.data.r0?.pullRequest;
+      const part = pull?.comments;
       if (next.errors.length > 0 || !Array.isArray(part?.nodes)) return failure('GitHub の応答を読み取れない');
+      prState = readPrState(pull) ?? prState;
       comments.unshift(...part.nodes);
       commentsBatch = part.nodes;
       commentsPage = part.pageInfo;
@@ -282,14 +290,16 @@ export function createGitHub({ run = runCommand, now = Date.now, deadline = Infi
         query: `query($o: String!, $n: String!, $p: Int!, $c: String!) {
           rateLimit { remaining resetAt }
           r0: repository(owner: $o, name: $n) {
-            pullRequest(number: $p) { reviews(last: 100, before: $c) { ${ALL_REVIEWS} } }
+            pullRequest(number: $p) { ${PR_STATE} reviews(last: 100, before: $c) { ${ALL_REVIEWS} } }
           }
         }`,
         variables: { o: target.owner, n: target.name, p: target.pr, c: reviewsPage.startCursor },
       });
       if (next.error) return { error: next.error };
-      const part = next.data.r0?.pullRequest?.reviews;
+      const pull = next.data.r0?.pullRequest;
+      const part = pull?.reviews;
       if (next.errors.length > 0 || !Array.isArray(part?.nodes)) return failure('GitHub の応答を読み取れない');
+      prState = readPrState(pull) ?? prState;
       reviews.unshift(...part.nodes);
       reviewsPage = part.pageInfo;
     }
@@ -302,14 +312,16 @@ export function createGitHub({ run = runCommand, now = Date.now, deadline = Infi
         query: `query($o: String!, $n: String!, $p: Int!, $c: String!) {
           rateLimit { remaining resetAt }
           r0: repository(owner: $o, name: $n) {
-            pullRequest(number: $p) { reviewThreads(first: 100, after: $c) { ${REVIEW_THREADS} } }
+            pullRequest(number: $p) { ${PR_STATE} reviewThreads(first: 100, after: $c) { ${REVIEW_THREADS} } }
           }
         }`,
         variables: { o: target.owner, n: target.name, p: target.pr, c: threadsPage.endCursor },
       });
       if (next.error) return { error: next.error };
-      const part = next.data.r0?.pullRequest?.reviewThreads;
+      const pull = next.data.r0?.pullRequest;
+      const part = pull?.reviewThreads;
       if (next.errors.length > 0 || !Array.isArray(part?.nodes)) return failure('GitHub の応答を読み取れない');
+      prState = readPrState(pull) ?? prState;
       threads.push(...part.nodes);
       threadsPage = part.pageInfo;
     }
@@ -338,7 +350,7 @@ export function createGitHub({ run = runCommand, now = Date.now, deadline = Infi
       reviewComments.push(...items);
     }
 
-    return { value: { comments, reviews, reviewComments } };
+    return { value: { pr: prState, comments, reviews, reviewComments } };
   };
 
   return {
