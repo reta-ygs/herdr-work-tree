@@ -74,7 +74,11 @@ async function readIdentity({ address, created_ms: created }) {
 export { compareIdentity, compareJobs };
 
 export function compareItems(before, after) {
-  const list = ({ remaining, unconfirmed }) => [...remaining, ...unconfirmed.map(({ text }) => ({ text: `確認できない: ${text}` }))];
+  const list = ({ remaining, unconfirmed, notices = [] }) => [
+    ...remaining,
+    ...notices.map(({ text }) => ({ text: `注意: ${text}` })),
+    ...unconfirmed.map(({ text }) => ({ text: `確認できない: ${text}` })),
+  ];
   const missingFrom = (others, items) => items.filter(({ id, text }) => !others.some(other => other.id === id && other.text === text)).map(({ text }) => text);
   const [shown, found] = [list(before), list(after)];
   const added = missingFrom(shown, found);
@@ -100,7 +104,8 @@ async function look(place, factsOf) {
   if (current.refusal) return { refusal: current.refusal, isGone: current.isGone };
   const seats = describeNodes(all);
   const facts = factsOf(terminals);
-  const node = flatten(buildBoard({ terminals, waits, facts, seats }).roots).find(({ address }) => address === place.address);
+  const board = buildBoard({ terminals, waits, facts, seats });
+  const node = flatten(board.roots).find(({ address }) => address === place.address);
   if (!isClosable(node)) return { refusal: node && STATES[node.status] ? `エージェントが${STATES[node.status]}` : 'この画面から閉じられるセッションではない' };
   const dying = dyingWith(all, place.address);
   if (dying.length > 0) return { refusal: `一緒に終了する子が動いている: ${dying.join('、')}` };
@@ -108,7 +113,7 @@ async function look(place, factsOf) {
   const folder = await inspectNow(node, cwd);
   const sharers = findSharers(place.address, cwd, terminals, places);
   const jobs = jobsIn(current.terminal);
-  return { identity: current.identity, node, jobs, fact: facts.get(place.address), closing: judge(node, { waits, reports, terminals, seats: seats.open, unreadable: seats.unreadable, folder, jobs, sharers }) };
+  return { identity: current.identity, node, jobs, fact: facts.get(place.address), closing: judge(node, { waits, reports, terminals, seats: seats.open, unreadable: seats.unreadable, folder, jobs, sharers, dependencies: board.dependencies }) };
 }
 
 const isFolder = cwd => Boolean(fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory());
@@ -138,8 +143,14 @@ export async function prepareEnding({ node, name }, factsOf) {
 const listed = (title, items) => (items.length > 0 ? [`${title}:`, ...items.map(({ text }) => `・${text}`)] : []);
 
 export function endingText({ identity, closing, jobs, resume }) {
+  const notices = closing.notices ?? [];
   return [
-    ...(closing.isCandidate ? [`閉じてよい理由: ${closing.reason}`] : [...listed('残っているもの', closing.remaining), ...listed('確認できないもの', closing.unconfirmed)]),
+    ...(closing.isCandidate
+      ? [
+        `閉じてよい理由: ${notices.length > 0 ? `${closing.basis}。この席の未処理作業はない` : closing.reason}`,
+        ...listed('共有フォルダーの注意（閉じてもフォルダーと変更は消さない）', notices),
+      ]
+      : [...listed('残っているもの', closing.remaining), ...listed('確認できないもの', closing.unconfirmed)]),
     `終了するもの: エージェント（${identity.app}）と、そのターミナル ${identity.address}。${identity.isSeat ? '席も閉じる。' : ''}フォルダー・ブランチ・会話の記録は消さない`,
     ...(jobs?.length > 0 ? [`一緒に終わることがあるもの: このセッションが動かしているプロセス（${jobsText(jobs)}）`] : []),
     ...(resume.caution ? [`続ける前に: ${resume.caution}`] : []),
@@ -149,8 +160,12 @@ export function endingText({ identity, closing, jobs, resume }) {
 
 export function endingPrompt(plan, live) {
   const { name, title, identity, closing, resume } = plan;
+  const notices = closing.notices ?? [];
   const text = endingText(plan);
   const counts = [[closing.remaining, '残っているもの'], [closing.unconfirmed, '確認できないもの']].filter(([list]) => list.length > 0).map(([list, label]) => `${label} ${list.length}件`);
+  const summary = closing.isCandidate
+    ? notices.length > 0 ? `この席の未処理作業はない（共有フォルダーの注意 ${notices.length}件、下に表示）` : '残っているものはない'
+    : `${counts.join('、')}（下に表示）`;
   return {
     title: 'セッションを閉じる',
     fixed: true,
@@ -159,7 +174,7 @@ export function endingPrompt(plan, live) {
     whole: () => text,
     about: () => [
       ['対象', `${title && title !== name ? `${title}  ` : ''}${name}（${identity.address}）`, 2],
-      ['確かめた結果', closing.isCandidate ? '残っているものはない' : `${counts.join('、')}（下に表示）`, 2],
+      ['確かめた結果', summary, 2],
       ...(resume.caution ? [['注意', resume.caution, 2]] : []),
       ...(resume.command ? [] : [['注意', `閉じると、再開のコマンドを案内できない（${resume.reason}）`, 2]]),
     ],

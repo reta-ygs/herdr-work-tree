@@ -174,7 +174,7 @@ function complete(entry, now) {
   const times = items.filter(({ tier }) => tier === first.tier).map(({ since }) => instant(since)).filter(time => time !== null);
   return {
     ...whole,
-    ...(isClosable ? { reason: node.closing.basis, more: 0 } : describe(whole, now)),
+    ...(isClosable ? { reason: `${node.closing.basis}${node.closing.notices?.length > 0 ? '（共有フォルダーに注意あり）' : ''}`, more: 0 } : describe(whole, now)),
     due: isDue ? instant(first.wait.due) : null,
     since: isDue ? null : times.length > 0 && whole.group !== 'running' ? Math.min(...times) : instant(node?.since),
   };

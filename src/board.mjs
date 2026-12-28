@@ -423,7 +423,13 @@ export function serializeWait(wait) {
   return plain;
 }
 
-const serializeClosing = ({ isCandidate, isReported, basis }) => ({ candidate: isCandidate, reported: isReported, basis: basis || null });
+const serializeClosing = ({ isCandidate, isAutoClosable = isCandidate, isReported, basis, notices = [] }) => ({
+  candidate: isCandidate,
+  auto_closable: isAutoClosable,
+  reported: isReported,
+  basis: basis || null,
+  notices: notices.map(({ key, text }) => ({ key, text })),
+});
 
 export function serializeNode(node) {
   return {

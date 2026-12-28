@@ -19,10 +19,20 @@ const INSPECT_LIMIT_MS = 10_000;
 const ENDED = { MERGED: 'マージ済み', CLOSED: 'クローズ済み' };
 const LOOKING = ['pending', 'unchecked'];
 const BUSY_STATES = { working: '作業中', blocked: '許可か質問への回答待ち', error: 'エラーで停止中' };
+const SHARED_FOLDER_KEYS = new Set(['changes', 'unpushed', 'left', 'stash']);
 
 export const isIdleAgent = node => Boolean(node?.agent) && ['idle', 'done'].includes(node.status);
 export const isCoordinator = node => node?.role === 'coordinator' || node?.slug === 'coord';
 export const isClosable = (node, self = process.env.HC_TERMINAL_ID) => isIdleAgent(node) && !isCoordinator(node) && node.address !== self;
+const isManagedChildSeat = node => Boolean(
+  node?.managed
+  && !isCoordinator(node)
+  && node.seat?.kind === 'seat'
+  && node.seat.phase === 'running'
+  && !node.seat.empty
+  && !node.seat.markerProblem
+  && node.parent?.slug,
+);
 
 export function compareIdentity(before, after) {
   const differs = (...names) => names.some(name => before[name] !== after[name]);
@@ -154,8 +164,8 @@ function folderItems(folder, sharers, isWanted) {
     remaining: [
       ...(changes > 0 && !hasFilters ? [{ key: 'changes', text: `コミットしていない変更が ${changes}件${shared}` }] : []),
       ...(unpushed > 0 ? [{ key: 'unpushed', text: `push していないコミットが ${unpushed}件${shared}` }] : []),
-      ...(leftBehind?.count > 0 ? [{ key: 'left', text: `切り替える前のブランチなどに、push していないコミットが ${leftBehind.count}件（${named(leftBehind.names.map(clean))}）` }] : []),
-      ...(stashes > 0 ? [{ key: 'stash', text: `git stash に退避した変更が ${stashes}件` }] : []),
+      ...(leftBehind?.count > 0 ? [{ key: 'left', text: `切り替える前のブランチなどに、push していないコミットが ${leftBehind.count}件（${named(leftBehind.names.map(clean))}）${shared}` }] : []),
+      ...(stashes > 0 ? [{ key: 'stash', text: `git stash に退避した変更が ${stashes}件${shared}` }] : []),
       ...(isInterrupted ? [{ key: 'operation', text: '途中の git 操作（rebase・merge など）' }] : []),
     ],
     unconfirmed: [
@@ -169,7 +179,7 @@ function folderItems(folder, sharers, isWanted) {
 
 export const jobsText = jobs => named([...Map.groupBy(jobs, ({ name }) => name)].map(([name, list]) => (list.length > 1 ? `${name} ${list.length}個` : name)));
 
-export function judge(node, { waits, reports = null, terminals, seats = [], unreadable = [], folder, jobs, sharers = [], isWanted = false }) {
+export function judge(node, { waits, reports = null, terminals, seats = [], unreadable = [], folder, jobs, sharers = [], dependencies = null, isWanted = false }) {
   const remaining = [];
   const unconfirmed = [];
   const { basis, doubt, isReported = false } = finishOf(node, { reports, folder, sharers });
@@ -201,13 +211,41 @@ export function judge(node, { waits, reports = null, terminals, seats = [], unre
   if (!basis) unconfirmed.push({ key: 'finish', text: `作業が終わったか（${doubt}）` });
 
   const left = folderItems(folder, sharers, needsFolder || isWanted);
-  remaining.push(...left.remaining);
+  const jobRemaining = jobs?.length > 0 ? [{ key: 'jobs', text: `動いているプロセスが ${jobs.length}件: ${jobsText(jobs)}` }] : [];
+  const jobUnconfirmed = !jobs && folder ? [{ key: 'jobs', text: '動いているプロセス（確認できない）' }] : [];
+  const hasDependency = Boolean(
+    dependencies && (
+      dependencies.unknown
+      || dependencies.edges?.some(({ from, to }) => from.node?.address === node.address || to.node?.address === node.address)
+    ),
+  );
+  const canSeparateShared = isIdleAgent(node)
+    && isManagedChildSeat(node)
+    && isReported
+    && Boolean(basis)
+    && sharers.length > 0
+    && folder?.status === 'known'
+    && !folder.isInterrupted
+    && !hasDependency
+    && remaining.length === 0
+    && unconfirmed.length === 0
+    && jobRemaining.length === 0
+    && jobUnconfirmed.length === 0
+    && left.unconfirmed.length === 0
+    && left.remaining.length > 0
+    && left.remaining.every(({ key }) => SHARED_FOLDER_KEYS.has(key));
+  const notices = canSeparateShared ? left.remaining : [];
+  if (!canSeparateShared) remaining.push(...left.remaining);
   unconfirmed.push(...left.unconfirmed);
-  if (jobs?.length > 0) remaining.push({ key: 'jobs', text: `動いているプロセスが ${jobs.length}件: ${jobsText(jobs)}` });
-  else if (!jobs && folder) unconfirmed.push({ key: 'jobs', text: '動いているプロセス（確認できない）' });
+  remaining.push(...jobRemaining);
+  unconfirmed.push(...jobUnconfirmed);
   const isCandidate = remaining.length === 0 && unconfirmed.length === 0;
+  const isAutoClosable = isCandidate && notices.length === 0;
   const stillOpen = open.length > 0 ? `（${named(open.map(prName))} は開いている）` : '';
-  return { isCandidate, needsFolder, isReported, restsOnPull: Boolean(basis) && !isReported, basis: isCandidate ? `${basis}${stillOpen}` : '', reason: isCandidate ? `${basis}${stillOpen}。残っているものはない` : '', remaining, unconfirmed };
+  const basisText = isCandidate ? `${basis}${stillOpen}` : '';
+  const noticeText = notices.length > 0 ? `共有フォルダーの注意: ${notices.map(({ text }) => text).join('、')}。閉じてもフォルダーと変更は消さない` : '';
+  const reason = !isCandidate ? '' : notices.length > 0 ? `${basisText}。この席の未処理作業はない（${noticeText}）` : `${basisText}。残っているものはない`;
+  return { isCandidate, isAutoClosable, needsFolder, isReported, restsOnPull: Boolean(basis) && !isReported, basis: basisText, reason, remaining, unconfirmed, notices };
 }
 
 const flatten = nodes => nodes.flatMap(node => [node, ...flatten(node.children)]);
@@ -219,7 +257,7 @@ export const known = ({ waits, reports, terminals, seats, errors = {} }) => ({
 export function judgeAll(board, facts, { read = () => ({}), isShown = () => false, isAsked = () => true, self }) {
   const wanted = flatten(board.roots).filter(node => isClosable(node, self) && isAsked(node)).filter(node => {
     const isWanted = isShown(node);
-    node.closing = judge(node, { ...facts, ...read(node), isWanted });
+    node.closing = judge(node, { ...facts, ...read(node), dependencies: board.dependencies, isWanted });
     if (node.closing.isCandidate) node.reason = GROUPS.closable.name;
     else if (node.closing.isReported && node.unexplained && !node.unknown && !node.ended) node.reason = REPORTED;
     return node.closing.needsFolder || isWanted;

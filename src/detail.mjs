@@ -161,7 +161,12 @@ export function detailParts(target, { limit, now = Date.now(), links = false, pa
   const closing = gone || unknown || isAsking ? null : node?.closing;
   const isIdle = waits.length === 0 && group !== 'waiting';
   const itemsText = list => list.map(({ text: value }) => value).join('、');
-  const closingLines = !closing || (isPreview && !isIdle && !closing.isCandidate) ? [] : closing.isCandidate ? [...line('閉じてよい理由', closing.basis, 1), ...line('残っているもの', 'なし', 1)] : [
+  const closingLines = !closing || (isPreview && !isIdle && !closing.isCandidate) ? [] : closing.isCandidate ? [
+    ...line('閉じてよい理由', closing.basis, 1),
+    ...(closing.notices?.length > 0
+      ? [...line('この席の未処理作業', 'なし', 1), ...line('共有フォルダーの注意', `${itemsText(closing.notices)}。閉じてもフォルダーと変更は消さない`, 1, false, 4)]
+      : line('残っているもの', 'なし', 1)),
+  ] : [
     ...line('閉じる前に残っているもの', itemsText(closing.remaining), isIdle ? 2.4 : 10, false, 4),
     ...line('閉じる前に確認できないもの', itemsText(closing.unconfirmed), isIdle ? 2.5 : 11, false, 4),
   ];

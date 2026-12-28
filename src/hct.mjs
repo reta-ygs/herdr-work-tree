@@ -80,7 +80,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
   hct close <slug> [--force]
   hct close <slug> --if-closable --parent <親slug> --address <端末ID> --created <作成時刻ms> --turn <ターン>
       終わった席を閉じる。子・まだ読んでいない結果・待ちが残っているか、確認できなければ閉じない
-      --if-closable は、利用者の明示依頼で指定した親直下の管理された子の席を安全に閉じる専用経路。依頼時に hct ls --json や hct why --json で得た端末 ID・作成時刻・ターンを固定し、ロック下で同一の席と最新の「閉じてよさそう」を確かめてから閉じる。--force とは同時に使えない
+      --if-closable は、利用者の明示依頼で指定した親直下の管理された子の席を安全に閉じる専用経路。依頼時に hct ls --json や hct why --json で得た端末 ID・作成時刻・ターンを固定し、ロック下で同一の席と最新の自動終了可能条件（共有フォルダーの注意がない「閉じてよさそう」）を確かめてから閉じる。--force とは同時に使えない
       席ではないセッションは終了しない。hct view の詳細で、確認してから閉じる
       --force は、上限やエラーで止まったもの、回答待ち、作業中のエージェントを打ち切って閉じる。子・結果・待ちの確認は省かない
   hct close --auto [--dry-run] [--json]
@@ -99,7 +99,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       o で、選んだセッションを Rex で表示して移動する。最小化したフロートは元に戻し、表示がなければ別のタブで開く。一覧は動き続ける
       Rex の外では、開くためのコマンドを表示するだけで何も開かない。フロートの最小化は Rex の操作（Mac は ⌥⌘M）で行う
       詳細から、質問と確認への回答と、待機中のセッションへのメッセージを送れる
-      「閉じてよさそう」には、PR がすべて終わったか完了を報告済みで、残っているものがないと確認できたセッションを理由とともに表示する
+      「閉じてよさそう」には、PR がすべて終わったか完了を報告済みで、残っているものがないと確認できたセッションを理由とともに表示する。完了報告済みで未処理作業のない管理対象の子席が他セッションとフォルダーを共有するときは、確かめられた共有フォルダーの変更を注意として明示しつつ手動候補に表示する（--auto と --if-closable の保護は緩めない）
       待機中のセッションは、詳細で「閉じる」を選び、残っているもの・終了するもの・再開のコマンドを確かめてから y を 1回だけ押すと終了できる。Enter では終了しない。自動では閉じない
       質問のタブには、作業中のものも含めて、答えていない質問と確認をすべて表示する
       未管理のセッションは隠す。一番下の行か --all で表示する
@@ -760,9 +760,16 @@ async function waitForNext(args) {
   else for (const { slug, address, state, text } of news) print(`${slug}  ${text}${address ? `  ${address}` : ''}  ${state === 'result' ? `hct result ${slug}` : `hct why ${slug}`}`);
 }
 
-function closingLines({ isCandidate, reason, remaining, unconfirmed }) {
-  if (isCandidate) return [`  閉じてよい理由: ${reason}`];
+function closingLines({ isCandidate, basis, reason, remaining, unconfirmed, notices = [] }) {
   const textOf = list => list.map(({ text }) => text).join('、');
+  if (isCandidate) {
+    return notices.length > 0
+      ? [
+        `  閉じてよい理由: ${basis}。この席の未処理作業はない`,
+        `  共有フォルダーの注意: ${textOf(notices)}。閉じてもフォルダーと変更は消さない`,
+      ]
+      : [`  閉じてよい理由: ${reason}`];
+  }
   return [
     ...(remaining.length > 0 ? [`  閉じる前に残っているもの: ${textOf(remaining)}`] : []),
     ...(unconfirmed.length > 0 ? [`  閉じる前に確認できないもの: ${textOf(unconfirmed)}`] : []),

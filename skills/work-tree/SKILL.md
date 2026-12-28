@@ -244,15 +244,15 @@ Merging, releasing and posting need the user's approval, whoever does the work.
 
 When the user explicitly asks you to close unnecessary or finished sessions (for example, 「不要なセッションを閉じて」), you may close eligible direct managed child seats of `coord` one by one within the scope of that single request, without asking the user to confirm each row in `hct view`.
 
-- **Authority and scope**: Your only authority to close is the user's explicit request. Limit candidates to direct managed child seats of `coord` (`managed: true`, `parent_slug: "coord"`, `seat.kind: "seat"`, `closing.candidate: true`) present in `hct ls --json` at the time of that request. Do not include grandchildren (workers under a lead), and do not close sessions proactively, unconditionally in bulk, or after the request is finished.
+- **Authority and scope**: Your only authority to close is the user's explicit request. Limit candidates to direct managed child seats of `coord` (`managed: true`, `parent_slug: "coord"`, `seat.kind: "seat"`, `closing.candidate: true`, `closing.auto_closable: true`) present in `hct ls --json` at the time of that request. Seats whose `closing.notices` is non-empty (shared-folder changes shown as a manual caution) are manual candidates only and are refused by `--if-closable` and `--auto`. Do not include grandchildren (workers under a lead), and do not close sessions proactively, unconditionally in bulk, or after the request is finished.
 - **No re-querying finished children**: Never send a message to a session marked 「閉じてよさそう」 or 「完了を報告済み」 to ask whether it is finished. Keep the existing check flow (step 7 above) for 「次の予定が未登録」.
-- **Machine-readable check and dedicated safe close path**: For each candidate from the request-time `hct ls --json` snapshot, record its `address`, `created_ms`, and `turn`. Right before closing each seat, run `hct why <slug> --json` to confirm that `address`, `created_ms`, `turn`, `parent_slug: "coord"`, `seat.kind: "seat"`, and `closing.candidate: true` still match, then run ONLY:
+- **Machine-readable check and dedicated safe close path**: For each candidate from the request-time `hct ls --json` snapshot, record its `address`, `created_ms`, and `turn`. Right before closing each seat, run `hct why <slug> --json` to confirm that `address`, `created_ms`, `turn`, `parent_slug: "coord"`, `seat.kind: "seat"`, `closing.candidate: true`, and `closing.auto_closable: true` still match, then run ONLY:
 
   ```sh
   hct close <slug> --if-closable --parent coord --address <address> --created <created_ms> --turn <turn>
   ```
 
-  Under the seat lock, `--if-closable` re-verifies the exact seat identity (`address`, `created_ms`, `turn`), direct `coord` parentage, latest 「閉じてよさそう」 status (including GitHub PR recheck when resting on a PR, waits/awaited waits, unread results, children, folder changes, and slice processes), and refuses on any change or unconfirmable state.
+  Under the seat lock, `--if-closable` re-verifies the exact seat identity (`address`, `created_ms`, `turn`), direct `coord` parentage, latest strict 「閉じてよさそう」 status (`auto_closable`, including GitHub PR recheck when resting on a PR, waits/awaited waits, unread results, children, folder changes including shared-folder notices, and slice processes), and refuses on any change or unconfirmable state.
 - **Out of scope (skip and do not close)**:
   - grandchildren or children of another parent,
   - any seat with continuing or planned work,

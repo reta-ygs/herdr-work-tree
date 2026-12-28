@@ -342,6 +342,13 @@ test('refuses missing handoff, unrestorable state, open PRs, dirty git, waits, c
   assert.equal((await makeFixture({ folder: { ...CLEAN, isInterrupted: true } })).eligible, false);
   assert.equal((await makeFixture({ folder: { status: 'failed' } })).eligible, false);
 
+  const sharedDirty = await makeFixture({
+    folder: { ...CLEAN, changes: 2 },
+    sharers: ['shop-web'],
+  });
+  assert.equal(sharedDirty.eligible, false);
+  assert.match(sharedDirty.reasons.join('、'), /コミットしていない変更が 2件/);
+
   assert.equal((await makeFixture({ jobs: [{ pid: 9999, start: 1, name: 'vitest' }] })).eligible, false);
   assert.equal((await makeFixture({ jobs: null })).eligible, false);
 

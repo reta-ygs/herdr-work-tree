@@ -181,9 +181,10 @@ export async function evaluateAutoClose(node, {
 
   const liveTerminals = all.terminals.filter(other => other.state === 'live');
   const closing = judge(node, {
-    waits, reports, terminals: liveTerminals, seats: seats?.open ?? [], unreadable: seats?.unreadable ?? [], folder, jobs, sharers, isWanted: true,
+    waits, reports, terminals: liveTerminals, seats: seats?.open ?? [], unreadable: seats?.unreadable ?? [], folder, jobs, sharers, dependencies, isWanted: true,
   });
   for (const item of closing.remaining) reasons.push(item.text);
+  for (const item of closing.notices ?? []) reasons.push(item.text);
   for (const item of closing.unconfirmed) reasons.push(`確認できない: ${item.text}`);
 
   const ownPrs = ownPullRequests(node);
@@ -256,7 +257,7 @@ async function snapshot(config, {
     const sharers = foldersKnown && cwd ? findSharers(node.address, cwd, terminals, places) : [];
     const jobs = terminal ? findJobs(terminal) : null;
     if (!isOptIn) {
-      const display = judge(node, { waits, reports, terminals, seats: seats.open, unreadable: seats.unreadable, folder, jobs, sharers, isWanted: true });
+      const display = judge(node, { waits, reports, terminals, seats: seats.open, unreadable: seats.unreadable, folder, jobs, sharers, dependencies: board.dependencies, isWanted: true });
       if (!display.isCandidate) continue;
     }
     let latestResult = null;

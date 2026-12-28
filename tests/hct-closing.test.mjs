@@ -349,7 +349,7 @@ test('the list, the tree and the commands agree on what was reported and what ma
   assert.deepEqual([listed.items[0].label, listed.summary.stopped, listed.summary.closable], ['閉じてよさそう', 0, 1]);
   assert.match(headline(listed, NOW), /停止 0 .*閉じてよさそう 1/);
   assert.match(listed.items[0].text, /^完了を報告済み（hct done）/);
-  assert.deepEqual(serializeNode(listed.roots[0]).closing, { candidate: true, reported: true, basis: '完了を報告済み（hct done）' });
+  assert.deepEqual(serializeNode(listed.roots[0]).closing, { candidate: true, auto_closable: true, reported: true, basis: '完了を報告済み（hct done）', notices: [] });
   const merged = settleClosable(drawn({}, { reports: [] }));
   assert.deepEqual([merged.items[0].label, merged.summary.resumable], ['閉じてよさそう', 0]);
 
@@ -773,4 +773,170 @@ test('only the board can end a session', () => {
   const having = pattern => sources.filter(([, text]) => pattern.test(text)).map(([name]) => name);
   assert.deepEqual(having(/from '\.\/end\.mjs'|import\('\.\/end\.mjs'\)/), ['view.mjs']);
   assert.deepEqual(having(/terminal\.kill/), ['end.mjs', 'seats.mjs']);
+});
+
+test('completed managed child seats separate confirmed shared-folder changes into manual notices only', () => {
+  const parent = terminal({ address: 't0', slug: 'coord', labels: { 'tree.slug': 'coord', 'tree.role': 'coordinator' } });
+  const peer = terminal({ address: 't2', slug: 'shop-api', labels: { 'tree.slug': 'shop-api', 'tree.parent': 'coord' } });
+  const childOwn = (extra = {}) => ({
+    address: 't1',
+    slug: 'web',
+    labels: { 'tree.slug': 'web', 'tree.parent': 'coord', ...(extra.labels ?? {}) },
+    ...extra,
+  });
+  const sharedChild = ({ own = {}, facts = fact([]), seat = SEAT, others = [parent, peer], waits = [], reports = [done()], folder = { ...CLEAN, changes: 2 }, jobs = [], sharers = ['shop-api'], seats = [], unreadable = [], approvals = APPROVALS, dependencies } = {}) => {
+    const found = nodeOf({ own: childOwn(own), facts, seat, others, waits, approvals });
+    const closing = judge(found.node, {
+      waits,
+      reports,
+      terminals: found.terminals,
+      seats,
+      unreadable,
+      folder,
+      jobs,
+      sharers,
+      dependencies: dependencies === undefined ? found.board.dependencies : dependencies,
+    });
+    return { ...found, closing };
+  };
+
+  for (const [label, folder, key, pattern] of [
+    ['uncommitted', { ...CLEAN, changes: 2 }, 'changes', /コミットしていない変更が 2件（同じフォルダーを shop-api も使っている）/],
+    ['unpushed', { ...CLEAN, unpushed: 3, isIncluded: false }, 'unpushed', /push していないコミットが 3件（同じフォルダーを shop-api も使っている）/],
+    ['left branch', { ...CLEAN, leftBehind: { count: 2, names: ['topic'] } }, 'left', /push していないコミットが 2件（topic）（同じフォルダーを shop-api も使っている）/],
+    ['stash', { ...CLEAN, stashes: 1 }, 'stash', /git stash に退避した変更が 1件（同じフォルダーを shop-api も使っている）/],
+  ]) {
+    const { closing } = sharedChild({ folder });
+    assert.equal(closing.isCandidate, true, label);
+    assert.equal(closing.isAutoClosable, false, label);
+    assert.deepEqual(closing.remaining, [], label);
+    assert.deepEqual(closing.unconfirmed, [], label);
+    assert.equal(closing.notices.length, 1, label);
+    assert.equal(closing.notices[0].key, key, label);
+    assert.match(closing.notices[0].text, pattern, label);
+    assert.match(closing.reason, /閉じてもフォルダーと変更は消さない/, label);
+  }
+
+  const readReport = sharedChild({
+    reports: [],
+    seat: { ...SEAT, reported: { time: STOPPED - 5, session: { address: 't1', created_ms: CREATED, turn: 4 } } },
+    folder: { ...CLEAN, changes: 1, unpushed: 2, stashes: 1, leftBehind: { count: 1, names: ['feature/b'] }, isIncluded: false },
+  });
+  assert.equal(readReport.closing.isCandidate, true);
+  assert.equal(readReport.closing.isAutoClosable, false);
+  assert.deepEqual(readReport.closing.notices.map(({ key }) => key), ['changes', 'unpushed', 'left', 'stash']);
+
+  const { board, node, closing } = sharedChild({ folder: { ...CLEAN, changes: 2 } });
+  node.closing = closing;
+  node.reason = '閉じてよさそう';
+  const listed = settleClosable(board);
+  const item = listed.items.find(({ address }) => address === 't1');
+  assert.equal(item.category, 'closable');
+  assert.match(item.text, /共有フォルダーの注意: コミットしていない変更が 2件.*閉じてもフォルダーと変更は消さない/);
+  const json = serializeNode(listed.roots[0]).children.find(({ slug }) => slug === 'web').closing;
+  assert.deepEqual(json, {
+    candidate: true,
+    auto_closable: false,
+    reported: true,
+    basis: '完了を報告済み（hct done）',
+    notices: [{ key: 'changes', text: 'コミットしていない変更が 2件（同じフォルダーを shop-api も使っている）' }],
+  });
+
+  const entries = buildEntries(board, NOW);
+  const entry = entries.find(({ address }) => address === 't1');
+  assert.equal(entry.group, 'closable');
+  assert.match(entry.reason, /完了を報告済み（hct done）（共有フォルダーに注意あり）/);
+  const detailText = visible(validateSpec(detailSpec(entry, { rows: 30, cols: 120, now: NOW, board, entries }), catalog));
+  const detailFlat = detailText.replaceAll('\n', '');
+  assert.match(detailFlat, /この席の未処理作業: なし/);
+  assert.match(detailFlat, /共有フォルダーの注意: コミットしていない変更が 2件/);
+  assert.match(detailFlat, /閉じてもフォルダーと変更は消さない/);
+
+  const plan = {
+    name: 'web',
+    title: 'web',
+    identity: { address: 't1', created_ms: CREATED, app: 'claude', isSeat: true, slug: 'web' },
+    closing,
+    jobs: [],
+    resume: { command: 'cd /w && claude --resume s', reason: '', caution: '' },
+  };
+  const confirmBody = endingText(plan);
+  assert.match(confirmBody, /この席の未処理作業はない/);
+  assert.match(confirmBody, /共有フォルダーの注意（閉じてもフォルダーと変更は消さない）/);
+  assert.match(confirmBody, /コミットしていない変更が 2件/);
+  const prompt = endingPrompt(plan, () => ({ terminals: [terminal(childOwn())] }));
+  assert.match(prompt.about().find(([label]) => label === '確かめた結果')[1], /共有フォルダーの注意 1件/);
+
+  const changedNotice = sharedChild({ folder: { ...CLEAN, changes: 3 } }).closing;
+  assert.match(compareItems(closing, changedNotice).join('、'), /新しく分かったこと: 注意: コミットしていない変更が 3件/);
+  const lostSharer = sharedChild({ sharers: [], folder: { ...CLEAN, changes: 2 } }).closing;
+  assert.equal(lostSharer.isCandidate, false);
+  assert.match(compareItems(closing, lostSharer).join('、'), /新しく分かったこと: コミットしていない変更が 2件/);
+});
+
+test('shared-folder notice separation preserves all strict safety protections', () => {
+  const parent = terminal({ address: 't0', slug: 'coord', labels: { 'tree.slug': 'coord', 'tree.role': 'coordinator' } });
+  const peer = terminal({ address: 't2', slug: 'shop-api', labels: { 'tree.slug': 'shop-api', 'tree.parent': 'coord' } });
+  const dirty = { ...CLEAN, changes: 2 };
+  const check = ({ own = {}, facts = fact([]), seat = SEAT, others = [parent, peer], waits = [], reports = [done()], folder = dirty, jobs = [], sharers = ['shop-api'], seats = [], unreadable = [], approvals = APPROVALS, dependencies } = {}) => {
+    const found = nodeOf({
+      own: { address: 't1', slug: 'web', labels: { 'tree.slug': 'web', 'tree.parent': 'coord', ...(own.labels ?? {}) }, ...own },
+      facts,
+      seat,
+      others,
+      waits,
+      approvals,
+    });
+    return judge(found.node, {
+      waits,
+      reports,
+      terminals: found.terminals,
+      seats,
+      unreadable,
+      folder,
+      jobs,
+      sharers,
+      dependencies: dependencies === undefined ? found.board.dependencies : dependencies,
+    });
+  };
+
+  for (const [name, options] of [
+    ['unshared folder', { sharers: [] }],
+    ['no report', { reports: [] }],
+    ['pr ended only', { reports: [], facts: fact([pullRequest('MERGED', { source: 'manual' })]) }],
+    ['unread result', { seat: { ...SEAT, unread: true, result: 'x' } }],
+    ['unreadable result', { seat: { ...SEAT, problem: 'broken' } }],
+    ['broken report marker', { seat: { ...SEAT, markerProblem: 'invalid json' } }],
+    ['resumed after report', { own: { turn: 5 } }],
+    ['working agent', { own: { state: 'working' } }],
+    ['blocked agent', { own: { state: 'blocked' } }],
+    ['error agent', { own: { state: 'error' } }],
+    ['interrupted git operation', { folder: { ...dirty, isInterrupted: true } }],
+    ['git filters', { folder: { ...dirty, hasFilters: true } }],
+    ['submodules', { folder: { ...dirty, hasSubmodules: true } }],
+    ['unclaimed stash', { folder: { ...dirty, unclaimed: 1 } }],
+    ['unreadable reflog', { folder: { ...dirty, leftBehind: null } }],
+    ['failed git', { folder: { status: 'failed' } }],
+    ['missing folder', { folder: { status: 'missing' } }],
+    ['no parent root seat', { own: { labels: { 'tree.slug': 'web' } }, others: [peer] }],
+    ['adopted session', { seat: { ...SEAT, kind: 'adopted' } }],
+    ['unmanaged session', { own: { slug: null, labels: {} }, seat: null }],
+    ['coordinator', { own: { slug: 'coord', labels: { 'tree.slug': 'coord', 'tree.role': 'coordinator' } }, others: [peer] }],
+    ['approval waiting', { own: { labels: { 'tree.slug': 'web', 'tree.parent': 'coord', 'deploy.request': 'pending' } } }],
+    ['unreadable settings', { approvals: UNREADABLE }],
+    ['active wait', { waits: [waitFor('review', 'Spec')] }],
+    ['awaited work', { waits: [waitFor('work', 'web', 'session:coord')] }],
+    ['dependency edge', { dependencies: { unknown: null, edges: [{ from: { node: { address: 't1' } }, to: { node: { address: 't2' } } }] } }],
+    ['unknown dependencies', { dependencies: { unknown: 'waits', edges: [] } }],
+    ['child seat', { seats: [{ slug: 'sub', parent: 'web' }] }],
+    ['running job', { jobs: [{ pid: 99, start: 1, name: 'node' }] }],
+    ['unreadable jobs', { jobs: null }],
+    ['seat closing phase', { seat: { ...SEAT, phase: 'closing' } }],
+    ['usage limit', { seat: { ...SEAT, limit: { agent: 'claude', address: 't1' } } }],
+  ]) {
+    const result = check(options);
+    assert.equal(result.isCandidate, false, name);
+    assert.equal(result.isAutoClosable, false, name);
+    assert.deepEqual(result.notices, [], name);
+  }
 });

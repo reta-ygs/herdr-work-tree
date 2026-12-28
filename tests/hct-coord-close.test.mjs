@@ -371,3 +371,26 @@ test('verifyClosableChild refuses approvalLabels, unrecorded file-report done, a
   await assert.rejects(dbRace(childTerminal({ statusState: 'working' })), /確認中にエージェントが作業中になった/);
   await assert.rejects(dbRace(childTerminal({ labels: { review_needed: '1' } })), /承認依頼 の承認待ち/);
 });
+
+test('verifyClosableChild refuses manual-only candidate with shared-folder notices', async () => {
+  const sharedDir = fs.mkdtempSync(path.join(state, 'shared-repo-'));
+  fs.mkdirSync(path.join(sharedDir, '.git'));
+  const peer = {
+    address: 't3',
+    name: 'shop-web',
+    state: 'live',
+    created_ms: CREATED,
+    status_ms: STOPPED,
+    turn: 2,
+    parent: 't1',
+    cwd: sharedDir,
+    labels: { 'tree.slug': 'shop-web', 'tree.parent': 'coord', 'seat.launch': 'launch-peer' },
+    status: { state: 'working', app: 'claude' },
+  };
+  const deps = makeDeps({
+    terminals: [coordTerminal, childTerminal({ cwd: sharedDir }), peer],
+    folder: { ...CLEAN_FOLDER, changes: 2 },
+  });
+  deps.readFolders = async () => new Map([['t1', '/w'], ['t2', sharedDir], ['t3', sharedDir]]);
+  await assert.rejects(verifyClosableChild('shop-api', PIN, deps), /共有フォルダーの注意があるため --if-closable では閉じない.*コミットしていない変更が 2件/);
+});
