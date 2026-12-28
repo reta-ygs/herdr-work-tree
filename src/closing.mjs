@@ -29,6 +29,7 @@ const isManagedChildSeat = node => Boolean(
   && !isCoordinator(node)
   && node.seat?.kind === 'seat'
   && node.seat.phase === 'running'
+  && !node.seat.swapping
   && !node.seat.empty
   && !node.seat.markerProblem
   && node.parent?.slug,
@@ -195,7 +196,7 @@ export function judge(node, { waits, reports = null, terminals, seats = [], unre
   if (node.slug && !node.seat) unconfirmed.push({ key: 'result', text: '報告された結果（セッションの記録がまだない）' });
   else if (node.seat?.problem) unconfirmed.push({ key: 'result', text: '報告された結果（読めない）' });
   else if (node.seat?.unread) remaining.push({ key: 'result', text: `読んでいない結果（hct result ${node.slug}）` });
-  if (node.starting || (node.seat && node.seat.phase !== 'running')) remaining.push({ key: 'phase', text: '起動・差し替え・終了の途中の操作' });
+  if (node.starting || (node.seat && (node.seat.phase !== 'running' || node.seat.swapping))) remaining.push({ key: 'phase', text: '起動・差し替え・終了の途中の操作' });
   if (node.seat?.limit) remaining.push({ key: 'limit', text: '利用上限で止まった作業' });
   if (node.approvals) remaining.push(...node.approvals.map(({ id, name }) => ({ key: 'approval', id, text: `${name} の承認待ち` })));
   else unconfirmed.push({ key: 'approval', text: '承認待ち（hct の設定を確認できない）' });
@@ -213,15 +214,14 @@ export function judge(node, { waits, reports = null, terminals, seats = [], unre
   const left = folderItems(folder, sharers, needsFolder || isWanted);
   const jobRemaining = jobs?.length > 0 ? [{ key: 'jobs', text: `動いているプロセスが ${jobs.length}件: ${jobsText(jobs)}` }] : [];
   const jobUnconfirmed = !jobs && folder ? [{ key: 'jobs', text: '動いているプロセス（確認できない）' }] : [];
-  const hasDependency = Boolean(
-    dependencies && (
-      dependencies.unknown
-      || dependencies.edges?.some(({ from, to }) => from.node?.address === node.address || to.node?.address === node.address)
-    ),
-  );
+  const ownDone = node.slug && reports?.find(({ ref }) => ref === `work:${node.slug}`);
+  const isOwnDone = Boolean(ownDone && ownDone.outcome === 'done' && isQuietSince(ownDone, node));
+  const hasDependency = !dependencies
+    || Boolean(dependencies.unknown)
+    || Boolean(dependencies.edges?.some(({ from, to }) => from.node?.address === node.address || to.node?.address === node.address));
   const canSeparateShared = isIdleAgent(node)
     && isManagedChildSeat(node)
-    && isReported
+    && isOwnDone
     && Boolean(basis)
     && sharers.length > 0
     && folder?.status === 'known'
@@ -285,7 +285,12 @@ export const headsOf = node => ownPullRequests(node).filter(({ state, head }) =>
 export function findSharers(address, cwd, terminals, places) {
   const top = cwd && worktreeOf(cwd);
   if (!top) return [];
-  return terminals.filter(terminal => terminal.address !== address && terminal.status && places.get(terminal.address) && worktreeOf(places.get(terminal.address)) === top)
+  return terminals.filter(terminal => terminal.address !== address
+    && terminal.state === 'live'
+    && terminal.status
+    && terminal.status.app !== 'seat'
+    && places.get(terminal.address)
+    && worktreeOf(places.get(terminal.address)) === top)
     .map(terminal => clean(slugOf(terminal)) || terminal.address);
 }
 
@@ -304,7 +309,11 @@ export function createInspector({ inspect = inspectWork, findJobs = jobsOf, now 
   const keyOf = (node, cwd) => JSON.stringify([node.address, node.created, node.stopped, cwd, headsOf(node)]);
   const ageOf = (node, cwd) => now() - (found.get(keyOf(node, cwd))?.at ?? -Infinity);
   return {
-    read: (node, cwd) => (ageOf(node, cwd) < USABLE_MS ? found.get(keyOf(node, cwd)) : { sharers: [] }),
+    read: (node, cwd, terminals, places) => {
+      if (ageOf(node, cwd) >= USABLE_MS) return { sharers: [] };
+      const entry = found.get(keyOf(node, cwd));
+      return terminals && places ? { ...entry, sharers: findSharers(node.address, cwd, terminals, places) } : entry;
+    },
     isDue: (node, cwd) => cwd !== undefined && ageOf(node, cwd) >= FRESH_MS,
     async refresh(wanted, terminals, places) {
       const queue = wanted.filter(node => places.has(node.address) && ageOf(node, places.get(node.address)) >= FRESH_MS);

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { resumeCommand } from '../src/agents.mjs';
 import { buildBoard, hideUnmanaged, serializeNode, settleClosable } from '../src/board.mjs';
-import { createInspector, isClosable, judge, judgeAll, known, markOf } from '../src/closing.mjs';
+import { createInspector, findSharers, isClosable, judge, judgeAll, known, markOf } from '../src/closing.mjs';
 import { compareIdentity, compareItems, compareJobs, describeEnding, endingPrompt, endingText, howToResume, killOnce, seatIn, withoutAsking } from '../src/end.mjs';
 import { buildEntries } from '../src/entries.mjs';
 import { inspectWork } from '../src/folder.mjs';
@@ -817,14 +817,13 @@ test('completed managed child seats separate confirmed shared-folder changes int
     assert.match(closing.reason, /閉じてもフォルダーと変更は消さない/, label);
   }
 
-  const readReport = sharedChild({
-    reports: [],
-    seat: { ...SEAT, reported: { time: STOPPED - 5, session: { address: 't1', created_ms: CREATED, turn: 4 } } },
+  const allFour = sharedChild({
+    reports: [done()],
     folder: { ...CLEAN, changes: 1, unpushed: 2, stashes: 1, leftBehind: { count: 1, names: ['feature/b'] }, isIncluded: false },
   });
-  assert.equal(readReport.closing.isCandidate, true);
-  assert.equal(readReport.closing.isAutoClosable, false);
-  assert.deepEqual(readReport.closing.notices.map(({ key }) => key), ['changes', 'unpushed', 'left', 'stash']);
+  assert.equal(allFour.closing.isCandidate, true);
+  assert.equal(allFour.closing.isAutoClosable, false);
+  assert.deepEqual(allFour.closing.notices.map(({ key }) => key), ['changes', 'unpushed', 'left', 'stash']);
 
   const { board, node, closing } = sharedChild({ folder: { ...CLEAN, changes: 2 } });
   node.closing = closing;
@@ -903,6 +902,9 @@ test('shared-folder notice separation preserves all strict safety protections', 
   for (const [name, options] of [
     ['unshared folder', { sharers: [] }],
     ['no report', { reports: [] }],
+    ['plain hct report without hct done', { reports: [], seat: { ...SEAT, reported: { time: STOPPED - 5, session: { address: 't1', created_ms: CREATED, turn: 4 } } } }],
+    ['file report status report only', { reports: [], seat: { ...SEAT, reported: { time: STOPPED - 5, session: null } } }],
+    ['unrecorded done without reports entry', { reports: [] }],
     ['pr ended only', { reports: [], facts: fact([pullRequest('MERGED', { source: 'manual' })]) }],
     ['unread result', { seat: { ...SEAT, unread: true, result: 'x' } }],
     ['unreadable result', { seat: { ...SEAT, problem: 'broken' } }],
@@ -928,10 +930,12 @@ test('shared-folder notice separation preserves all strict safety protections', 
     ['awaited work', { waits: [waitFor('work', 'web', 'session:coord')] }],
     ['dependency edge', { dependencies: { unknown: null, edges: [{ from: { node: { address: 't1' } }, to: { node: { address: 't2' } } }] } }],
     ['unknown dependencies', { dependencies: { unknown: 'waits', edges: [] } }],
+    ['missing dependencies', { dependencies: null }],
     ['child seat', { seats: [{ slug: 'sub', parent: 'web' }] }],
     ['running job', { jobs: [{ pid: 99, start: 1, name: 'node' }] }],
     ['unreadable jobs', { jobs: null }],
     ['seat closing phase', { seat: { ...SEAT, phase: 'closing' } }],
+    ['seat swapping in running phase', { seat: { ...SEAT, phase: 'running', swapping: 'hct swap web codex' } }],
     ['usage limit', { seat: { ...SEAT, limit: { agent: 'claude', address: 't1' } } }],
   ]) {
     const result = check(options);
@@ -939,4 +943,25 @@ test('shared-folder notice separation preserves all strict safety protections', 
     assert.equal(result.isAutoClosable, false, name);
     assert.deepEqual(result.notices, [], name);
   }
+});
+
+test('findSharers excludes empty seats and finished terminals and inspector read drops departed sharers', async () => {
+  const sharedDir = fs.mkdtempSync(path.join(work, 'shared-seat-'));
+  fs.mkdirSync(path.join(sharedDir, '.git'));
+  const selfTerm = terminal({ address: 't1', slug: 'web', labels: { 'tree.slug': 'web', 'tree.parent': 'coord' } });
+  const emptySeat = terminal({ address: 't2', slug: 'empty-peer', status: { state: 'idle', app: 'seat' } });
+  const finishedPeer = { ...terminal({ address: 't3', slug: 'gone-peer' }), state: 'finished' };
+  const shellPeer = terminal({ address: 't4', slug: null, status: null });
+  const liveAgent = terminal({ address: 't5', slug: 'shop-api', status: { state: 'working', app: 'claude' } });
+  const places = new Map([['t1', sharedDir], ['t2', sharedDir], ['t3', sharedDir], ['t4', sharedDir], ['t5', sharedDir]]);
+
+  assert.deepEqual(findSharers('t1', sharedDir, [selfTerm, emptySeat, finishedPeer, shellPeer], places), []);
+  assert.deepEqual(findSharers('t1', sharedDir, [selfTerm, emptySeat, finishedPeer, shellPeer, liveAgent], places), ['shop-api']);
+
+  const inspector = createInspector({ now: () => 0, findJobs: () => [], inspect: async () => ({ ...CLEAN, changes: 2 }) });
+  const { node } = nodeOf({ own: selfTerm, facts: fact([]), others: [liveAgent] });
+  await inspector.refresh([node], [selfTerm, liveAgent], places);
+  assert.deepEqual(inspector.read(node, sharedDir, [selfTerm, liveAgent], places).sharers, ['shop-api']);
+  assert.deepEqual(inspector.read(node, sharedDir, [selfTerm, emptySeat], places).sharers, []);
+  assert.deepEqual(inspector.read(node, sharedDir, [selfTerm], places).sharers, []);
 });

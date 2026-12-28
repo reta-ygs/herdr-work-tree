@@ -132,7 +132,7 @@ export async function view({ all = false } = {}) {
   const markClosable = (board, seats) => {
     const places = lookup.places();
     wanted = judgeAll(board, known({ waits, reports, terminals, seats, errors }), {
-      read: node => inspector.read(node, places.get(node.address)), isShown: ({ address }) => address === detail?.address, self,
+      read: node => inspector.read(node, places.get(node.address), terminals, places), isShown: ({ address }) => address === detail?.address, self,
     });
     if (wanted.some(node => inspector.isDue(node, places.get(node.address)))) workRefresh.soon();
   };
