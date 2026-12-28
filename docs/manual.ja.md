@@ -700,6 +700,8 @@ hct close shop-api
 エージェントは通常の権限設定で起動し、確認を省くオプションは付けない。
 Claude Code に追加で許可するのは、`shared/` の読み書きだけである。
 Antigravity には `shared/` を作業フォルダーとして加えるだけで、権限のオプションは渡さない。
+`trustAgySeatWorkspace` を `true` にしたときだけ、`hct run`・`hct swap`・`hct up --restore` で起動する `agy` の子の席に限り、その席の正規化した作業フォルダーだけを `--settings` の `trustedWorkspaces` でその回限り渡す（既定は `false`）。
+親フォルダー、`shared/`、ほかのパスは含めず、永続設定の書き換えや `permissions` の上書きも行わない。
 Codex は、利用者の Codex の設定にかかわらず、常に `workspace-write` のサンドボックスで起動する。
 設定が `read-only` でも、席の Codex は作業フォルダーと `shared/` に書き込める。
 
@@ -764,8 +766,15 @@ programs.hct.settings = {
     "claude"
   ];
   autoSelectPersonalAgent = true;
+  trustAgySeatWorkspace = true;
 };
 ```
+
+- `trustAgySeatWorkspace` の既定値は `false` である。
+  `true` にすると、`hct run`・`hct swap`・`hct up --restore` で `agy` の子の席を起動するときだけ、その席の正規化した作業フォルダー 1 件だけを `--settings '{"trustedWorkspaces":["..."]}'` でその回限り渡し、初回のフォルダー信頼確認を省ける。
+  親フォルダーや `shared/`、任意の別パスは追加せず、`coord` やほかのエージェントにも渡さない。
+  また、既存の `allow`・`ask`・`deny` やプロジェクト設定を弱体化させないため、`--settings` に `permissions` は渡さない。
+  子の席からの結果報告と完了には、共有フォルダーの `result.md` と `report.json` への書き込みを使う。
 
 - `personalAgents` の順に調べ、実行ファイルが最初に見つかったものを使う。
   ログイン状態や利用枠は調べない。

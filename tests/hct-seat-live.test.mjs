@@ -310,6 +310,7 @@ test('only opted-in personal child seats choose Antigravity and hand over withou
   assert.match(restored.stdout, /新しい会話/);
   await ready('auto', 'antigravity');
   assert.match(lastStart('agy').prompt, /引き継いでください/);
+  assert.equal(lastStart('agy').args.includes('--settings'), false);
   assert.deepEqual(readRecord('auto').sessions, {});
   await steps('close', 'auto');
   allow(['agy', 'codex']);
@@ -319,6 +320,7 @@ test('only opted-in personal child seats choose Antigravity and hand over withou
   assert.equal((await hctWith(env, 'swap', 'auto', 'agy')).code, 0);
   await ready('auto', 'antigravity');
   assert.match(lastStart('agy').prompt, /引き継いでください/);
+  assert.equal(lastStart('agy').args.includes('--settings'), false);
   const remote = owner => execFileSync('git', ['-C', cwd, 'remote', 'set-url', 'origin', `git@github.com:${owner}/tool.git`]);
   remote('acme');
   assert.equal((await hctWith(env, 'swap', 'auto', 'codex')).code, 0);
@@ -338,6 +340,50 @@ test('only opted-in personal child seats choose Antigravity and hand over withou
   assert.equal(fallback.code, 0, fallback.stderr);
   await ready('auto', 'codex');
   await steps('close', 'auto');
+});
+
+test('trustAgySeatWorkspace passes only the normalized cwd in trustedWorkspaces for agy run, restore, and swap', async () => {
+  const config = path.join(work, 'trust-agy.json');
+  const realCwd = path.join(work, 'trust-real');
+  const linkCwd = path.join(work, 'trust-link');
+  execFileSync('git', ['init', '-q', realCwd]);
+  execFileSync('git', ['-C', realCwd, 'remote', 'add', 'origin', 'git@github.com:me/tool.git']);
+  fs.symlinkSync(realCwd, linkCwd);
+  const env = { HCT_CONFIG: config };
+  fs.writeFileSync(config, JSON.stringify({
+    ...JSON.parse(fs.readFileSync(process.env.HCT_CONFIG, 'utf8')),
+    personalOwners: ['me'],
+    personalAgents: ['agy', 'codex'],
+    trustAgySeatWorkspace: true,
+  }));
+  const expectedSettings = JSON.stringify({ trustedWorkspaces: [fs.realpathSync(realCwd)] });
+  const assertTrusted = () => {
+    const start = lastStart('agy');
+    const shared = path.dirname(sharedFile('trust-agy', 'brief.md'));
+    assert.deepEqual(start.args, ['--no-server', '--add-dir', shared, '--settings', expectedSettings, '-i', start.prompt]);
+    const parsed = JSON.parse(start.args[start.args.indexOf('--settings') + 1]);
+    assert.deepEqual(parsed, { trustedWorkspaces: [fs.realpathSync(realCwd)] });
+    assert.equal(Object.hasOwn(parsed, 'permissions'), false);
+  };
+  const runResult = await hctWith(env, 'run', 'trust-agy', '--agent', 'agy', '--cwd', linkCwd, '--brief', brief, '--parent', 'coord');
+  assert.equal(runResult.code, 0, runResult.stderr);
+  const seat = await ready('trust-agy', 'antigravity');
+  assertTrusted();
+  await rpc('terminal.kill', { terminal: seat.address });
+  await rpc('terminal.wait', { terminal: seat.address });
+  const restoreResult = await hctWith(env, 'up', '--restore', 'trust-agy');
+  assert.equal(restoreResult.code, 0, restoreResult.stderr);
+  await ready('trust-agy', 'antigravity');
+  assertTrusted();
+  const toCodex = await hctWith(env, 'swap', 'trust-agy', 'codex');
+  assert.equal(toCodex.code, 0, toCodex.stderr);
+  await ready('trust-agy', 'codex');
+  assert.equal(lastStart('codex').args.includes('--settings'), false);
+  const backToAgy = await hctWith(env, 'swap', 'trust-agy', 'agy');
+  assert.equal(backToAgy.code, 0, backToAgy.stderr);
+  await ready('trust-agy', 'antigravity');
+  assertTrusted();
+  await steps('close', 'trust-agy');
 });
 
 test('a seat of an older hct keeps its agent when it cannot start the new one', async () => {

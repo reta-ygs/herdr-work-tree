@@ -66,9 +66,22 @@ test('Antigravity gets an interactive task with the fixed duty and no guessed co
   assert.deepEqual(args.slice(0, -1), ['--no-server', '--add-dir', SHARED, '--model', 'm1', '-i']);
   assert.ok(args.at(-1).startsWith(DUTIES.seat));
   assert.ok(args.at(-1).includes(`${SHARED}/brief.md`));
-  assert.doesNotMatch(args.join(' '), /control|bypass|dangerous|--print|--continue|--resume/);
+  assert.doesNotMatch(args.join(' '), /control|bypass|dangerous|--print|--continue|--resume|--settings|trustedWorkspaces|permissions/);
   for (const extra of [{ session: SESSION }, { resume: true, session: SESSION }, { prompt: null }, { prompt: 'continue' }, { duty: 'coordinator' }]) {
     assert.throws(() => build('agy', { session: null, ...extra }), /新しい会話/);
+  }
+  const trusted = build('agy', { session: null, model: 'm1', trustWorkspace: '/w/a/../shop/' });
+  assert.deepEqual(trusted.slice(0, -1), [
+    '--no-server', '--add-dir', SHARED, '--settings', JSON.stringify({ trustedWorkspaces: ['/w/shop'] }), '--model', 'm1', '-i',
+  ]);
+  const parsed = JSON.parse(trusted[trusted.indexOf('--settings') + 1]);
+  assert.deepEqual(parsed, { trustedWorkspaces: ['/w/shop'] });
+  assert.equal(Object.hasOwn(parsed, 'permissions'), false);
+  for (const agent of ['claude', 'codex', 'pi']) {
+    assert.throws(() => build(agent, { trustWorkspace: '/w/shop' }), /agy の子の席だけで使える/);
+  }
+  for (const bad of ['', 'shop', './shop', 123, ['/w/shop'], {}, '/w/shop\0x', '/', '///', SHARED, `${SHARED}/sub`, '/state', '/state/nodes/api']) {
+    assert.throws(() => build('agy', { session: null, trustWorkspace: bad }), /信頼する作業フォルダーが正しくない/);
   }
 });
 
@@ -260,14 +273,19 @@ test('settings of other versions keep working and never allow an agent by accide
     approvalLabels: {}, companyAgents: ['claude', 'codex', 'pi'], maxAgents: 8, maxWorking: 4, memoryMax: '8G', memorySwapMax: '2G',
     minAvailable: '4G', personalAgents: ['claude', 'codex', 'pi'], personalOwners: ['me'],
   };
-  assert.deepEqual(read(first), { ...first, coordinatorName: 'coord', autoSelectPersonalAgent: false, limitAgents: true, recordMemoryRefusals: false, autoCloseCompletedChildren: false, autoCloseIdleSeconds: 300 });
+  assert.deepEqual(read(first), {
+    ...first, coordinatorName: 'coord', autoSelectPersonalAgent: false, limitAgents: true, recordMemoryRefusals: false, autoCloseCompletedChildren: false, autoCloseIdleSeconds: 300, trustAgySeatWorkspace: false,
+  });
   assert.equal(picksAgent(env), false);
   const run = remotes(['git@github.com:me/tool.git']);
   await assert.rejects(selectAgent(undefined, '/w', { config: read(first), run }), /--agent は必須/);
   await assert.rejects(selectAgent('agy', '/w', { config: read(first), run }), /使えるのは claude \/ codex \/ pi/);
-  for (const wrong of [{ limitAgents: null }, { recordMemoryRefusals: 'false' }]) assert.throws(() => read(wrong), /値が正しくない/);
-  const later = read({ ...first, companyAgents: ['agy', 'other', 'claude'], personalAgents: ['other', 'agy'], autoSelectPersonalAgent: true, later: { any: 1 } });
+  for (const wrong of [{ limitAgents: null }, { recordMemoryRefusals: 'false' }, { trustAgySeatWorkspace: null }, { trustAgySeatWorkspace: 'true' }, { trustAgySeatWorkspace: 1 }, { trustAgySeatWorkspace: [] }]) {
+    assert.throws(() => read(wrong), /値が正しくない/);
+  }
+  const later = read({ ...first, companyAgents: ['agy', 'other', 'claude'], personalAgents: ['other', 'agy'], autoSelectPersonalAgent: true, trustAgySeatWorkspace: true, later: { any: 1 } });
   assert.deepEqual([later.companyAgents, later.personalAgents], [['claude'], ['agy']]);
+  assert.equal(later.trustAgySeatWorkspace, true);
   assert.equal(picksAgent(env), true);
   fs.writeFileSync(file, '{');
   assert.equal(picksAgent(env), false);

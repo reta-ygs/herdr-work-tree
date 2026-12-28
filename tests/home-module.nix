@@ -95,9 +95,27 @@ let
             "codex"
           ];
           autoSelectPersonalAgent = true;
+          trustAgySeatWorkspace = true;
         };
       };
     });
+    trustAgySeatWorkspaces =
+      map
+        (
+          trustAgySeatWorkspace:
+          (builtins.tryEval (
+            builtins.toJSON
+              (evaluate {
+                programs.hct.settings = { inherit trustAgySeatWorkspace; };
+              }).programs.hct.settings
+          )).success
+        )
+        [
+          false
+          true
+          "true"
+          1
+        ];
     agentLists =
       map
         (
@@ -175,6 +193,7 @@ runCommand "check-home-module"
         and .settings.companyAgents == ["claude", "codex", "pi"]
         and .settings.personalAgents == ["claude", "codex", "pi"]
         and .settings.autoSelectPersonalAgent == false
+        and .settings.trustAgySeatWorkspace == false
         and .settings.limitAgents and (.settings.recordMemoryRefusals | not)
         and (.settings.autoCloseCompletedChildren | not) and .settings.autoCloseIdleSeconds == 300
         and (.services."hct-check".Service
@@ -194,7 +213,8 @@ runCommand "check-home-module"
         and (.services | has("agent-wait-graph-surrealdb") | not))
       and .approvals.failed == [] and .approvals.settings.approvalLabels.deploy.label == "deploy.request"
       and (.reserved.failed | length) == 1
-      and .personal.settings.personalAgents == ["agy", "codex"] and .personal.settings.autoSelectPersonalAgent
+      and .personal.settings.personalAgents == ["agy", "codex"] and .personal.settings.autoSelectPersonalAgent and .personal.settings.trustAgySeatWorkspace
+      and .trustAgySeatWorkspaces == [true, true, false, false]
       and .agentLists == [true, false, false]
       and .coordinatorNames == [true, true, true, true, true, false, false, false, false, false, false, false]
       and .configPaths == [true, false, false]

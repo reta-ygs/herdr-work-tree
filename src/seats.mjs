@@ -13,7 +13,7 @@ import {
   placeOf, readRecord, readSeat, readShared, readSupervisorConfig, readText, requireOutsideState, requireShared, resultState, samePlace, setAside, sharedDirectory, sharedFile, sliceOf, stateDirectory, takeRequest,
   UNWRITTEN, withNode, writeRecord, writeRequest, writeShared, writeSupervisorConfig,
 } from './nodes.mjs';
-import { availableMemory, capacity, configFile, picksAgent, readConfig, selectForSeat } from './policy.mjs';
+import { availableMemory, capacity, configFile, readConfig, selectForSeat } from './policy.mjs';
 import { recordRefusal } from './refusals.mjs';
 import { foregroundPids } from './resume.mjs';
 import { requireLimit, sliceIsEmpty, stopSlice } from './slices.mjs';
@@ -873,14 +873,23 @@ export async function plan(directory) {
   if (!isExpected) throw new HctError('起動の指示が記録と一致しない');
   assertSeatAgent(slug, agent);
   writeSupervisorConfig(record, configFile());
-  await checkPlan(agent, record, readConfig());
+  const config = readConfig();
+  await checkPlan(agent, record, config);
   if (typeof program !== 'string' || !path.isAbsolute(program) || path.basename(program) !== agent) throw new HctError('エージェントの場所が正しくない');
   requireSafeProgram(program, record);
   requireOutsideState(record.cwd);
+  let trustWorkspace = null;
+  if (agent === 'agy' && config.trustAgySeatWorkspace) {
+    if (typeof record.cwd !== 'string' || !path.isAbsolute(record.cwd) || !fs.statSync(record.cwd, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new HctError('作業フォルダーを確認できない');
+    }
+    trustWorkspace = fs.realpathSync(record.cwd);
+    requireOutsideState(trustWorkspace);
+  }
   await requireLimit(stateDirectory());
   if (!await sliceIsEmpty(sliceOf(slug))) throw new HctError('前のエージェントのプロセスが残っている');
   const argv = buildArguments({
-    agent, resume, session, model, prompt, shared: sharedDirectory(slug), duty: slug === 'coord' ? 'coordinator' : 'seat', picksAgent: picksAgent(), generation,
+    agent, resume, session, model, prompt, shared: sharedDirectory(slug), duty: slug === 'coord' ? 'coordinator' : 'seat', picksAgent: config.autoSelectPersonalAgent, generation, trustWorkspace,
   });
   const words = [id, sliceOf(slug), record.cwd, program, ...argv];
   if (words.some(word => word.includes('\0'))) throw new HctError('起動指定に使えない文字がある');
