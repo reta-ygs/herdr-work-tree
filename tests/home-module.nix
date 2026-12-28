@@ -58,6 +58,8 @@ let
       settings.coordinatorName = "shop-coord";
       settings.limitAgents = false;
       settings.recordMemoryRefusals = true;
+      settings.autoCloseCompletedChildren = true;
+      settings.autoCloseIdleSeconds = 120;
     };
   };
   hctOf = config: lib.findFirst (package: lib.getName package == "hct") null config.home.packages;
@@ -174,6 +176,7 @@ runCommand "check-home-module"
         and .settings.personalAgents == ["claude", "codex", "pi"]
         and .settings.autoSelectPersonalAgent == false
         and .settings.limitAgents and (.settings.recordMemoryRefusals | not)
+        and (.settings.autoCloseCompletedChildren | not) and .settings.autoCloseIdleSeconds == 300
         and (.services."hct-check".Service
           | .Type == "oneshot" and (.ExecStart | test("/bin/hct check --scheduled$"))
           and .TimeoutStartSec == 240 and .MemoryMax == "512M" and (has("EnvironmentFile") | not))
@@ -186,6 +189,7 @@ runCommand "check-home-module"
       and (.external
         | .settings.coordinatorName == "shop-coord"
         and (.settings.limitAgents | not) and .settings.recordMemoryRefusals
+        and .settings.autoCloseCompletedChildren and .settings.autoCloseIdleSeconds == 120
         and .packages == ["hct"] and .configPath == "/srv/hct.json" and .slices.hct.Slice.MemoryMax == "10G"
         and (.services | has("agent-wait-graph-surrealdb") | not))
       and .approvals.failed == [] and .approvals.settings.approvalLabels.deploy.label == "deploy.request"

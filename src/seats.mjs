@@ -9,7 +9,7 @@ import { attachCommand, readAllSessions, readSession, rpc, setLabels } from './h
 import { findTranscript, hasConversation } from './limits.mjs';
 import { withLock } from './lock.mjs';
 import {
-  appendHistory, appendShared, archiveNode, createNode, currentResultId, dropRequest, fitsShared, hasRequest, isLive, keptLabels, listRecords, newId, newRecord, nodeDirectory, ownerOf, passesThrough,
+  appendHistory, appendShared, archiveNode, conversationOf, createNode, currentResultId, dropRequest, fitsShared, hasRequest, isLive, keptLabels, listRecords, newId, newRecord, nodeDirectory, ownerOf, passesThrough,
   placeOf, readRecord, readSeat, readShared, readSupervisorConfig, readText, requireOutsideState, requireShared, resultState, samePlace, setAside, sharedDirectory, sharedFile, sliceOf, stateDirectory, takeRequest,
   UNWRITTEN, withNode, writeRecord, writeRequest, writeShared, writeSupervisorConfig,
 } from './nodes.mjs';
@@ -254,7 +254,7 @@ function requireSupervisor() {
   return supervisor;
 }
 
-function requireSafeProgram(program, { slug, cwd }) {
+export function requireSafeProgram(program, { slug, cwd }) {
   if ([cwd, nodeDirectory(slug)].some(place => passesThrough(place, program))) {
     throw new HctError(`エージェントが書き込めるフォルダーにある ${path.basename(program)} は起動しない`);
   }
@@ -359,7 +359,7 @@ function readNotes(slug) {
   }
 }
 
-function assertSeatAgent(slug, agent) {
+export function assertSeatAgent(slug, agent) {
   assertAgent(agent);
   if (slug === 'coord' && !DEFAULT_AGENTS.includes(agent)) throw usageError(`${agent} は coord では使えない`);
 }
@@ -378,7 +378,7 @@ async function requireKnown(agent, slug, { pid }) {
   }
 }
 
-async function requireAllowed(agent, { cwd, origins = [], personal }, config = readConfig()) {
+export async function requireAllowed(agent, { cwd, origins = [], personal }, config = readConfig()) {
   let allPersonal = personal === true;
   for (const place of new Set([cwd, ...origins])) {
     if (!(await selectForSeat(agent, place, { config })).personal) allPersonal = false;
@@ -448,12 +448,14 @@ export async function createSeat({ slug, agent: requested, model, cwd, brief, pr
     createNode(slug);
     writeShared(slug, 'brief.md', brief);
     writeShared(slug, 'handoff.md', HANDOFF, { time: UNWRITTEN });
+    const autoClose = config.autoCloseCompletedChildren === true && slug !== 'coord' && !adopted && Boolean(clean(labels?.['tree.parent']));
     const initialSessions = adopted ? { [agent]: adopted.session } : sessionFor(agent);
     const created = newRecord(slug, {
       agent, model: model ?? null, cwd, labels: keptLabels(labels),
       sessions: initialSessions,
       previous: adopted ? [adopted.terminal] : [], origins,
       personal: !adopted && personal && (!origins.length || notes.personal),
+      ...(autoClose ? { auto_close: true } : {}),
       ...(slug !== 'coord' ? {
         generation: newId(),
         generationResult: null,
@@ -690,7 +692,7 @@ export async function restoreSeat(slug, { force = false, unattended = null } = {
         ...(isUnattended ? ['- 登録済みの待ちが終わったため、自動で作り直した'] : []),
         ...describeInterrupted(before),
       ], { isQuiet: isUnattended });
-      const { swap: ignored, swapped, terminal, ...rest } = before;
+      const { swap: ignored, swapped, terminal, released_at: releasedAt, ...rest } = before;
       const nextSessions = resume ? before.sessions : { ...withoutSession(before.sessions, agent), ...sessionFor(agent) };
       const next = {
         ...rest,
@@ -726,14 +728,14 @@ export const howToFixResult = slug => `${sharedDirectory(slug)}/result.md を直
 
 const UNFINISHED = { working: '作業中', blocked: '承認か回答を待っている', error: 'エラーで止まった' };
 
-export async function close(slug, { force = false, guard = async () => {} } = {}) {
+export async function close(slug, { force = false, onlySeat = false, guard = async () => {} } = {}) {
   return withNode(slug, async () => {
     const all = await readAllSessions();
     const stored = readRecord(assertSlug(slug));
     if (!stored || stored.phase === 'closed') throw notFound(`閉じる席が見つからない: ${slug}`);
     const record = settle(stored, all);
     if (record.kind === 'adopted') {
-      if (isLive(record, all.core, all.terminals)) throw new HctError(`${slug} は席ではないため、このコマンドでは終了しない。hct view の詳細で「閉じる」を選ぶか、エージェントを終了すればツリーから消える`);
+      if (onlySeat || isLive(record, all.core, all.terminals)) throw new HctError(`${slug} は席ではないため、このコマンドでは終了しない。hct view の詳細で「閉じる」を選ぶか、エージェントを終了すればツリーから消える`);
       writeRecord({ ...record, phase: 'closed' });
       return { record, forgotten: true };
     }
@@ -747,7 +749,7 @@ export async function close(slug, { force = false, guard = async () => {} } = {}
     const children = [
       ...live(all.terminals).filter(other => other.labels?.['tree.parent'] === slug || (own && other.parent === own && !other.labels?.['tree.parent'])).map(other => slugOf(other) ?? other.address),
       ...(own ? unmanagedChildren(all.terminals, own) : []).map(({ address }) => address),
-      ...records.filter(({ record: other }) => other?.kind === 'seat' && other.phase !== 'closed' && other.labels['tree.parent'] === slug).map(other => other.slug),
+      ...records.filter(({ record: other }) => other?.kind === 'seat' && !['closed', 'released'].includes(other.phase) && other.labels['tree.parent'] === slug).map(other => other.slug),
     ];
     if (children.length > 0) throw new HctError(`${slug} には子が残っている: ${[...new Set(children)].join(', ')}`);
     const result = resultState(slug, record);
@@ -789,6 +791,73 @@ export async function close(slug, { force = false, guard = async () => {} } = {}
     writeRecord({ ...record, phase: 'closed' });
     appendHistory(slug, { event: 'close' });
     return { record, forgotten: false };
+  });
+}
+
+export async function releaseSeat(slug, { guard = async () => {} } = {}) {
+  return withNode(slug, async () => {
+    const all = await readAllSessions();
+    const stored = readRecord(assertSlug(slug));
+    if (!stored || stored.kind !== 'seat' || stored.phase !== 'running') throw notFound(`解放できる席が見つからない: ${slug}`);
+    if (stored.auto_close !== true || slug === 'coord' || !clean(stored.labels?.['tree.parent'])) {
+      throw new HctError(`${slug} は自動解放の対象ではない`);
+    }
+    const record = settle(stored, all);
+    refuseElsewhere(record, all.core);
+    await requireOwnProcesses(slug, record, all);
+    const terminal = terminalOf(record, all);
+    if (!terminal) throw notFound(`${slug} の席は動いていない`);
+    refuseSelf(slug, terminal.address);
+    const own = record.terminal?.core === all.core ? record.terminal.address : null;
+    const records = listRecords();
+    const unreadable = records.find(({ error }) => error);
+    if (unreadable) throw new HctError(`${slug} に子が残っていないか確認できないため、解放しない。${unreadable.slug} の記録を読めない: ${unreadable.error}`);
+    const children = [
+      ...live(all.terminals).filter(other => other.labels?.['tree.parent'] === slug || (own && other.parent === own && !other.labels?.['tree.parent'])).map(other => slugOf(other) ?? other.address),
+      ...(own ? unmanagedChildren(all.terminals, own) : []).map(({ address }) => address),
+      ...records.filter(({ record: other }) => other?.kind === 'seat' && !['closed', 'released'].includes(other.phase) && other.labels['tree.parent'] === slug).map(other => other.slug),
+    ];
+    if (children.length > 0) throw new HctError(`${slug} には子が残っている: ${[...new Set(children)].join(', ')}`);
+    const result = resultState(slug, record);
+    if (result.problem) throw new HctError(`${slug} の結果は使えない: ${result.problem}`);
+    if (result.id) throw new HctError(`${slug} の結果をまだ読んでいない`);
+    const seat = readSeat(slug);
+    if (!seat?.alive || seat.pid !== terminal.pid || seat.phase !== 'running' || !['idle', 'done'].includes(terminal.status?.state)) {
+      throw new HctError(`${slug} のエージェントは待機中ではない`);
+    }
+    if (hasUnrecordedDone(slug, record, terminal)) {
+      throw new HctError(`${slug} の完了報告がまだ記録されていない`);
+    }
+    let waits;
+    try {
+      waits = (await listActive()).filter(wait => isMeantFor(wait, { address: record.terminal?.address, created: record.terminal?.created_ms, slug, previous: record.previous }));
+    } catch (error) {
+      throw new HctError(`${slug} の待ちが残っていないか確認できないため、解放しない: ${error.message}`);
+    }
+    if (waits.length > 0) throw new HctError(`${slug} の待ちが残っている`);
+    const session = conversationOf(record)?.session ?? record.sessions[record.agent] ?? null;
+    await guard({ all, record, terminal, seat, session });
+    const sessions = session ? { ...record.sessions, [record.agent]: session } : record.sessions;
+    writeRecord({ ...record, sessions, phase: 'releasing' });
+    await stopAgent(slug);
+    const late = dependents(await readAllSessions(), terminal.address);
+    if (late.length > 0) {
+      const resumeFlag = findTranscript(record.agent, session) ? ' --resume' : '';
+      throw new HctError(`${slug} のエージェントを止めている間に、席と一緒に終了する子が増えた: ${named(late)}。席のターミナルは残した。子を終えてから hct swap ${slug} ${record.agent}${resumeFlag} で再開するか、不要なら hct close ${slug} を実行する`);
+    }
+    await rpc('terminal.kill', { terminal: terminal.address });
+    await rpc('terminal.wait', { terminal: terminal.address });
+    await rpc('terminal.rm', { terminal: terminal.address });
+    const released = writeRecord({
+      ...record,
+      sessions,
+      phase: 'released',
+      released_at: new Date().toISOString(),
+      terminal: null,
+      previous: [...record.previous, record.terminal].filter(Boolean).slice(-MAX_PREVIOUS),
+    });
+    appendHistory(slug, { event: 'release', agent: record.agent, model: record.model, session });
+    return { record: released, session };
   });
 }
 

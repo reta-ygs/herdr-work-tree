@@ -144,6 +144,8 @@ function parseRecord(text, slug) {
   const valid = isObject(found) && found.version === VERSION && found.slug === slug && ['seat', 'adopted'].includes(found.kind)
     && typeof found.cwd === 'string' && path.isAbsolute(found.cwd) && isObject(found.labels) && isObject(found.sessions)
     && (found.origins === undefined || (Array.isArray(found.origins) && found.origins.every(place => typeof place === 'string')))
+    && (found.auto_close === undefined || typeof found.auto_close === 'boolean')
+    && (found.released_at === undefined || typeof found.released_at === 'string')
     && isPlace(found.terminal) && Array.isArray(found.previous) && found.previous.every(place => place !== null && isPlace(place));
   if (!valid) throw new HctError(`${controlFile(slug, 'node.json')} の内容を読み取れない`);
   return found;
@@ -382,12 +384,16 @@ export function reportOf(slug, record = null) {
     const time = found.mtimeMs;
     let mark = null;
     try { mark = JSON.parse(readShared(slug, 'reported.json')); } catch { mark = null; }
-    if (isObject(mark) && mark.id === found.id && isObject(mark.session)) return { time, session: mark.session };
-    const fileReport = record?.fileReport;
-    if (isObject(fileReport) && fileReport.status === 'done' && fileReport.done === 'done' && fileReport.resultId === found.id && isObject(fileReport.session)) {
-      return { time, session: fileReport.session };
+    if (isObject(mark) && mark.id === found.id && isObject(mark.session)) {
+      return { id: found.id, time, session: mark.session };
     }
-    return { time, session: null };
+    const fileReport = record?.fileReport;
+    if (isObject(fileReport) && fileReport.resultId === found.id && isObject(fileReport.session)
+      && fileReport.status === 'done' && fileReport.done === 'done'
+      && (record?.generation === undefined || fileReport.generation === record.generation)) {
+      return { id: found.id, time, session: fileReport.session };
+    }
+    return { id: found.id, time, session: null };
   } catch {
     return null;
   }

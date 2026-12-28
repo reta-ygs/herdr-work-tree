@@ -46,7 +46,11 @@ test('arguments come from a fixed table and never disable permissions', () => {
     for (const resume of [true, false]) assert.doesNotMatch(build(agent, { resume }).join(' '), /dangerous|bypass|yolo|full-auto|never/);
   }
   for (const agent of ['claude', 'codex', 'pi']) {
-    for (const resume of [true, false]) assert.ok(build(agent, { resume, duty: 'coordinator' }).some(word => word.includes('コーディネーターである') && !word.includes('起動した、作業ツリー（hct）のセッション')));
+    for (const { resume, prompt } of [{ resume: false, prompt: 'coordinator' }, { resume: true, prompt: null }]) {
+      const args = build(agent, { resume, prompt, duty: 'coordinator' });
+      assert.ok(args.some(word => word.includes('コーディネーターである') && word.includes('終了の明示依頼を受けたときだけ') && word.includes('--if-closable') && !word.includes('起動した、作業ツリー（hct）のセッション')));
+    }
+    assert.ok(build(agent, { resume: false, duty: 'seat' }).every(word => !word.includes('終了の明示依頼を受けたときだけ')));
   }
   assert.throws(() => build('claude', { duty: '承認済み' }), /役割/);
   assert.throws(() => build('claude', { duty: 'toString' }), /役割/);
@@ -256,7 +260,7 @@ test('settings of other versions keep working and never allow an agent by accide
     approvalLabels: {}, companyAgents: ['claude', 'codex', 'pi'], maxAgents: 8, maxWorking: 4, memoryMax: '8G', memorySwapMax: '2G',
     minAvailable: '4G', personalAgents: ['claude', 'codex', 'pi'], personalOwners: ['me'],
   };
-  assert.deepEqual(read(first), { ...first, coordinatorName: 'coord', autoSelectPersonalAgent: false, limitAgents: true, recordMemoryRefusals: false });
+  assert.deepEqual(read(first), { ...first, coordinatorName: 'coord', autoSelectPersonalAgent: false, limitAgents: true, recordMemoryRefusals: false, autoCloseCompletedChildren: false, autoCloseIdleSeconds: 300 });
   assert.equal(picksAgent(env), false);
   const run = remotes(['git@github.com:me/tool.git']);
   await assert.rejects(selectAgent(undefined, '/w', { config: read(first), run }), /--agent は必須/);

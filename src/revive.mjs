@@ -31,6 +31,8 @@ export function countStarts(record, ids, known, now) {
 export function whyNot(wait, entry, record, now) {
   const command = `hct up --restore ${entry.slug}`;
   if (entry.phase === 'closing') return `閉じる途中の席のため作り直さない。続き: hct close ${entry.slug}`;
+  if (entry.phase === 'releasing') return `解放の途中で中断した席のため、自動では作り直さない。復元するなら ${command}、不要なら hct close ${entry.slug}`;
+  if (entry.phase === 'released') return `完了後に解放した席のため、自動では作り直さない。続けるなら ${command}`;
   if (!isAutomatic(entry)) return `席は再起動で失われたのではないため、自動では作り直さない（${entry.reason}）。続けるなら ${command}`;
   if (!entry.resumable) return `同じ会話を再開できないため、席を自動では作り直さない。続けるなら ${command}`;
   const { agent, session } = wait.ext?.conversation ?? {};
