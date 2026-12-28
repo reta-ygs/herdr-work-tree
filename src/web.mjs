@@ -1,0 +1,719 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { HctError, usageError } from './errors.mjs';
+import { clean } from './text.mjs';
+import { createDemoStore } from './web-sample.mjs';
+import {
+  computeDependencyMetrics,
+  defaultSources,
+  fetchFromSource,
+  flattenNodes,
+  loadSourcesFile,
+  replyToSource,
+  sanitizeBoard,
+  validateWaitId,
+} from './web-sources.mjs';
+
+const STATIC_DIR = fileURLToPath(new URL('./web/', import.meta.url));
+const SESSION_COOKIE = 'hct_web_session';
+const MAX_BODY_BYTES = 32 * 1024;
+const MAX_NOTE_LENGTH = 4_000;
+const MAX_IDEMPOTENCY_CACHE = 200;
+const DEFAULT_PORT = 4380;
+const DEFAULT_POLL_MS = 15_000;
+const LOOPBACK_HOST = '127.0.0.1';
+const ADDED_NOTE = '\n補足: ';
+
+const TIER_ORDER = {
+  human: 0,
+  approval: 0,
+  resumable: 1,
+  stopped: 2,
+  others: 3,
+  planned: 4,
+  closable: 5,
+};
+
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+].join('; ');
+
+const STATIC_FILES = new Map([
+  ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
+  ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8' }],
+  ['/app.js', { file: 'app.js', type: 'text/javascript; charset=utf-8' }],
+]);
+
+function timingEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function parseCookies(header) {
+  const cookies = new Map();
+  if (typeof header !== 'string') return cookies;
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index <= 0) continue;
+    const key = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (key) cookies.set(key, value);
+  }
+  return cookies;
+}
+
+function setSecurityHeaders(res) {
+  res.setHeader('Content-Security-Policy', CSP);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cache-Control', 'no-store');
+}
+
+function sendJson(res, status, payload) {
+  setSecurityHeaders(res);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(payload));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', chunk => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error('リクエスト本文が大きすぎる'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8');
+      if (!text.trim()) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          reject(Object.assign(new Error('JSON オブジェクトが必要'), { status: 400 }));
+          return;
+        }
+        resolve(parsed);
+      } catch {
+        reject(Object.assign(new Error('JSON 形式が正しくない'), { status: 400 }));
+      }
+    });
+    req.on('error', () => reject(Object.assign(new Error('リクエストを読み取れない'), { status: 400 })));
+  });
+}
+
+function allowedHosts(port) {
+  return new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+}
+
+function allowedOrigins(port) {
+  return new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
+}
+
+function isAllowedHost(req, port) {
+  const host = typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '';
+  return allowedHosts(port).has(host);
+}
+
+function isAllowedOrigin(req, port) {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().toLowerCase() : '';
+  if (!allowedOrigins(port).has(origin)) return false;
+  const fetchSite = typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'].trim().toLowerCase() : '';
+  if (fetchSite && !['same-origin', 'none'].includes(fetchSite)) return false;
+  return true;
+}
+
+function isJsonContentType(req) {
+  const type = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'].toLowerCase() : '';
+  return type === 'application/json' || type.startsWith('application/json;');
+}
+
+function itemKey(sourceId, item) {
+  if (item.wait?.id) return `wait:${sourceId}:${item.wait.id}`;
+  return `seat:${sourceId}:${item.address ?? 'unknown'}:${item.category}`;
+}
+
+function canReplyFor(sourceState, item, serverAllowReplies, isDemo) {
+  const { wait } = item;
+  if (!wait) {
+    if (item.category === 'approval') return { ok: false, reason: '実行権限の許可は端末で直接行います（Web からは代理承認できません）' };
+    return { ok: false, reason: '回答対象の待ちではありません' };
+  }
+  if (wait.owner) return { ok: false, reason: 'ほかの利用者が登録した待ちには回答できません' };
+  if (wait.category !== 'human' || !['question', 'review'].includes(wait.kind)) {
+    return { ok: false, reason: '質問と確認の待ちだけが Web から回答できます' };
+  }
+  if (!isDemo && (!serverAllowReplies || !sourceState.source.allowReplies)) {
+    return { ok: false, reason: '読み取り専用モードです（起動時に --allow-replies を指定すると回答できます）' };
+  }
+  if (sourceState.status !== 'ok') {
+    return { ok: false, reason: '最新の状態を取得できていないため回答できません' };
+  }
+  return { ok: true, reason: null };
+}
+
+function rankTier(item) {
+  if (item.wait?.category === 'human') return 0;
+  return TIER_ORDER[item.category] ?? 3;
+}
+
+function buildAggregatedBoard(states, { demo, allowReplies }) {
+  const sources = [];
+  const items = [];
+  const nodes = [];
+  const dependencies = [];
+  const summary = {
+    user: 0,
+    resumable: 0,
+    stopped: 0,
+    others: 0,
+    planned: 0,
+    questions: 0,
+    working: 0,
+    agents: 0,
+    closable: 0,
+    okSources: 0,
+    staleSources: 0,
+    errorSources: 0,
+  };
+
+  for (const state of states.values()) {
+    const { source, data } = state;
+    if (state.status === 'ok') summary.okSources += 1;
+    else if (state.status === 'stale') summary.staleSources += 1;
+    else summary.errorSources += 1;
+
+    sources.push({
+      id: source.id,
+      label: source.label,
+      kind: source.kind,
+      status: state.status,
+      allowReplies: demo || (allowReplies && source.allowReplies),
+      checkedAt: state.checkedAt,
+      lastOkAt: state.lastOkAt,
+      snapshotVersion: state.snapshotVersion,
+      error: state.error,
+      boardErrors: data ? data.errors : null,
+      summary: data ? data.summary : null,
+      limits: data ? data.limits : [],
+      lost: data ? data.lost : [],
+      dependenciesKnown: data ? data.dependencies !== null : false,
+    });
+
+    if (!data) continue;
+
+    summary.user += data.summary.user;
+    summary.resumable += data.summary.resumable;
+    summary.stopped += data.summary.stopped;
+    summary.others += data.summary.others;
+    summary.planned += data.summary.planned;
+    summary.questions += data.summary.questions;
+    summary.working += data.summary.working;
+    summary.agents += data.summary.agents;
+    summary.closable += data.summary.closable;
+
+    const nodeMap = flattenNodes(data.nodes);
+    const metrics = computeDependencyMetrics(data.dependencies);
+
+    nodes.push({
+      sourceId: source.id,
+      sourceLabel: source.label,
+      status: state.status,
+      roots: data.nodes,
+    });
+
+    if (Array.isArray(data.dependencies)) {
+      for (const edge of data.dependencies) {
+        dependencies.push({
+          ...edge,
+          sourceId: source.id,
+          sourceLabel: source.label,
+        });
+      }
+    }
+
+    for (const item of data.items) {
+      const node = item.address ? nodeMap.get(item.address) ?? null : null;
+      const addrMetrics = item.address ? metrics.byAddress.get(item.address) ?? null : null;
+      const waitMetrics = item.wait?.id ? metrics.byWait.get(item.wait.id) ?? null : null;
+      const unblockCount = Math.max(item.held ?? 0, addrMetrics?.unblockCount ?? 0);
+      const replyCheck = canReplyFor(state, item, allowReplies, demo);
+
+      items.push({
+        key: itemKey(source.id, item),
+        sourceId: source.id,
+        sourceLabel: source.label,
+        sourceStatus: state.status,
+        snapshotVersion: state.snapshotVersion,
+        tier: rankTier(item),
+        address: item.address,
+        name: item.name,
+        category: item.category,
+        label: item.label,
+        text: item.text,
+        title: item.title,
+        since: item.since,
+        links: item.links,
+        wait: item.wait,
+        node: node
+          ? {
+              address: node.address,
+              slug: node.slug,
+              role: node.role,
+              agent: node.agent,
+              status: node.status,
+              reason: node.reason,
+              title: node.title,
+              note: node.note,
+              seat: node.seat,
+              closing: node.closing,
+              links: node.links,
+              waits: node.waits,
+            }
+          : null,
+        dependenciesKnown: metrics.known,
+        unblockCount,
+        downstreamNames: addrMetrics?.downstreamNames ?? [],
+        blocks: addrMetrics?.blocks ?? [],
+        blockedBy: addrMetrics?.blockedBy ?? [],
+        inCycle: Boolean(addrMetrics?.inCycle || waitMetrics?.cycle),
+        canReply: replyCheck.ok,
+        replyBlockedReason: replyCheck.reason,
+      });
+    }
+  }
+
+  items.sort((a, b) => (
+    a.tier - b.tier
+    || b.unblockCount - a.unblockCount
+    || String(a.since ?? '').localeCompare(String(b.since ?? ''))
+    || a.key.localeCompare(b.key)
+  ));
+
+  return {
+    generatedAt: new Date().toISOString(),
+    demo,
+    allowReplies: demo || allowReplies,
+    summary,
+    sources,
+    items,
+    nodes,
+    dependencies,
+  };
+}
+
+export async function createWebServer({
+  port = DEFAULT_PORT,
+  sources: customSources = null,
+  demo = false,
+  allowReplies = false,
+  token = crypto.randomBytes(32).toString('hex'),
+  pollMs = DEFAULT_POLL_MS,
+  fetcher = null,
+  replier = null,
+} = {}) {
+  const demoStore = demo ? createDemoStore() : null;
+  const sourceList = demo ? demoStore.sources : customSources ?? defaultSources();
+  const states = new Map(sourceList.map(source => [
+    source.id,
+    {
+      source,
+      status: 'error',
+      checkedAt: null,
+      lastOkAt: null,
+      snapshotVersion: 0,
+      error: '初回取得前',
+      data: null,
+    },
+  ]));
+
+  const sessions = new Map();
+  const inFlight = new Set();
+  const completedKeys = new Map();
+
+  const rememberIdempotency = (key, payload) => {
+    if (completedKeys.size >= MAX_IDEMPOTENCY_CACHE) {
+      const oldest = completedKeys.keys().next().value;
+      completedKeys.delete(oldest);
+    }
+    completedKeys.set(key, payload);
+  };
+
+  async function refreshSource(sourceId) {
+    const state = states.get(sourceId);
+    if (!state) return;
+    const now = new Date().toISOString();
+    try {
+      const raw = demo
+        ? demoStore.read(sourceId)
+        : fetcher
+          ? await fetcher(state.source)
+          : await fetchFromSource(state.source);
+      state.data = sanitizeBoard(raw);
+      state.status = 'ok';
+      state.checkedAt = now;
+      state.lastOkAt = now;
+      state.snapshotVersion += 1;
+      state.error = null;
+    } catch (error) {
+      state.checkedAt = now;
+      state.error = clean(error?.message || '状態を取得できない').slice(0, 240);
+      state.status = state.data ? 'stale' : 'error';
+    }
+  }
+
+  async function refreshAll() {
+    await Promise.all([...states.keys()].map(id => refreshSource(id)));
+  }
+
+  const getBoard = () => buildAggregatedBoard(states, { demo, allowReplies });
+
+  function getSession(req) {
+    const cookieId = parseCookies(req.headers.cookie).get(SESSION_COOKIE);
+    if (!cookieId) return null;
+    return sessions.get(cookieId) ?? null;
+  }
+
+  function createSession() {
+    const sessionId = crypto.randomBytes(32).toString('hex');
+    const csrfToken = crypto.randomBytes(24).toString('hex');
+    sessions.set(sessionId, { sessionId, csrfToken, createdAt: Date.now() });
+    return { sessionId, csrfToken };
+  }
+
+  function cookieHeader(sessionId, clear = false) {
+    if (clear) return `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
+    return `${SESSION_COOKIE}=${sessionId}; HttpOnly; SameSite=Strict; Path=/`;
+  }
+
+  async function handleReply(req, res) {
+    const body = await readJsonBody(req);
+    const sourceId = typeof body.sourceId === 'string' ? body.sourceId : '';
+    const waitId = typeof body.waitId === 'string' ? body.waitId : '';
+    const waitKind = typeof body.waitKind === 'string' ? body.waitKind : '';
+    const action = typeof body.action === 'string' ? body.action : '';
+    const snapshotVersion = Number(body.snapshotVersion);
+    const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+
+    if (!sourceId || !states.has(sourceId)) {
+      sendJson(res, 400, { error: '指定された環境は登録されていません' });
+      return;
+    }
+    if (!idempotencyKey || idempotencyKey.length > 80) {
+      sendJson(res, 400, { error: '重複送信防止キーが必要です' });
+      return;
+    }
+    const cachedKey = `${sourceId}:${waitId}:${idempotencyKey}`;
+    if (completedKeys.has(cachedKey)) {
+      sendJson(res, 200, { ...completedKeys.get(cachedKey), duplicate: true, board: getBoard() });
+      return;
+    }
+
+    try {
+      validateWaitId(waitId);
+    } catch (error) {
+      sendJson(res, 400, { error: error.message });
+      return;
+    }
+
+    const state = states.get(sourceId);
+    if (!demo && (!allowReplies || !state.source.allowReplies)) {
+      sendJson(res, 403, { error: 'この環境では Web からの回答操作は無効です' });
+      return;
+    }
+    if (state.status !== 'ok' || !state.data) {
+      sendJson(res, 409, { error: '環境の状態が古いか取得失敗中のため回答できません。更新してからやり直してください' });
+      return;
+    }
+    if (!Number.isInteger(snapshotVersion) || snapshotVersion !== state.snapshotVersion) {
+      sendJson(res, 409, { error: 'データが更新されたため中止しました。最新の内容を確認してからやり直してください' });
+      return;
+    }
+
+    const targetItem = state.data.items.find(item => item.wait?.id === waitId);
+    if (!targetItem || !targetItem.wait) {
+      sendJson(res, 409, { error: '対象の待ちはすでに終了しているか見つかりません' });
+      return;
+    }
+    const { wait } = targetItem;
+    if (wait.owner || wait.category !== 'human' || !['question', 'review'].includes(wait.kind)) {
+      sendJson(res, 403, { error: 'この待ちには Web から回答できません' });
+      return;
+    }
+    if (waitKind !== wait.kind) {
+      sendJson(res, 409, { error: '待ちの種類が最新状態と一致しません' });
+      return;
+    }
+
+    const rawNote = typeof body.note === 'string' ? body.note.trim() : '';
+    let finalNote = rawNote;
+
+    if (wait.kind === 'question') {
+      if (action !== 'answered') {
+        sendJson(res, 400, { error: '質問への操作が正しくありません' });
+        return;
+      }
+      if (body.optionIndex !== undefined && body.optionIndex !== null) {
+        if (!Number.isInteger(body.optionIndex) || body.optionIndex < 0 || body.optionIndex >= wait.options.length) {
+          sendJson(res, 400, { error: '選択肢の指定が正しくありません' });
+          return;
+        }
+        const chosen = wait.options[body.optionIndex];
+        finalNote = rawNote ? `${chosen}${ADDED_NOTE}${rawNote}` : chosen;
+      }
+      if (!finalNote) {
+        sendJson(res, 400, { error: '回答内容または選択肢を指定してください' });
+        return;
+      }
+    } else {
+      if (!['approved', 'changes'].includes(action)) {
+        sendJson(res, 400, { error: '確認への操作は承認または変更依頼のみです' });
+        return;
+      }
+      if (action === 'changes' && !finalNote) {
+        sendJson(res, 400, { error: '変更依頼では理由の文章が必要です' });
+        return;
+      }
+    }
+
+    if (finalNote.length > MAX_NOTE_LENGTH) {
+      sendJson(res, 400, { error: `回答は ${MAX_NOTE_LENGTH} 文字以内にしてください` });
+      return;
+    }
+
+    const lockKey = `${sourceId}:${waitId}`;
+    if (inFlight.has(lockKey)) {
+      sendJson(res, 409, { error: '同じ待ちへの回答を処理中です' });
+      return;
+    }
+
+    inFlight.add(lockKey);
+    try {
+      const result = demo
+        ? demoStore.reply(sourceId, waitId, { action, note: finalNote })
+        : replier
+          ? await replier(state.source, { waitId, waitKind: wait.kind, action, note: finalNote })
+          : await replyToSource(state.source, { waitId, waitKind: wait.kind, action, note: finalNote });
+      await refreshSource(sourceId);
+      const response = { ok: true, result };
+      rememberIdempotency(cachedKey, response);
+      sendJson(res, 200, { ...response, board: getBoard() });
+    } catch (error) {
+      sendJson(res, 502, { error: clean(error?.message || '回答の記録に失敗しました').slice(0, 240) });
+    } finally {
+      inFlight.delete(lockKey);
+    }
+  }
+
+  let actualPort = port;
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (!isAllowedHost(req, actualPort)) {
+        sendJson(res, 403, { error: '許可されていない Host ヘッダーです' });
+        return;
+      }
+
+      const parsedUrl = new URL(req.url ?? '/', `http://${LOOPBACK_HOST}:${actualPort}`);
+      const { pathname } = parsedUrl;
+
+      if (req.method === 'GET' && pathname === '/' && parsedUrl.searchParams.has('token')) {
+        const candidate = parsedUrl.searchParams.get('token') ?? '';
+        if (!timingEqual(candidate, token)) {
+          sendJson(res, 401, { error: '認証トークンが正しくありません' });
+          return;
+        }
+        const { sessionId } = createSession();
+        setSecurityHeaders(res);
+        res.writeHead(303, {
+          Location: '/',
+          'Set-Cookie': cookieHeader(sessionId),
+        });
+        res.end();
+        return;
+      }
+
+      if (req.method === 'GET' && STATIC_FILES.has(pathname)) {
+        const { file, type } = STATIC_FILES.get(pathname);
+        const content = fs.readFileSync(`${STATIC_DIR}${file}`);
+        setSecurityHeaders(res);
+        res.writeHead(200, { 'Content-Type': type });
+        res.end(content);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/session') {
+        const session = getSession(req);
+        if (!session) {
+          sendJson(res, 200, { authenticated: false, demo, allowReplies: false, csrfToken: null });
+          return;
+        }
+        sendJson(res, 200, {
+          authenticated: true,
+          demo,
+          allowReplies: demo || allowReplies,
+          csrfToken: session.csrfToken,
+        });
+        return;
+      }
+
+      if (req.method === 'POST') {
+        if (!isAllowedOrigin(req, actualPort)) {
+          sendJson(res, 403, { error: '許可されていない Origin です' });
+          return;
+        }
+        if (!isJsonContentType(req)) {
+          sendJson(res, 415, { error: 'Content-Type は application/json が必要です' });
+          return;
+        }
+
+        if (pathname === '/api/login') {
+          const body = await readJsonBody(req);
+          if (!timingEqual(body.token ?? '', token)) {
+            sendJson(res, 401, { error: '認証トークンが正しくありません' });
+            return;
+          }
+          const { sessionId, csrfToken } = createSession();
+          setSecurityHeaders(res);
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Set-Cookie': cookieHeader(sessionId),
+          });
+          res.end(JSON.stringify({ ok: true, csrfToken }));
+          return;
+        }
+
+        const session = getSession(req);
+        if (!session) {
+          sendJson(res, 401, { error: '認証が必要です' });
+          return;
+        }
+        const csrfHeader = typeof req.headers['x-hct-csrf'] === 'string' ? req.headers['x-hct-csrf'] : '';
+        if (!timingEqual(csrfHeader, session.csrfToken)) {
+          sendJson(res, 403, { error: 'CSRF トークンが一致しません' });
+          return;
+        }
+
+        if (pathname === '/api/logout') {
+          sessions.delete(session.sessionId);
+          setSecurityHeaders(res);
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Set-Cookie': cookieHeader('', true),
+          });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+
+        if (pathname === '/api/reply') {
+          await handleReply(req, res);
+          return;
+        }
+
+        sendJson(res, 404, { error: '見つかりません' });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/board') {
+        const session = getSession(req);
+        if (!session) {
+          sendJson(res, 401, { error: '認証が必要です' });
+          return;
+        }
+        if (parsedUrl.searchParams.get('refresh') === '1') {
+          await refreshAll();
+        }
+        sendJson(res, 200, getBoard());
+        return;
+      }
+
+      sendJson(res, 404, { error: '見つかりません' });
+    } catch (error) {
+      const status = Number.isInteger(error?.status) ? error.status : 500;
+      sendJson(res, status, { error: status >= 500 ? '内部エラーが発生しました' : clean(error.message) });
+    }
+  });
+
+  await refreshAll();
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, LOOPBACK_HOST, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+
+  actualPort = server.address().port;
+  const timer = pollMs > 0 ? setInterval(() => { refreshAll().catch(() => {}); }, pollMs) : null;
+  if (timer) timer.unref();
+
+  const close = () => new Promise(resolve => {
+    if (timer) clearInterval(timer);
+    server.close(() => resolve());
+  });
+
+  return {
+    server,
+    port: actualPort,
+    url: `http://${LOOPBACK_HOST}:${actualPort}/`,
+    loginUrl: `http://${LOOPBACK_HOST}:${actualPort}/?token=${token}`,
+    token,
+    refreshAll,
+    refreshSource,
+    getState: getBoard,
+    close,
+  };
+}
+
+export async function runWeb({ port = DEFAULT_PORT, sourcesFile = null, demo = false, allowReplies = false } = {}) {
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+    throw usageError('--port は 0〜65535 の整数で指定する');
+  }
+  if (demo && sourcesFile) {
+    throw usageError('--demo と --sources は同時に指定できない');
+  }
+  const sources = sourcesFile ? loadSourcesFile(sourcesFile) : null;
+  const instance = await createWebServer({ port, sources, demo, allowReplies });
+
+  process.stdout.write([
+    `hct web を起動した: ${instance.url}`,
+    `ログイン用 URL（初回のみ使用）: ${instance.loginUrl}`,
+    `モード: ${demo ? 'デモ（架空の 2 環境・模擬回答）' : sourcesFile ? `設定ファイル（${sources.length} 環境）` : 'ローカル環境'}`,
+    `回答操作: ${demo ? '模擬回答のみ有効' : allowReplies ? '有効（許可された環境の質問・確認のみ）' : '無効（読み取り専用）'}`,
+    'Ctrl+C で停止する',
+    '',
+  ].join('\n'));
+
+  await new Promise(resolve => {
+    const stop = async () => {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+      await instance.close();
+      resolve();
+    };
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+  });
+}

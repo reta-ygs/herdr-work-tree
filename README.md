@@ -180,7 +180,11 @@ Start with the sessions you already have:
 ```sh
 hct ls
 hct view
+hct web --demo
 ```
+
+`hct web` starts an explicit loopback-only (`127.0.0.1`) web UI with token authentication.
+By default it reads the local `hct` in read-only mode; pass `--sources <file.json>` for a fixed server-side list of trusted environments, `--demo` for the built-in fictitious two-environment demo, and `--allow-replies` to enable answering questions and reviews (`hct answered` / `hct ok`, never terminal input or permission prompts).
 
 Then open the coordinator, an agent that splits work and hands it to others, and tell it what you want done:
 
@@ -212,7 +216,7 @@ Read this before you install it. hct acts on your behalf:
 - **It starts agents.** `hct up`, `hct run`, `hct swap` and `hct up --restore` start Claude Code, Codex or pi in the folder you name, or Antigravity CLI if you allowed it. It passes no option that skips permission prompts. Claude Code and Antigravity CLI get only access to the seat's own `shared/` folder in addition. **Codex always runs with the `workspace-write` sandbox**, whatever your Codex configuration says: even if you set `read-only`, it may write in that folder and in `shared/`.
 - **It types into sessions.** Answers and messages that you confirm in `hct view` are typed into the session. For a wait registered with `--resume`, the timer types the registered instruction by itself, once.
 - **It can start an agent while you are away.** When a wait with `--resume` ends and its seat was lost in a reboot, the timer makes that seat again with the same conversation.
-- **It does not answer for you.** It never answers a permission prompt.
+- **It does not answer for you.** It never answers a permission prompt. `hct web` binds only to `127.0.0.1`, requires a per-run token and CSRF/Host/Origin checks, keeps replies disabled by default, and never executes terminal input or forced seat actions.
 - **It can end sessions.** Only `hct swap` and `hct close` for seats, and the confirmation screen of `hct view`.
 - **It reads** your GitHub data through the existing login of `gh`, and the local conversation records of Claude Code and Codex to find usage limits. It never writes to GitHub.
 - **It stores** titles, questions, answers and instructions in the local database, and briefs, handovers and results under `~/.local/state/hct`. Do not put credentials in them.

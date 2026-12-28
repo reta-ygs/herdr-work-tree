@@ -28,6 +28,7 @@ import { TITLE_LABEL } from './titles.mjs';
 import { assertSlug, checkPlacement, findSession, planAdoption, slugOf } from './tree.mjs';
 import { restore, up } from './up.mjs';
 import { view } from './view.mjs';
+import { runWeb } from './web.mjs';
 import { LOOKS_LIKE_ID, buildWait, cancel, closeQuestion, completeWork, confirm, finish, isWaitId, listActive, listReports, readWait, register, registerWork, shortId, targetOf, waitsFor, workRef } from './waits.mjs';
 
 const DEFAULT_THEN = '回答に沿って作業を続ける';
@@ -95,6 +96,11 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       待機中のセッションは、詳細で「閉じる」を選び、残っているもの・終了するもの・再開のコマンドを確かめてから y を 1回だけ押すと終了できる。Enter では終了しない。自動では閉じない
       質問のタブには、作業中のものも含めて、答えていない質問と確認をすべて表示する
       未管理のセッションは隠す。一番下の行か --all で表示する
+  hct web [--port <ポート>] [--sources <設定ファイル>] [--demo] [--allow-replies]
+      ループバック（127.0.0.1）限定の Web GUI サーバーを明示起動する（既定ポートは 4380）
+      起動時に認証トークンを発行し、未認証のリクエストには実データを返さない
+      既定はローカル環境の読み取り専用。--sources に信頼済みの固定取得先 JSON を渡すと複数環境を同じ画面で見渡せる
+      --demo は架空の 2 環境（同名席あり）と模擬回答だけで動かす。--allow-replies は許可された環境の質問・確認への回答を有効にする（端末操作や代理承認は不可）
   hct adopt <ターミナル> --as <slug> [--title <題名>] [--parent <slug>] [--subject <参照>] [--url <URL>]...
       既存のセッションをツリーに加える。ラベルだけを付け、動作には触れない
       --parent "" で親の指定を外す。関連先の登録は hct link と同じ
@@ -867,6 +873,17 @@ const commands = {
   view: async args => {
     const { options } = parse(args, { all: flag }, []);
     await view({ all: options.all });
+  },
+  web: async args => {
+    const { options } = parse(args, { port: string, sources: string, demo: flag, 'allow-replies': flag }, []);
+    const port = options.port === undefined ? 4380 : Number(options.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65_535) throw usageError('--port は 0〜65535 の整数で指定する');
+    await runWeb({
+      port,
+      sourcesFile: options.sources ?? null,
+      demo: Boolean(options.demo),
+      allowReplies: Boolean(options['allow-replies']),
+    });
   },
 };
 

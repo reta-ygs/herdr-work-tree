@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>hct Web</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="login-view" class="login-shell" hidden>
+    <main class="login-panel">
+      <div class="login-brand">
+        <span class="brand-mark">hct</span>
+        <span id="login-mode-badge" class="badge badge-neutral">認証が必要</span>
+      </div>
+      <h1 class="login-title">作業ツリーを開く</h1>
+      <p class="login-desc">起動時に表示された認証トークンを入力するか、ログイン用 URL から開いてください。この画面はループバック（127.0.0.1）限定で動作します。</p>
+      <form id="login-form" class="login-form" autocomplete="off">
+        <label class="field-label" for="token-input">認証トークン</label>
+        <input id="token-input" class="text-input" type="password" name="token" required spellcheck="false" autocomplete="off" placeholder="起動ログのトークンを貼り付け">
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button id="login-submit" class="btn btn-primary" type="submit">認証して開く</button>
+      </form>
+    </main>
+  </div>
+
+  <div id="app-view" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-mark">hct</span>
+        <span id="mode-badge" class="badge"></span>
+        <span id="reply-mode-badge" class="badge"></span>
+      </div>
+      <div id="summary-strip" class="summary-strip" aria-label="全体の件数"></div>
+      <div class="topbar-right">
+        <span id="updated-at" class="meta-text"></span>
+        <button id="refresh-btn" class="btn btn-secondary" type="button">更新</button>
+        <button id="logout-btn" class="btn btn-ghost" type="button">終了</button>
+      </div>
+    </header>
+
+    <section class="toolbar" aria-label="絞り込みと表示切替">
+      <div id="source-filters" class="filter-group" role="group" aria-label="環境で絞り込む"></div>
+      <div id="view-tabs" class="tab-group" role="tablist" aria-label="表示の切り替え"></div>
+    </section>
+
+    <div id="status-banner" class="status-banner" role="status" hidden></div>
+
+    <main class="workspace">
+      <section class="list-pane" aria-label="一覧">
+        <div id="list-header" class="pane-header"></div>
+        <div id="list-body" class="list-body" role="listbox" aria-label="作業一覧"></div>
+      </section>
+      <section class="detail-pane" aria-label="詳細">
+        <div id="detail-body" class="detail-body"></div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
