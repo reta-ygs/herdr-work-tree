@@ -15,13 +15,34 @@ const SECRET_WORDS = new Set([
   'session', 'sessionid', 'sid', 'cookie', 'jwt', 'bearer',
 ]);
 const SECRET_JOINED = /^(?:api|access|secret|private|signing|client|app|consumer|webhook)?key$|^(?:client|app|consumer|webhook|shared|signing)?secret$|^(?:access|id|refresh|auth|oauth|csrf|xsrf|session|bearer|api)token$|^sessionid$|^passphrase$/i;
-export const SECRET_TOKEN = /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/;
+export const SECRET_TOKEN = /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,})/;
+const B64URL_CHAR = /[A-Za-z0-9_-]/;
+const B64URL = /^[A-Za-z0-9_-]+$/;
 
 const strip = text => stripVTControlCharacters(text).replace(CONTROLS, '');
 
 function decodePart(text) {
   try { return decodeURIComponent(text); } catch { return text; }
 }
+
+function hasJwt(text) {
+  for (let dot = text.indexOf('.eyJ'); dot >= 0; dot = text.indexOf('.eyJ', dot + 4)) {
+    let start = dot;
+    while (start > 0 && B64URL_CHAR.test(text[start - 1])) start -= 1;
+    const header = text.slice(start, dot);
+    const headerAt = header.indexOf('eyJ');
+    if (headerAt < 0 || header.length - headerAt < 13) continue;
+    const secondDot = text.indexOf('.', dot + 4);
+    if (secondDot < 0 || secondDot - (dot + 1) < 13) continue;
+    if (!B64URL.test(text.slice(dot + 1, secondDot))) continue;
+    let end = secondDot + 1;
+    while (end < text.length && B64URL_CHAR.test(text[end])) end += 1;
+    if (end - (secondDot + 1) >= 10) return true;
+  }
+  return false;
+}
+
+export const hasSecretToken = text => SECRET_TOKEN.test(text) || hasJwt(text);
 
 export function isSecretParam(name) {
   const text = decodePart(String(name ?? '')).trim();
@@ -40,7 +61,7 @@ function hasSecretPairs(text) {
       const key = part.slice(0, eq);
       const rawValue = part.slice(eq + 1);
       const value = decodePart(rawValue);
-      if (isSecretParam(key) || SECRET_TOKEN.test(rawValue) || SECRET_TOKEN.test(value)) return true;
+      if (isSecretParam(key) || hasSecretToken(rawValue) || hasSecretToken(value)) return true;
     }
   }
   return false;
@@ -50,10 +71,10 @@ export function hasSecretUrl(parsed) {
   if (!parsed) return false;
   if (parsed.username || parsed.password) return true;
   for (const [key, value] of parsed.searchParams) {
-    if (isSecretParam(key) || SECRET_TOKEN.test(value) || SECRET_TOKEN.test(decodePart(value))) return true;
+    if (isSecretParam(key) || hasSecretToken(value) || hasSecretToken(decodePart(value))) return true;
   }
   if (hasSecretPairs(parsed.search.slice(1)) || hasSecretPairs(parsed.hash.slice(1))) return true;
-  return SECRET_TOKEN.test(parsed.href) || SECRET_TOKEN.test(decodePart(parsed.href));
+  return hasSecretToken(parsed.href) || hasSecretToken(decodePart(parsed.href));
 }
 
 export function trustedUrl(url) {

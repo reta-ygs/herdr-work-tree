@@ -11,8 +11,8 @@ import { detailParts } from '../src/detail.mjs';
 import { hyperlink } from '../src/hyperlinks.mjs';
 import { requirePullRequest } from '../src/kinds.mjs';
 import { compactLinks, describeLinks, editLinks, linkLines, parseFilters, parseLink, readLinks } from '../src/links.mjs';
-import { keptLabels, newRecord, readRecord, recordLabels, storedLinkUrls, writeRecord } from '../src/nodes.mjs';
-import { findLost } from '../src/observe.mjs';
+import { keptLabels, newRecord, readRecord, recordLabels, storedLinkUrls, withNode, writeRecord } from '../src/nodes.mjs';
+import { findLost, observe } from '../src/observe.mjs';
 import { describeRole } from '../src/role.mjs';
 
 const NOW = Date.parse('2026-12-27T00:00:00.000Z');
@@ -697,4 +697,88 @@ test('previously saved rejected URLs can be removed individually without deletin
   const skillText = fs.readFileSync(path.resolve(import.meta.dirname, '../skills/work-tree/SKILL.md'), 'utf8');
   assert.ok(!skillText.includes('node.json'));
   assert.ok(!skillText.includes('control/'));
+});
+
+test('JWT scan stays linear on repeated prefixes, removal hides scheme-less URLs, help documents policy, and observe waits on node lock', async () => {
+  const repeatedProject = `https://linear.app/acme/project/${'eyJ'.repeat(6000)}-0123456789ab`;
+  assert.equal(parseLink('project', repeatedProject).url, repeatedProject);
+  assert.equal(readLinks({ labels: { 'link.project': repeatedProject } }, 'project')[0].url, repeatedProject);
+
+  const syntheticJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJhbGljZSJ9', 'dummySignature12345'].join('.');
+  assert.throws(() => parseLink('project', `https://linear.app/acme/project/${syntheticJwt}-0123456789ab`), error => error.exitCode === 2);
+  assert.throws(() => parseLink('url', `https://docs.example.com/app#${syntheticJwt}`), error => error.exitCode === 2);
+  assert.equal(parseLink('url', 'https://docs.example.com/spec?v=eyJshort.eyJshort.short').url, 'https://docs.example.com/spec?v=eyJshort.eyJshort.short');
+
+  const existing = { 'link.pr': 'acme/shop#41', 'link.issue': 'TSK-711' };
+  const secretToken = 'dummy_opaque_val_321';
+  for (const raw of [
+    `example.com/path?code=${secretToken}`,
+    `example.com#section=${secretToken}`,
+    `code=${secretToken}`,
+    'acme/shop#999',
+  ]) {
+    assert.throws(
+      () => editLinks({ labels: existing }, { remove: [raw] }),
+      error => error.exitCode === 3 && !error.message.includes(secretToken) && !error.message.includes('example.com') && !error.message.includes('acme/shop#999'),
+      raw,
+    );
+  }
+  assert.equal(editLinks({ labels: existing }, { remove: ['acme/shop#41'] })['link.pr'], '');
+  assert.throws(() => editLinks({ labels: existing }, { remove: ['TSK-999'] }), error => error.exitCode === 3 && error.message.includes('TSK-999'));
+
+  const helpText = execFileSync(process.execPath, [HCT, '--help'], { encoding: 'utf8' });
+  assert.match(helpText, /認証情報や秘密情報を含み得る URL は登録を拒否/);
+  assert.match(helpText, /保存済みの値も一覧・引き継ぎ・復元時には出力しない/);
+  assert.match(helpText, /明示登録した Issue があるときは/);
+
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hct-observe-lock-'));
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = work;
+  try {
+    const safeDoc = 'https://docs.example.com/specs/checkout';
+    const liveTerminal = terminal('t50', { 'tree.slug': 'shop-api' }, { cwd: work, status: { state: 'idle', app: 'codex', since: '2026-12-26T23:00:00.000Z' } });
+    const seed = () => writeRecord(newRecord('shop-api', {
+      agent: 'codex',
+      cwd: work,
+      phase: 'running',
+      terminal: { core: 'core-1', address: 't50', created_ms: NOW },
+      labels: { 'tree.slug': 'shop-api' },
+      link_urls: [safeDoc],
+    }));
+    const readLive = async () => ({ core: 'core-1', terminal: liveTerminal });
+
+    seed();
+    await observe({ core: 'core-1', terminals: [liveTerminal] }, { limit: 2_000, read: readLive });
+    assert.equal(readRecord('shop-api').link_urls, undefined);
+    assert.equal(recordLabels(readRecord('shop-api'))['link.url'], undefined);
+
+    seed();
+    let releaseBrief;
+    const heldBrief = new Promise(resolve => { releaseBrief = resolve; });
+    const holder = withNode('shop-api', async () => {
+      setTimeout(releaseBrief, 80);
+      await heldBrief;
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    await observe({ core: 'core-1', terminals: [liveTerminal] }, { limit: 2_000, read: readLive });
+    await holder;
+    assert.equal(readRecord('shop-api').link_urls, undefined);
+    assert.equal(recordLabels(readRecord('shop-api'))['link.url'], undefined);
+
+    seed();
+    let releaseLong;
+    const heldLong = new Promise(resolve => { releaseLong = resolve; });
+    const longHolder = withNode('shop-api', async () => { await heldLong; });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const errors = [];
+    await observe({ core: 'core-1', terminals: [liveTerminal] }, { limit: 50, onError: error => errors.push(error), read: readLive });
+    releaseLong();
+    await longHolder;
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].busy, true);
+  } finally {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 });

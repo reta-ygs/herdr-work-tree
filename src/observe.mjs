@@ -95,7 +95,7 @@ function refreshed(record, terminal, core) {
   };
 }
 
-async function remember(terminal, core) {
+async function remember(terminal, core, { limit = 0, read: readLive = readSession } = {}) {
   const slug = slugOf(terminal);
   const read = () => {
     const stored = readRecord(slug);
@@ -107,7 +107,7 @@ async function remember(terminal, core) {
   const usable = record => (record?.phase === 'closed' ? null : record);
   if (isSame(refreshed(usable(before), terminal, core), readRecord(slug))) return;
   await withNode(slug, async () => {
-    const { core: owner, terminal: latest } = await readSession(terminal.address);
+    const { core: owner, terminal: latest } = await readLive(terminal.address);
     if (owner !== core || latest.state !== 'live' || latest.created_ms !== terminal.created_ms || slugOf(latest) !== slug) return;
     const current = read();
     if (isForeign(current) || ['closing', 'releasing'].includes(current?.phase)) return;
@@ -118,17 +118,18 @@ async function remember(terminal, core) {
     const { agent, model, sessions, swapped: { from } } = next;
     appendHistory(slug, { event: 'swap', from, agent, model, session: sessions[agent] ?? null });
     await setLabels(latest.address, { 'agent.name': agent, 'agent.session': sessions[agent] ?? '' });
-  });
+  }, { limit });
 }
 
-export async function observe({ core, terminals }) {
+export async function observe({ core, terminals }, { limit = 0, onError = null, read = readSession } = {}) {
   if (!core) return;
   const managed = terminals.filter(terminal => terminal.state === 'live' && isSlug(slugOf(terminal) ?? ''));
   for (const terminal of managed) {
     if (managed.some(other => other !== terminal && slugOf(other) === slugOf(terminal))) continue;
     try {
-      await remember(terminal, core);
-    } catch {
+      await remember(terminal, core, { limit, read });
+    } catch (error) {
+      if (onError) onError(error);
       continue;
     }
   }

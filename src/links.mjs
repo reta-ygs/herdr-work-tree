@@ -1,5 +1,5 @@
 import { notFound, usageError } from './errors.mjs';
-import { SECRET_TOKEN, hasSecretUrl, isSecretParam, issueUrl, onlyWorkspace, plain } from './hyperlinks.mjs';
+import { hasSecretToken, hasSecretUrl, isSecretParam, issueUrl, onlyWorkspace, plain } from './hyperlinks.mjs';
 import { conditionLeaves, issueInRef, issueKey, requirePullRequest } from './kinds.mjs';
 import { clean, fit } from './text.mjs';
 import { TITLE_LABEL, parseTitle } from './titles.mjs';
@@ -85,7 +85,7 @@ function decode(text) {
 
 function hasSecretText(raw) {
   const text = String(raw ?? '');
-  if (SECRET_TOKEN.test(text) || SECRET_TOKEN.test(decode(text))) return true;
+  if (hasSecretToken(text) || hasSecretToken(decode(text))) return true;
   if (URL.canParse(text) && hasSecretUrl(new URL(text))) return true;
   for (const part of text.split(/[?&#;]/)) {
     const eq = part.indexOf('=');
@@ -261,8 +261,8 @@ function removal(current, rejected, value) {
       }
     }
   }
-  if (LOOKS_LIKE_URL.test(text) || /^linear\.app\//i.test(text)) throw notFound('指定した URL は手動で付けたリンクにない');
-  if (hasSecretText(value)) throw notFound('指定した対象は手動で付けたリンクにない');
+  if (LOOKS_LIKE_URL.test(text) || /^linear\.app\//i.test(text) || /[/?#]/.test(text)) throw notFound('指定した URL は手動で付けたリンクにない');
+  if (hasSecretText(value) || text.includes('=')) throw notFound('指定した対象は手動で付けたリンクにない');
   throw notFound(`手動で付けたリンクにない: ${text}`);
 }
 
