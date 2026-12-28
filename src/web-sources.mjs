@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -89,7 +89,7 @@ function sanitizeWait(wait) {
     due: cleanOptional(wait.due, 64),
     when: cleanText(wait.when, 80),
     since: cleanOptional(wait.since, 64),
-    resumeState: cleanOptional(wait.resume?.state, 32),
+    resumeState: cleanOptional(wait.resume?.state ?? wait.resumeState, 32),
     reply: Boolean(wait.reply),
     notice: cleanText(wait.notice, 300),
     stale: Boolean(wait.stale),
@@ -171,9 +171,11 @@ function sanitizeItem(item) {
   const wait = sanitizeWait(item.wait);
   if (!address && !wait) return null;
   return {
+    key: cleanOptional(item.key, 200),
+    tier: Number.isInteger(item.tier) && item.tier >= 0 && item.tier <= 5 ? item.tier : null,
     address,
     name: cleanText(item.name, 120),
-    category: cleanText(item.category, 40) || 'others',
+    category: cleanText(item.category, 64) || 'other',
     label: cleanText(item.label, 64),
     text: cleanText(item.text, 500),
     wait,
@@ -324,12 +326,12 @@ export function computeDependencyMetrics(dependencies) {
   return { known: true, byAddress, byWait };
 }
 
-export function defaultSources() {
+export function defaultSources(argv = [process.execPath, HCT_SCRIPT]) {
   return [{
     id: 'local',
     label: 'ローカル環境',
     kind: 'local',
-    argv: [process.execPath, HCT_SCRIPT],
+    argv: [...argv],
     allowReplies: true,
     timeoutMs: DEFAULT_TIMEOUT_MS,
   }];
@@ -369,7 +371,7 @@ export function loadSourcesFile(filePath) {
       argv = [...entry.argv];
     }
 
-    const allowReplies = entry.allowReplies === true;
+    const allowReplies = kind === 'local' && entry.allowReplies === true;
     const timeoutMs = entry.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : Number(entry.timeoutMs);
     if (!Number.isInteger(timeoutMs) || timeoutMs < MIN_TIMEOUT_MS || timeoutMs > MAX_TIMEOUT_MS) {
       throw usageError(`取得先 ${id} の timeoutMs は ${MIN_TIMEOUT_MS}〜${MAX_TIMEOUT_MS} の整数にする`);
@@ -403,39 +405,105 @@ export async function fetchFromSource(source) {
   return sanitizeBoard(parsed);
 }
 
-export async function replyToSource(source, { waitId, waitKind, action, note }) {
-  const id = validateWaitId(waitId);
-  const [command, ...baseArgs] = source.argv;
-  let args;
-  let commandName;
-  let outcome;
+function execWithStdin(command, args, stdinText, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      shell: false,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const outChunks = [];
+    const errChunks = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let timedOut = false;
 
-  if (waitKind === 'question') {
-    if (action !== 'answered') throw usageError('質問への操作は answered のみ');
-    commandName = 'answered';
-    outcome = 'answered';
-    args = [...baseArgs, 'answered', id, '--note', note];
-  } else if (waitKind === 'review') {
-    if (!['approved', 'changes'].includes(action)) throw usageError('レビューへの操作は approved か changes のみ');
-    commandName = 'ok';
-    outcome = action;
-    args = [...baseArgs, 'ok', id, '--outcome', outcome, ...(note ? ['--note', note] : [])];
-  } else {
-    throw usageError('質問と確認以外の待ちには回答できない');
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+    }, timeoutMs);
+
+    child.stdout.on('data', chunk => {
+      outBytes += chunk.length;
+      if (outBytes <= MAX_BUFFER) outChunks.push(chunk);
+    });
+    child.stderr.on('data', chunk => {
+      errBytes += chunk.length;
+      if (errBytes <= MAX_BUFFER) errChunks.push(chunk);
+    });
+    child.on('error', error => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', code => {
+      clearTimeout(timer);
+      const stdout = Buffer.concat(outChunks).toString('utf8');
+      const stderr = Buffer.concat(errChunks).toString('utf8');
+      if (timedOut) {
+        reject(new HctError('回答コマンドが時間切れになった'));
+        return;
+      }
+      if (code !== 0) {
+        reject(new HctError(cleanText(stderr.split('\n').find(line => line.trim()) || `終了コード ${code}`, 240)));
+        return;
+      }
+      resolve({ stdout, stderr });
+    });
+    child.stdin.end(stdinText);
+  });
+}
+
+function sanitizeReplyLines(lines) {
+  if (!Array.isArray(lines)) return [];
+  return lines
+    .filter(pair => Array.isArray(pair) && pair.length >= 2)
+    .map(([label, text]) => [cleanText(label, 40), cleanText(text, 300)])
+    .filter(([label, text]) => label && text)
+    .slice(0, 8);
+}
+
+export async function replyToSource(source, { waitId, waitKind, address, action, optionIndex, note }) {
+  if (source.kind !== 'local') {
+    throw new HctError('遠隔コマンド取得先には Web から回答できない');
   }
+  const id = validateWaitId(waitId);
+  if (waitKind === 'question' && action !== 'answered') throw usageError('質問への操作は answered のみ');
+  if (waitKind === 'review' && !['approved', 'changes'].includes(action)) throw usageError('レビューへの操作は approved か changes のみ');
+  if (!['question', 'review'].includes(waitKind)) throw usageError('質問と確認以外の待ちには回答できない');
 
-  const { stdout } = await execFileAsync(command, args, {
-    shell: false,
-    timeout: source.timeoutMs,
-    maxBuffer: MAX_BUFFER,
-    windowsHide: true,
+  const [command, ...baseArgs] = source.argv;
+  const payload = JSON.stringify({
+    waitId: id,
+    waitKind,
+    address: address ?? null,
+    action,
+    optionIndex: optionIndex ?? null,
+    note: note ?? '',
   });
 
+  const { stdout } = await execWithStdin(command, [...baseArgs, 'reply', '--json'], payload, source.timeoutMs);
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    throw new HctError('回答コマンドの出力を解釈できない');
+  }
+  if (!isRecord(parsed)) throw new HctError('回答コマンドの出力形式が正しくない');
+
+  const state = cleanText(parsed.state, 32) || 'unknown';
+  const title = cleanText(parsed.title, 240) || '回答を処理した';
+  const lines = sanitizeReplyLines(parsed.lines);
   return {
     mode: 'live',
-    command: commandName,
-    outcome,
-    note,
-    message: cleanText(stdout.split('\n').find(line => line.trim()) ?? '回答を記録した', 240),
+    command: 'reply',
+    state,
+    ok: Boolean(parsed.ok),
+    delivered: Boolean(parsed.delivered),
+    recorded: Boolean(parsed.recorded),
+    automatic: Boolean(parsed.automatic),
+    outcome: cleanText(parsed.outcome, 32) || action,
+    title,
+    lines,
+    message: lines.length > 0 ? `${title}（${lines.map(([k, v]) => `${k}: ${v}`).join(' / ')}）` : title,
   };
 }

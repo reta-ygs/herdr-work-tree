@@ -3,6 +3,7 @@ import { clean } from './text.mjs';
 const ISO_BASE = Date.parse('2026-12-28T09:00:00.000Z');
 const ago = minutes => new Date(ISO_BASE - minutes * 60_000).toISOString();
 const ahead = minutes => new Date(ISO_BASE + minutes * 60_000).toISOString();
+const ADDED_NOTE = '\n補足: ';
 
 function makeDemoBoards() {
   return {
@@ -10,7 +11,7 @@ function makeDemoBoards() {
       summary: {
         user: 3,
         resumable: 1,
-        stopped: 0,
+        stopped: 1,
         others: 2,
         planned: 0,
         questions: 2,
@@ -25,6 +26,8 @@ function makeDemoBoards() {
       lost: [],
       items: [
         {
+          key: 'i:human:alice/question-east01',
+          tier: 0,
           address: 't2',
           name: 'shop-api',
           category: 'human',
@@ -65,10 +68,12 @@ function makeDemoBoards() {
             project: [{ ref: 'Billing revamp', url: null, source: 'manual' }],
             url: [],
           },
-          held: 2,
+          held: 3,
           since: ago(38),
         },
         {
+          key: 'i:human:alice/review-east02',
+          tier: 0,
           address: 't3',
           name: 'billing-ui',
           category: 'human',
@@ -109,10 +114,12 @@ function makeDemoBoards() {
             project: [{ ref: 'Billing revamp', url: null, source: 'manual' }],
             url: [],
           },
-          held: 1,
+          held: 2,
           since: ago(22),
         },
         {
+          key: 'i:approval:t7',
+          tier: 0,
           address: 't7',
           name: 'db-migrate',
           category: 'approval',
@@ -126,10 +133,12 @@ function makeDemoBoards() {
             project: [{ ref: 'Billing revamp', url: null, source: 'manual' }],
             url: [],
           },
-          held: 0,
+          held: 1,
           since: ago(14),
         },
         {
+          key: 'i:resumable:alice/ci-east03',
+          tier: 1,
           address: 't5',
           name: 'release-ops',
           category: 'resumable',
@@ -170,13 +179,34 @@ function makeDemoBoards() {
             project: [],
             url: [],
           },
-          held: 0,
+          held: 1,
           since: ago(9),
         },
         {
+          key: 'i:result:t5',
+          tier: 2,
+          address: 't5',
+          name: 'release-ops',
+          category: 'result',
+          label: '結果あり',
+          text: 'hct result release-ops',
+          wait: null,
+          title: 'リリース手順の自動チェックを整える',
+          links: {
+            pr: [{ ref: 'acme/shop#125', url: 'https://github.com/acme/shop/pull/125', source: 'detected' }],
+            issue: [{ ref: 'TSK-710', url: 'https://linear.app/acme/issue/TSK-710', source: 'manual' }],
+            project: [],
+            url: [],
+          },
+          held: 1,
+          since: ago(8),
+        },
+        {
+          key: 'i:other:alice/work-east04',
+          tier: 3,
           address: 't3',
           name: 'billing-ui',
-          category: 'others',
+          category: 'other',
           label: '作業待ち',
           text: 'shop-api の完了待ち',
           wait: {
@@ -214,13 +244,15 @@ function makeDemoBoards() {
             project: [{ ref: 'Billing revamp', url: null, source: 'manual' }],
             url: [],
           },
-          held: 1,
+          held: 2,
           since: ago(35),
         },
         {
+          key: 'i:other:alice/work-east05',
+          tier: 3,
           address: 't4',
           name: 'checkout-web',
-          category: 'others',
+          category: 'other',
           label: '作業待ち',
           text: 'billing-ui の完了待ち',
           wait: {
@@ -258,10 +290,12 @@ function makeDemoBoards() {
             project: [{ ref: 'Billing revamp', url: null, source: 'manual' }],
             url: [],
           },
-          held: 0,
+          held: 1,
           since: ago(20),
         },
         {
+          key: 'i:closable:t6',
+          tier: 5,
           address: 't6',
           name: 'docs-sync',
           category: 'closable',
@@ -275,7 +309,7 @@ function makeDemoBoards() {
             project: [],
             url: [],
           },
-          held: 0,
+          held: 1,
           since: ago(55),
         },
       ],
@@ -479,6 +513,8 @@ function makeDemoBoards() {
       lost: [],
       items: [
         {
+          key: 'i:human:alice/review-west01',
+          tier: 0,
           address: 't2',
           name: 'shop-api',
           category: 'human',
@@ -519,10 +555,12 @@ function makeDemoBoards() {
             project: [{ ref: 'Inventory v2', url: null, source: 'manual' }],
             url: [],
           },
-          held: 1,
+          held: 2,
           since: ago(16),
         },
         {
+          key: 'i:human:alice/question-west02',
+          tier: 0,
           address: 't3',
           name: 'billing-ui',
           category: 'human',
@@ -563,13 +601,15 @@ function makeDemoBoards() {
             project: [{ ref: 'Inventory v2', url: null, source: 'manual' }],
             url: [],
           },
-          held: 0,
+          held: 1,
           since: ago(11),
         },
         {
+          key: 'i:other:alice/work-west03',
+          tier: 3,
           address: 't3',
           name: 'billing-ui',
-          category: 'others',
+          category: 'other',
           label: '作業待ち',
           text: 'shop-api の完了待ち',
           wait: {
@@ -607,10 +647,12 @@ function makeDemoBoards() {
             project: [{ ref: 'Inventory v2', url: null, source: 'manual' }],
             url: [],
           },
-          held: 0,
+          held: 1,
           since: ago(15),
         },
         {
+          key: 'i:planned:alice/time-west04',
+          tier: 4,
           address: 't4',
           name: 'nightly-job',
           category: 'planned',
@@ -766,14 +808,14 @@ export const DEMO_SOURCE_DEFS = [
 ];
 
 function recountSummary(board) {
-  const count = category => board.items.filter(item => item.category === category).length;
-  board.summary.user = board.items.filter(item => item.category === 'human' || item.category === 'approval').length;
-  board.summary.resumable = count('resumable');
-  board.summary.stopped = count('stopped');
-  board.summary.others = count('others');
-  board.summary.planned = count('planned');
+  const countTier = tier => board.items.filter(item => item.tier === tier).length;
+  board.summary.user = countTier(0);
+  board.summary.resumable = countTier(1);
+  board.summary.stopped = countTier(2);
+  board.summary.others = countTier(3);
+  board.summary.planned = countTier(4);
   board.summary.questions = board.items.filter(item => item.wait?.category === 'human').length;
-  board.summary.closable = count('closable');
+  board.summary.closable = countTier(5);
 }
 
 function updateNodeWaits(nodes, waitId, mutator) {
@@ -796,33 +838,70 @@ export function createDemoStore() {
       if (!board) throw new Error(`未知のデモ環境: ${clean(sourceId)}`);
       return structuredClone(board);
     },
-    reply(sourceId, waitId, { action, note }) {
+    reply(sourceId, waitId, { action, optionIndex, note }) {
       const board = boards[sourceId];
       if (!board) throw new Error(`未知のデモ環境: ${clean(sourceId)}`);
-      const index = board.items.findIndex(item => item.wait?.id === waitId);
-      if (index < 0) throw new Error(`対象の待ちが見つからない: ${clean(waitId)}`);
-      const item = board.items[index];
-      const now = new Date().toISOString();
-      if (item.wait.kind === 'question') {
-        board.items.splice(index, 1);
-        updateNodeWaits(board.nodes, waitId, node => {
-          node.waits = node.waits.filter(id => id !== waitId);
-          node.reason = node.waits.length > 0 ? node.reason : '待機';
-        });
-        recountSummary(board);
+      const item = board.items.find(entry => entry.wait?.id === waitId);
+      if (!item || !item.wait || item.wait.category !== 'human') {
         return {
           mode: 'demo',
-          command: 'answered',
+          command: 'reply',
+          state: 'elsewhere',
+          ok: false,
+          delivered: false,
+          recorded: false,
+          automatic: false,
+          outcome: action,
+          title: 'この待ちはすでに終了している',
+          lines: [['結果', '何も変えていない']],
+          message: 'この待ちはすでに終了している',
+        };
+      }
+      const now = new Date().toISOString();
+      const place = `${item.name}（${item.address}）`;
+      if (item.wait.kind === 'question') {
+        const chosen = optionIndex !== null && optionIndex !== undefined ? item.wait.options[optionIndex] : null;
+        const fullNote = chosen ? (note ? `${chosen}${ADDED_NOTE}${note}` : chosen) : note;
+        item.key = `i:resumable:${item.wait.id}`;
+        item.tier = 1;
+        item.category = 'resumable';
+        item.label = '再開できる';
+        item.text = item.wait.instruction || item.wait.title;
+        item.since = now;
+        item.wait.category = 'resumable';
+        item.wait.tier = 1;
+        item.wait.label = '再開できる';
+        item.wait.outcome = 'answered';
+        item.wait.note = fullNote;
+        item.wait.since = now;
+        item.wait.reply = true;
+        item.wait.resume = { state: 'sent', notice: '' };
+        updateNodeWaits(board.nodes, waitId, node => {
+          node.reason = '再開できる';
+        });
+        recountSummary(board);
+        const title = `デモ: 回答を記録し、${place}へ模擬送信しました`;
+        return {
+          mode: 'demo',
+          command: 'reply',
+          state: 'sent',
+          ok: true,
+          delivered: true,
+          recorded: true,
+          automatic: false,
           outcome: 'answered',
-          note,
-          message: `デモ環境に回答を記録して閉じました（${item.wait.short}）`,
+          title,
+          lines: [['結果', 'デモ環境のみ更新（実端末への送信なし）']],
+          message: `${title}（デモ環境のみ更新）`,
         };
       }
       if (item.wait.kind === 'review') {
         const outcome = action === 'changes' ? 'changes' : 'approved';
+        item.key = `i:resumable:${item.wait.id}`;
+        item.tier = 1;
         item.category = 'resumable';
         item.label = '再開できる';
-        item.text = outcome === 'approved' ? `承認済み${note ? `（${note}）` : ''}` : `変更依頼（${note}）`;
+        item.text = item.wait.instruction || item.wait.title;
         item.since = now;
         item.wait.category = 'resumable';
         item.wait.tier = 1;
@@ -831,16 +910,24 @@ export function createDemoStore() {
         item.wait.note = note;
         item.wait.since = now;
         item.wait.reply = true;
+        item.wait.resume = { state: 'sent', notice: '' };
         updateNodeWaits(board.nodes, waitId, node => {
           node.reason = '再開できる';
         });
         recountSummary(board);
+        const title = `デモ: 確認結果を記録し、${place}へ模擬送信しました`;
         return {
           mode: 'demo',
-          command: 'ok',
+          command: 'reply',
+          state: 'sent',
+          ok: true,
+          delivered: true,
+          recorded: true,
+          automatic: false,
           outcome,
-          note,
-          message: `デモ環境にレビュー結果を記録しました（${item.wait.short}: ${outcome}）`,
+          title,
+          lines: [['結果', 'デモ環境のみ更新（実端末への送信なし）']],
+          message: `${title}（デモ環境のみ更新）`,
         };
       }
       throw new Error(`回答できない待ちの種類: ${clean(item.wait.kind)}`);

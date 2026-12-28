@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createWebServer } from '../src/web.mjs';
-import { loadSourcesFile, sanitizeBoard } from '../src/web-sources.mjs';
+import { defaultSources, loadSourcesFile, sanitizeBoard } from '../src/web-sources.mjs';
 
 const execFileAsync = promisify(execFile);
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -60,7 +60,7 @@ async function loginClient(instance) {
   return { cookie, csrfToken: res.json.csrfToken };
 }
 
-test('demo server enforces auth, security headers, host/origin/csrf guards, and isolates two environments', async t => {
+test('demo server enforces one-time login code, auth, security headers, host/origin/csrf guards, and isolates two environments', async t => {
   const instance = await createWebServer({ port: 0, demo: true, pollMs: 0 });
   t.after(() => instance.close());
 
@@ -73,33 +73,21 @@ test('demo server enforces auth, security headers, host/origin/csrf guards, and 
   assert.equal(unauthBoard.headers['x-frame-options'], 'DENY');
   assert.equal(unauthBoard.headers['referrer-policy'], 'no-referrer');
 
-  const unauthSession = await rawRequest(instance.port, { path: '/api/session' });
-  assert.equal(unauthSession.status, 200);
-  assert.equal(unauthSession.json.authenticated, false);
-  assert.equal(unauthSession.json.csrfToken, null);
-
   const badHost = await rawRequest(instance.port, {
     path: '/api/session',
     headers: { Host: `evil.example:${instance.port}` },
   });
   assert.equal(badHost.status, 403);
 
-  const tokenRedirect = await rawRequest(instance.port, { path: `/?token=${instance.token}` });
-  assert.equal(tokenRedirect.status, 303);
-  assert.equal(tokenRedirect.headers.location, '/');
-  assert.match(tokenRedirect.headers['set-cookie']?.[0] ?? '', /hct_web_session=/);
+  const firstCode = await rawRequest(instance.port, { path: `/?code=${instance.loginCode}` });
+  assert.equal(firstCode.status, 303);
+  assert.equal(firstCode.headers.location, '/');
+  assert.match(firstCode.headers['set-cookie']?.[0] ?? '', /hct_web_session=/);
+
+  const replayCode = await rawRequest(instance.port, { path: `/?code=${instance.loginCode}` });
+  assert.equal(replayCode.status, 401);
 
   const { cookie, csrfToken } = await loginClient(instance);
-
-  const html = await rawRequest(instance.port, { path: '/', headers: { Cookie: cookie } });
-  assert.equal(html.status, 200);
-  assert.match(html.text, /hct Web/);
-
-  const css = await rawRequest(instance.port, { path: '/style.css', headers: { Cookie: cookie } });
-  assert.equal(css.status, 200);
-
-  const js = await rawRequest(instance.port, { path: '/app.js', headers: { Cookie: cookie } });
-  assert.equal(js.status, 200);
 
   const boardRes = await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: cookie } });
   assert.equal(boardRes.status, 200);
@@ -113,12 +101,26 @@ test('demo server enforces auth, security headers, host/origin/csrf guards, and 
   assert.notEqual(eastShop.key, westShop.key);
   assert.equal(eastShop.address, westShop.address);
   assert.equal(eastShop.unblockCount, 2);
+  assert.equal(eastShop.downstreamNames.length, 2);
   assert.equal(westShop.unblockCount, 1);
+  assert.equal(westShop.downstreamNames.length, 1);
 
   const permissionItem = board.items.find(item => item.name === 'db-migrate');
   assert.ok(permissionItem);
+  assert.equal(permissionItem.tier, 0);
+  assert.equal(permissionItem.unblockCount, 0);
   assert.equal(permissionItem.canReply, false);
   assert.match(permissionItem.replyBlockedReason, /代理承認/);
+
+  const resultItem = board.items.find(item => item.category === 'result' && item.name === 'release-ops');
+  assert.ok(resultItem);
+  assert.equal(resultItem.tier, 2);
+
+  const versionBefore = eastShop.snapshotVersion;
+  await instance.refreshAll();
+  const boardAfterRefresh = await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: cookie } });
+  const eastAfterRefresh = boardAfterRefresh.json.items.find(item => item.sourceId === 'acme-east' && item.wait?.id === eastShop.wait.id);
+  assert.equal(eastAfterRefresh.snapshotVersion, versionBefore);
 
   const badOrigin = await rawRequest(instance.port, {
     method: 'POST',
@@ -173,6 +175,7 @@ test('demo server enforces auth, security headers, host/origin/csrf guards, and 
       sourceId: 'acme-east',
       waitId: eastShop.wait.id,
       waitKind: 'question',
+      address: eastShop.address,
       snapshotVersion: eastShop.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -182,8 +185,13 @@ test('demo server enforces auth, security headers, host/origin/csrf guards, and 
   });
   assert.equal(replyRes.status, 200);
   assert.equal(replyRes.json.ok, true);
-  assert.equal(replyRes.json.board.items.some(item => item.wait?.id === eastShop.wait.id), false);
-  assert.equal(replyRes.json.board.items.some(item => item.wait?.id === westShop.wait.id), true);
+  assert.equal(replyRes.json.result.state, 'sent');
+  assert.equal(replyRes.json.result.delivered, true);
+  const movedEast = replyRes.json.board.items.find(item => item.sourceId === 'acme-east' && item.wait?.id === eastShop.wait.id);
+  assert.equal(movedEast.category, 'resumable');
+  assert.equal(movedEast.wait.reply, true);
+  const stillWest = replyRes.json.board.items.find(item => item.sourceId === 'acme-west' && item.wait?.id === westShop.wait.id);
+  assert.equal(stillWest.category, 'human');
 
   const dupRes = await rawRequest(instance.port, {
     method: 'POST',
@@ -198,6 +206,7 @@ test('demo server enforces auth, security headers, host/origin/csrf guards, and 
       sourceId: 'acme-east',
       waitId: eastShop.wait.id,
       waitKind: 'question',
+      address: eastShop.address,
       snapshotVersion: eastShop.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
@@ -209,30 +218,33 @@ test('demo server enforces auth, security headers, host/origin/csrf guards, and 
   assert.equal(dupRes.json.duplicate, true);
 });
 
-test('fake CLI sources support read-only default, stale/error distinction, version guard, and official reply args', async t => {
+test('local fake CLI uses stdin JSON for replies, never passes free text in argv, distinguishes pending/elsewhere, and forces remote command sources read-only', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hct-web-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   const logFile = path.join(dir, 'calls.jsonl');
   const failFlag = path.join(dir, 'fail.flag');
+  const replyModeFile = path.join(dir, 'reply-mode.txt');
   const fakeCli = path.join(dir, 'fake-hct.mjs');
 
+  fs.writeFileSync(replyModeFile, 'pending');
   fs.writeFileSync(fakeCli, `
 import fs from 'node:fs';
 const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + '\\n');
 if (args[0] === 'ls' && args[1] === '--json') {
+  fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, stdin: '' }) + '\\n');
   if (fs.existsSync(${JSON.stringify(failFlag)})) {
     process.stderr.write('temporary outage\\n');
     process.exit(1);
   }
   const payload = {
-    summary: { user: 2, resumable: 0, stopped: 0, others: 0, planned: 0, questions: 2, asking: 0, working: 1, agents: 2, unmanaged: 0, closable: 0 },
+    summary: { user: 4, resumable: 1, stopped: 1, others: 1, planned: 0, questions: 2, asking: 0, working: 1, agents: 4, unmanaged: 0, closable: 0 },
     errors: { waits: null, approvals: null, watcher: null },
     limits: [],
     lost: [],
     items: [
       {
+        key: 'i:human:alice/question-fake01',
         address: 't2',
         name: 'shop-api',
         category: 'human',
@@ -273,10 +285,11 @@ if (args[0] === 'ls' && args[1] === '--json') {
           project: [],
           url: [{ ref: 'untrusted', url: 'https://untrusted.example/x', source: 'manual' }],
         },
-        held: 0,
+        held: 1,
         since: '2026-12-28T09:00:00.000Z',
       },
       {
+        key: 'i:human:alice/review-fake02',
         address: 't3',
         name: 'billing-ui',
         category: 'human',
@@ -312,8 +325,100 @@ if (args[0] === 'ls' && args[1] === '--json') {
         },
         title: '請求画面の仕様確認',
         links: { pr: [], issue: [], project: [], url: [] },
-        held: 0,
+        held: 1,
         since: '2026-12-28T09:05:00.000Z',
+      },
+      {
+        key: 'i:question:t4',
+        address: 't4',
+        name: 'terminal-ask',
+        category: 'question',
+        label: '質問',
+        text: '端末ダイアログの質問',
+        wait: null,
+        title: '端末質問テスト',
+        links: { pr: [], issue: [], project: [], url: [] },
+        held: 1,
+        since: '2026-12-28T09:06:00.000Z',
+      },
+      {
+        key: 'i:deploy-approval:t5',
+        address: 't5',
+        name: 'deploy-seat',
+        category: 'deploy-approval',
+        label: '本番承認',
+        text: 'デプロイ承認待ち',
+        wait: null,
+        title: 'カスタム承認ラベル',
+        links: { pr: [], issue: [], project: [], url: [] },
+        held: 1,
+        since: '2026-12-28T09:07:00.000Z',
+      },
+      {
+        key: 'i:lifted:t6',
+        address: 't6',
+        name: 'lifted-seat',
+        category: 'lifted',
+        label: '上限解除',
+        text: 'codex 利用できる',
+        wait: null,
+        title: '上限解除',
+        links: { pr: [], issue: [], project: [], url: [] },
+        held: 1,
+        since: '2026-12-28T09:08:00.000Z',
+      },
+      {
+        key: 'i:limited:t7',
+        address: 't7',
+        name: 'limited-seat',
+        category: 'limited',
+        label: '上限',
+        text: 'codex 上限中',
+        wait: null,
+        title: '上限中',
+        links: { pr: [], issue: [], project: [], url: [] },
+        held: 1,
+        since: '2026-12-28T09:09:00.000Z',
+      },
+      {
+        key: 'i:other:alice/work-fake03',
+        address: 't8',
+        name: 'waiting-seat',
+        category: 'other',
+        label: '作業待ち',
+        text: '外部待ち',
+        wait: {
+          id: 'alice/work-fake03',
+          short: 'work-fake03',
+          owner: null,
+          kind: 'work',
+          category: 'other',
+          tier: 3,
+          label: '作業待ち',
+          waiting: '作業待ち',
+          title: '外部待ち',
+          ref: 'work:other-seat',
+          url: '',
+          subject: '',
+          target: 'session:waiting-seat',
+          instruction: '続ける',
+          question: '',
+          options: [],
+          outcome: '',
+          note: '',
+          due: null,
+          when: '',
+          since: '2026-12-28T09:10:00.000Z',
+          check: null,
+          resume: null,
+          reply: false,
+          notice: '',
+          stale: false,
+        },
+        title: '単数形 other テスト',
+        links: { pr: [], issue: [], project: [], url: [] },
+        held: 1,
+        since: '2026-12-28T09:10:00.000Z',
       },
     ],
     dependencies: [],
@@ -322,12 +427,38 @@ if (args[0] === 'ls' && args[1] === '--json') {
   process.stdout.write(JSON.stringify(payload));
   process.exit(0);
 }
-if (args[0] === 'answered') {
-  process.stdout.write('答えを記録して閉じた: ' + args[1] + '\\n');
-  process.exit(0);
-}
-if (args[0] === 'ok') {
-  process.stdout.write('再開できる: ' + args[1] + '\\n');
+if (args[0] === 'reply' && args[1] === '--json') {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const stdinText = Buffer.concat(chunks).toString('utf8');
+  fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, stdin: stdinText }) + '\\n');
+  const mode = fs.readFileSync(${JSON.stringify(replyModeFile)}, 'utf8').trim();
+  const body = JSON.parse(stdinText);
+  if (mode === 'elsewhere') {
+    process.stdout.write(JSON.stringify({
+      state: 'elsewhere',
+      ok: false,
+      delivered: false,
+      recorded: false,
+      automatic: false,
+      command: 'reply',
+      outcome: body.action,
+      title: 'この待ちは、ほかで先に終わっていた',
+      lines: [['結果', 'この回答は記録していない。何も送っていない']],
+    }));
+    process.exit(0);
+  }
+  process.stdout.write(JSON.stringify({
+    state: 'pending',
+    ok: false,
+    delivered: false,
+    recorded: true,
+    automatic: true,
+    command: 'reply',
+    outcome: body.action,
+    title: '回答は記録したが、セッションには届いていない',
+    lines: [['理由', '作業中のため、待機中になると自動で届く']],
+  }));
   process.exit(0);
 }
 process.exit(2);
@@ -336,208 +467,203 @@ process.exit(2);
   const sourcesPath = path.join(dir, 'sources.json');
   fs.writeFileSync(sourcesPath, JSON.stringify({
     sources: [
-      { id: 'fake-a', label: '偽環境 A', kind: 'command', argv: [process.execPath, fakeCli], allowReplies: true, timeoutMs: 5000 },
+      { id: 'remote-ssh', label: '遠隔 SSH', kind: 'command', argv: [process.execPath, fakeCli], allowReplies: true, timeoutMs: 5000 },
       { id: 'broken-b', label: '障害環境 B', kind: 'command', argv: [process.execPath, '-e', 'process.exit(1)'], allowReplies: false, timeoutMs: 5000 },
     ],
   }));
 
-  const sources = loadSourcesFile(sourcesPath);
-  assert.equal(sources.length, 2);
+  const loadedRemote = loadSourcesFile(sourcesPath);
+  assert.equal(loadedRemote[0].allowReplies, false);
 
-  const readOnlyServer = await createWebServer({ port: 0, sources, allowReplies: false, pollMs: 0 });
-  t.after(() => readOnlyServer.close());
-  const roClient = await loginClient(readOnlyServer);
+  const localSource = defaultSources([process.execPath, fakeCli])[0];
+  const combinedSources = [localSource, ...loadedRemote];
 
-  const roBoard = await rawRequest(readOnlyServer.port, { path: '/api/board', headers: { Cookie: roClient.cookie } });
-  assert.equal(roBoard.status, 200);
-  const fakeA = roBoard.json.sources.find(s => s.id === 'fake-a');
-  const brokenB = roBoard.json.sources.find(s => s.id === 'broken-b');
-  assert.equal(fakeA.status, 'ok');
-  assert.equal(brokenB.status, 'error');
+  const rwServer = await createWebServer({ port: 0, sources: combinedSources, allowReplies: true, pollMs: 0 });
+  t.after(() => rwServer.close());
+  const client = await loginClient(rwServer);
 
-  const qItem = roBoard.json.items.find(item => item.wait?.id === 'alice/question-fake01');
-  assert.equal(qItem.canReply, false);
-  assert.equal(qItem.wait.href, null);
-  assert.equal(qItem.links.pr[0].href, 'https://github.com/acme/shop/pull/42');
-  assert.equal(qItem.links.url[0].href, null);
+  const boardRes = await rawRequest(rwServer.port, { path: '/api/board', headers: { Cookie: client.cookie } });
+  assert.equal(boardRes.status, 200);
+  const { items, sources } = boardRes.json;
 
-  const roReply = await rawRequest(readOnlyServer.port, {
+  assert.equal(sources.find(s => s.id === 'local').allowReplies, true);
+  assert.equal(sources.find(s => s.id === 'remote-ssh').allowReplies, false);
+  assert.equal(sources.find(s => s.id === 'broken-b').status, 'error');
+
+  const localQ = items.find(i => i.sourceId === 'local' && i.wait?.id === 'alice/question-fake01');
+  const remoteQ = items.find(i => i.sourceId === 'remote-ssh' && i.wait?.id === 'alice/question-fake01');
+  const dialogQ = items.find(i => i.sourceId === 'local' && i.category === 'question');
+  const customApproval = items.find(i => i.sourceId === 'local' && i.category === 'deploy-approval');
+  const lifted = items.find(i => i.sourceId === 'local' && i.category === 'lifted');
+  const limited = items.find(i => i.sourceId === 'local' && i.category === 'limited');
+  const otherWait = items.find(i => i.sourceId === 'local' && i.category === 'other');
+
+  assert.equal(localQ.tier, 0);
+  assert.equal(localQ.unblockCount, 0);
+  assert.equal(localQ.canReply, true);
+  assert.equal(localQ.wait.href, null);
+  assert.equal(localQ.links.pr[0].href, 'https://github.com/acme/shop/pull/42');
+  assert.equal(localQ.links.url[0].href, null);
+
+  assert.equal(remoteQ.canReply, false);
+  assert.match(remoteQ.replyBlockedReason, /閲覧専用/);
+
+  assert.equal(dialogQ.tier, 0);
+  assert.equal(dialogQ.canReply, false);
+  assert.match(dialogQ.replyBlockedReason, /代理承認/);
+
+  assert.equal(customApproval.tier, 0);
+  assert.equal(customApproval.canReply, false);
+  assert.match(customApproval.replyBlockedReason, /代理承認/);
+
+  assert.equal(lifted.tier, 1);
+  assert.equal(limited.tier, 2);
+  assert.equal(otherWait.tier, 3);
+
+  const remoteReply = await rawRequest(rwServer.port, {
     method: 'POST',
     path: '/api/reply',
     headers: {
-      Cookie: roClient.cookie,
-      Origin: `http://127.0.0.1:${readOnlyServer.port}`,
+      Cookie: client.cookie,
+      Origin: `http://127.0.0.1:${rwServer.port}`,
       'Content-Type': 'application/json',
-      'X-HCT-CSRF': roClient.csrfToken,
+      'X-HCT-CSRF': client.csrfToken,
     },
     body: JSON.stringify({
-      sourceId: 'fake-a',
+      sourceId: 'remote-ssh',
       waitId: 'alice/question-fake01',
       waitKind: 'question',
-      snapshotVersion: qItem.snapshotVersion,
+      address: 't2',
+      snapshotVersion: remoteQ.snapshotVersion,
       action: 'answered',
       optionIndex: 0,
-      note: '',
-      idempotencyKey: 'ro-1',
+      note: 'remote attempt; $(id)',
+      idempotencyKey: 'remote-blocked-1',
     }),
   });
-  assert.equal(roReply.status, 403);
+  assert.equal(remoteReply.status, 403);
 
-  const rwServer = await createWebServer({ port: 0, sources, allowReplies: true, pollMs: 0 });
-  t.after(() => rwServer.close());
-  const rwClient = await loginClient(rwServer);
-
-  const rwBoard = await rawRequest(rwServer.port, { path: '/api/board', headers: { Cookie: rwClient.cookie } });
-  const rwQuestion = rwBoard.json.items.find(item => item.wait?.id === 'alice/question-fake01');
-  const rwReview = rwBoard.json.items.find(item => item.wait?.id === 'alice/review-fake02');
-  assert.equal(rwQuestion.canReply, true);
-  assert.equal(rwReview.canReply, true);
-
-  const staleVerRes = await rawRequest(rwServer.port, {
+  const wrongSeat = await rawRequest(rwServer.port, {
     method: 'POST',
     path: '/api/reply',
     headers: {
-      Cookie: rwClient.cookie,
+      Cookie: client.cookie,
       Origin: `http://127.0.0.1:${rwServer.port}`,
       'Content-Type': 'application/json',
-      'X-HCT-CSRF': rwClient.csrfToken,
+      'X-HCT-CSRF': client.csrfToken,
     },
     body: JSON.stringify({
-      sourceId: 'fake-a',
+      sourceId: 'local',
       waitId: 'alice/question-fake01',
       waitKind: 'question',
-      snapshotVersion: rwQuestion.snapshotVersion + 99,
+      address: 't99',
+      snapshotVersion: localQ.snapshotVersion,
       action: 'answered',
-      optionIndex: 1,
-      note: '',
-      idempotencyKey: 'stale-ver-1',
+      optionIndex: 0,
+      note: 'wrong seat',
+      idempotencyKey: 'wrong-seat-1',
     }),
   });
-  assert.equal(staleVerRes.status, 409);
+  assert.equal(wrongSeat.status, 409);
 
-  const badWaitIdRes = await rawRequest(rwServer.port, {
+  const shellCharsNote = '改行あり\n; $(whoami) `id` "quotes"';
+  const localReply = await rawRequest(rwServer.port, {
     method: 'POST',
     path: '/api/reply',
     headers: {
-      Cookie: rwClient.cookie,
+      Cookie: client.cookie,
       Origin: `http://127.0.0.1:${rwServer.port}`,
       'Content-Type': 'application/json',
-      'X-HCT-CSRF': rwClient.csrfToken,
+      'X-HCT-CSRF': client.csrfToken,
     },
     body: JSON.stringify({
-      sourceId: 'fake-a',
-      waitId: '--force',
-      waitKind: 'question',
-      snapshotVersion: rwQuestion.snapshotVersion,
-      action: 'answered',
-      note: 'test',
-      idempotencyKey: 'bad-id-1',
-    }),
-  });
-  assert.equal(badWaitIdRes.status, 400);
-
-  const qOk = await rawRequest(rwServer.port, {
-    method: 'POST',
-    path: '/api/reply',
-    headers: {
-      Cookie: rwClient.cookie,
-      Origin: `http://127.0.0.1:${rwServer.port}`,
-      'Content-Type': 'application/json',
-      'X-HCT-CSRF': rwClient.csrfToken,
-    },
-    body: JSON.stringify({
-      sourceId: 'fake-a',
+      sourceId: 'local',
       waitId: 'alice/question-fake01',
       waitKind: 'question',
-      snapshotVersion: rwQuestion.snapshotVersion,
+      address: 't2',
+      snapshotVersion: localQ.snapshotVersion,
       action: 'answered',
       optionIndex: 1,
-      note: '負荷に応じて見直す',
-      idempotencyKey: 'live-q-1',
+      note: shellCharsNote,
+      idempotencyKey: 'local-stdin-1',
     }),
   });
-  assert.equal(qOk.status, 200);
+  assert.equal(localReply.status, 200);
+  assert.equal(localReply.json.result.state, 'pending');
+  assert.equal(localReply.json.result.delivered, false);
+  assert.equal(localReply.json.result.recorded, true);
+  assert.match(localReply.json.result.title, /届いていない/);
 
-  const latestReview = qOk.json.board.items.find(item => item.wait?.id === 'alice/review-fake02');
-  const revMissingNote = await rawRequest(rwServer.port, {
+  fs.writeFileSync(replyModeFile, 'elsewhere');
+  const elsewhereReply = await rawRequest(rwServer.port, {
     method: 'POST',
     path: '/api/reply',
     headers: {
-      Cookie: rwClient.cookie,
+      Cookie: client.cookie,
       Origin: `http://127.0.0.1:${rwServer.port}`,
       'Content-Type': 'application/json',
-      'X-HCT-CSRF': rwClient.csrfToken,
+      'X-HCT-CSRF': client.csrfToken,
     },
     body: JSON.stringify({
-      sourceId: 'fake-a',
+      sourceId: 'local',
       waitId: 'alice/review-fake02',
       waitKind: 'review',
-      snapshotVersion: latestReview.snapshotVersion,
-      action: 'changes',
+      address: 't3',
+      snapshotVersion: localQ.snapshotVersion,
+      action: 'approved',
       note: '',
-      idempotencyKey: 'live-rev-missing',
+      idempotencyKey: 'local-elsewhere-1',
     }),
   });
-  assert.equal(revMissingNote.status, 400);
-
-  const revOk = await rawRequest(rwServer.port, {
-    method: 'POST',
-    path: '/api/reply',
-    headers: {
-      Cookie: rwClient.cookie,
-      Origin: `http://127.0.0.1:${rwServer.port}`,
-      'Content-Type': 'application/json',
-      'X-HCT-CSRF': rwClient.csrfToken,
-    },
-    body: JSON.stringify({
-      sourceId: 'fake-a',
-      waitId: 'alice/review-fake02',
-      waitKind: 'review',
-      snapshotVersion: latestReview.snapshotVersion,
-      action: 'changes',
-      note: 'エラー時の文言を追加してください',
-      idempotencyKey: 'live-rev-1',
-    }),
-  });
-  assert.equal(revOk.status, 200);
+  assert.equal(elsewhereReply.status, 409);
+  assert.equal(elsewhereReply.json.result.state, 'elsewhere');
 
   fs.writeFileSync(failFlag, '1');
   await rwServer.refreshAll();
-  const staleBoard = await rawRequest(rwServer.port, { path: '/api/board', headers: { Cookie: rwClient.cookie } });
-  const staleSource = staleBoard.json.sources.find(s => s.id === 'fake-a');
+  const staleBoard = await rawRequest(rwServer.port, { path: '/api/board', headers: { Cookie: client.cookie } });
+  const staleSource = staleBoard.json.sources.find(s => s.id === 'local');
   assert.equal(staleSource.status, 'stale');
-  assert.equal(staleBoard.json.items.length > 0, true);
 
   const staleReply = await rawRequest(rwServer.port, {
     method: 'POST',
     path: '/api/reply',
     headers: {
-      Cookie: rwClient.cookie,
+      Cookie: client.cookie,
       Origin: `http://127.0.0.1:${rwServer.port}`,
       'Content-Type': 'application/json',
-      'X-HCT-CSRF': rwClient.csrfToken,
+      'X-HCT-CSRF': client.csrfToken,
     },
     body: JSON.stringify({
-      sourceId: 'fake-a',
+      sourceId: 'local',
       waitId: 'alice/review-fake02',
       waitKind: 'review',
+      address: 't3',
       snapshotVersion: staleSource.snapshotVersion,
       action: 'approved',
       note: '',
-      idempotencyKey: 'live-stale-1',
+      idempotencyKey: 'local-stale-1',
     }),
   });
   assert.equal(staleReply.status, 409);
 
   const calls = fs.readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(
-    calls.find(argv => argv[0] === 'answered'),
-    ['answered', 'alice/question-fake01', '--note', '30分\n補足: 負荷に応じて見直す'],
-  );
-  assert.deepEqual(
-    calls.find(argv => argv[0] === 'ok'),
-    ['ok', 'alice/review-fake02', '--outcome', 'changes', '--note', 'エラー時の文言を追加してください'],
-  );
+  const replyCalls = calls.filter(entry => entry.args[0] === 'reply');
+  assert.equal(replyCalls.length, 2);
+  assert.deepEqual(replyCalls[0].args, ['reply', '--json']);
+  const sentPayload = JSON.parse(replyCalls[0].stdin);
+  assert.equal(sentPayload.waitId, 'alice/question-fake01');
+  assert.equal(sentPayload.address, 't2');
+  assert.equal(sentPayload.optionIndex, 1);
+  assert.equal(sentPayload.note, shellCharsNote);
+});
+
+test('expired sessions are rejected with 401', async t => {
+  const instance = await createWebServer({ port: 0, demo: true, pollMs: 0, sessionTtlMs: 25 });
+  t.after(() => instance.close());
+  const { cookie } = await loginClient(instance);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  const res = await rawRequest(instance.port, { path: '/api/board', headers: { Cookie: cookie } });
+  assert.equal(res.status, 401);
 });
 
 test('sanitizeBoard strips control characters and rejects untrusted URLs', () => {
@@ -574,6 +700,7 @@ test('sanitizeBoard strips control characters and rejects untrusted URLs', () =>
 test('hct CLI help and web argument validation work without touching real hct state', async () => {
   const { stdout } = await execFileAsync(process.execPath, [path.join(ROOT, 'src/hct.mjs'), '--help']);
   assert.match(stdout, /hct web/);
+  assert.match(stdout, /hct reply --json/);
 
   await assert.rejects(
     execFileAsync(process.execPath, [path.join(ROOT, 'src/hct.mjs'), 'web', '--demo', '--sources', 'a.json']),

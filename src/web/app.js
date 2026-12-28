@@ -17,6 +17,7 @@ const state = {
   authenticated: false,
   csrfToken: null,
   board: null,
+  pendingBoard: null,
   sourceFilter: 'all',
   tab: 'priority',
   selectedKey: null,
@@ -24,6 +25,7 @@ const state = {
   pendingConfirm: null,
   feedback: null,
   submitting: false,
+  isComposing: false,
   timer: null,
 };
 
@@ -70,16 +72,25 @@ function formatAge(iso) {
 }
 
 function categoryBadgeClass(item) {
-  if (item.wait?.category === 'human' || item.category === 'approval') return 'badge badge-urgent';
-  if (item.category === 'resumable') return 'badge badge-resumable';
-  if (item.category === 'closable') return 'badge badge-ok';
-  if (item.category === 'stopped') return 'badge badge-warn';
+  if (item.tier === 0) return 'badge badge-urgent';
+  if (item.tier === 1) return 'badge badge-resumable';
+  if (item.tier === 5) return 'badge badge-ok';
+  if (item.tier === 2) return 'badge badge-warn';
   return 'badge badge-neutral';
 }
 
 function randomKey() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function isEditingDetailForm() {
+  if (state.isComposing || state.pendingConfirm || state.submitting) return true;
+  const active = document.activeElement;
+  if (!active) return false;
+  const detail = $('detail-body');
+  if (!detail || !detail.contains(active)) return false;
+  return active.tagName === 'TEXTAREA' || active.tagName === 'INPUT';
 }
 
 async function apiGet(path) {
@@ -104,6 +115,7 @@ async function apiPost(path, payload, requireCsrf = true) {
 function showLogin(demo) {
   state.authenticated = false;
   state.csrfToken = null;
+  state.pendingBoard = null;
   if (state.timer) {
     clearInterval(state.timer);
     state.timer = null;
@@ -120,7 +132,7 @@ function filteredItems() {
   if (!state.board) return [];
   return state.board.items.filter(item => {
     if (state.sourceFilter !== 'all' && item.sourceId !== state.sourceFilter) return false;
-    if (state.tab === 'human') return item.wait?.category === 'human' || item.category === 'approval';
+    if (state.tab === 'human') return item.tier === 0;
     return true;
   });
 }
@@ -196,7 +208,7 @@ function renderTopbar() {
   modeBadge.className = board.demo ? 'badge badge-demo' : 'badge badge-neutral';
 
   const replyBadge = $('reply-mode-badge');
-  replyBadge.textContent = board.demo ? '模擬回答のみ' : board.allowReplies ? '回答有効（質問・確認）' : '読み取り専用';
+  replyBadge.textContent = board.demo ? '模擬回答のみ' : board.allowReplies ? 'ローカル回答有効' : '読み取り専用';
   replyBadge.className = board.demo ? 'badge badge-demo' : board.allowReplies ? 'badge badge-warn' : 'badge badge-neutral';
 
   const strip = $('summary-strip');
@@ -302,6 +314,51 @@ function renderBanner() {
   banner.hidden = false;
   banner.className = `status-banner${hasHardError ? ' is-error' : ''}`;
   banner.replaceChildren(...notices.map(text => el('div', { text })));
+}
+
+function renderFeedbackBanner() {
+  const banner = $('feedback-banner');
+  if (!state.feedback) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  const tone = state.feedback.tone || (state.feedback.ok ? 'ok' : 'error');
+  banner.hidden = false;
+  banner.className = `feedback-banner is-${tone}`;
+  banner.replaceChildren(
+    el('div', { text: state.feedback.message }),
+    el('button', {
+      type: 'button',
+      className: 'btn btn-ghost',
+      onClick: () => {
+        state.feedback = null;
+        renderFeedbackBanner();
+      },
+    }, ['閉じる']),
+  );
+}
+
+function renderPendingUpdateBanner() {
+  const banner = $('pending-update-banner');
+  if (!state.pendingBoard) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  banner.hidden = false;
+  banner.replaceChildren(
+    el('span', { text: '新しい状態が届いています。入力を保護するため反映を保留しています。' }),
+    el('button', {
+      type: 'button',
+      className: 'btn btn-secondary',
+      onClick: () => {
+        state.board = state.pendingBoard;
+        state.pendingBoard = null;
+        render();
+      },
+    }, ['今すぐ反映']),
+  );
 }
 
 function renderList(entries, selected) {
@@ -448,7 +505,7 @@ function renderLinksSection(links, wait) {
 
 function renderReplySection(item) {
   const { wait } = item;
-  if (!wait && item.category !== 'approval') return null;
+  if (!wait && item.tier !== 0) return null;
 
   if (!item.canReply) {
     return el('section', { className: 'detail-section' }, [
@@ -461,12 +518,6 @@ function renderReplySection(item) {
   const isConfirming = state.pendingConfirm?.key === item.key;
 
   const boxChildren = [];
-  if (state.feedback?.key === item.key) {
-    boxChildren.push(el('div', {
-      className: `notice-box ${state.feedback.ok ? 'is-ok' : 'is-error'}`,
-      text: state.feedback.message,
-    }));
-  }
 
   if (wait.kind === 'question') {
     if (wait.options.length > 0) {
@@ -508,6 +559,13 @@ function renderReplySection(item) {
       onInput: event => {
         draft.note = event.target.value;
       },
+      onBlur: () => {
+        if (state.pendingBoard && !isEditingDetailForm()) {
+          state.board = state.pendingBoard;
+          state.pendingBoard = null;
+          render();
+        }
+      },
     });
     textarea.value = draft.note;
     boxChildren.push(el('label', { className: 'field-label', text: noteLabel }), textarea);
@@ -548,6 +606,13 @@ function renderReplySection(item) {
       onInput: event => {
         draft.note = event.target.value;
       },
+      onBlur: () => {
+        if (state.pendingBoard && !isEditingDetailForm()) {
+          state.board = state.pendingBoard;
+          state.pendingBoard = null;
+          render();
+        }
+      },
     });
     textarea.value = draft.note;
     boxChildren.push(el('label', { className: 'field-label', text: draft.action === 'changes' ? '変更依頼の内容（必須）' : 'メモ（任意）' }), textarea);
@@ -562,13 +627,13 @@ function renderReplySection(item) {
         onClick: () => {
           const trimmed = draft.note.trim();
           if (wait.kind === 'question' && draft.optionIndex === null && !trimmed) {
-            state.feedback = { key: item.key, ok: false, message: '回答内容を入力してください。' };
-            render();
+            state.feedback = { ok: false, tone: 'error', message: '回答内容を入力してください。' };
+            renderFeedbackBanner();
             return;
           }
           if (wait.kind === 'review' && draft.action === 'changes' && !trimmed) {
-            state.feedback = { key: item.key, ok: false, message: '変更依頼では理由の入力が必要です。' };
-            render();
+            state.feedback = { ok: false, tone: 'error', message: '変更依頼では理由の入力が必要です。' };
+            renderFeedbackBanner();
             return;
           }
           state.feedback = null;
@@ -581,6 +646,7 @@ function renderReplySection(item) {
             note: trimmed,
           };
           render();
+          document.querySelector('.confirm-box')?.scrollIntoView({ block: 'nearest' });
         },
       }, ['送信内容を確認する']),
     ]));
@@ -589,11 +655,13 @@ function renderReplySection(item) {
     const summaryText = chosenOption
       ? state.pendingConfirm.note ? `${chosenOption}（補足: ${state.pendingConfirm.note}）` : chosenOption
       : state.pendingConfirm.note || '（メモなし）';
-    const actionLabel = wait.kind === 'question'
-      ? '質問へ回答して閉じる（hct answered・端末入力なし）'
-      : state.pendingConfirm.action === 'changes'
-        ? '変更依頼を記録して再開可能にする（hct ok --outcome changes）'
-        : '承認を記録して再開可能にする（hct ok --outcome approved）';
+    const actionLabel = state.board.demo
+      ? 'デモ環境へ模擬送信（実端末・実 DB には影響なし）'
+      : wait.kind === 'question'
+        ? 'hct view と同じ経路で回答を記録し、待機中なら対象席へ送信'
+        : state.pendingConfirm.action === 'changes'
+          ? 'hct view と同じ経路で変更依頼を記録し、待機中なら対象席へ送信'
+          : 'hct view と同じ経路で承認を記録し、待機中なら対象席へ送信';
 
     boxChildren.push(el('div', { className: 'confirm-box' }, [
       el('p', { className: 'confirm-title', text: state.board.demo ? '模擬回答の最終確認（デモ環境のみ更新）' : '送信前の最終確認' }),
@@ -630,9 +698,21 @@ function renderReplySection(item) {
   }
 
   return el('section', { className: 'detail-section' }, [
-    el('h3', { className: 'section-title', text: state.board.demo ? '模擬回答（デモ）' : '回答・確認を記録する' }),
+    el('h3', { className: 'section-title', text: state.board.demo ? '模擬回答（デモ）' : '回答・確認を記録して送る' }),
     el('div', { className: 'reply-box' }, boxChildren),
   ]);
+}
+
+function classifyReplyFeedback(result) {
+  if (!result) return { ok: true, tone: 'ok', message: '回答を処理しました。' };
+  const detail = Array.isArray(result.lines) && result.lines.length > 0
+    ? ` — ${result.lines.map(([label, text]) => `${label}: ${text}`).join(' / ')}`
+    : '';
+  const title = result.title || result.message || '回答を処理しました。';
+  if (result.state === 'sent') return { ok: true, tone: 'ok', message: `${title}${detail}` };
+  if (result.state === 'pending' && result.automatic) return { ok: true, tone: 'warn', message: `${title}${detail}` };
+  if (result.state === 'pending' || result.state === 'unknown') return { ok: false, tone: 'warn', message: `${title}${detail}` };
+  return { ok: false, tone: 'error', message: `${title}${detail}` };
 }
 
 async function submitReply(item) {
@@ -644,6 +724,7 @@ async function submitReply(item) {
     sourceId: item.sourceId,
     waitId: item.wait.id,
     waitKind: item.wait.kind,
+    address: item.address ?? null,
     snapshotVersion: pending.snapshotVersion,
     action: pending.action,
     optionIndex: pending.optionIndex,
@@ -658,15 +739,20 @@ async function submitReply(item) {
   }
   if (!ok) {
     state.pendingConfirm = null;
-    state.feedback = { key: item.key, ok: false, message: data.error || '送信に失敗しました。' };
-    await refreshBoard(false);
+    if (data.board) state.board = data.board;
+    state.feedback = data.result
+      ? classifyReplyFeedback(data.result)
+      : { ok: false, tone: 'error', message: data.error || '送信に失敗しました。' };
+    if (!data.board) await refreshBoard(false, true);
+    else render();
     return;
   }
 
   state.pendingConfirm = null;
+  state.pendingBoard = null;
   state.drafts.delete(item.key);
   if (data.board) state.board = data.board;
-  state.feedback = { key: item.key, ok: true, message: data.result?.message || '回答を記録しました。' };
+  state.feedback = classifyReplyFeedback(data.result);
   render();
 }
 
@@ -680,9 +766,12 @@ function renderItemDetail(item) {
   if (!item.dependenciesKnown) {
     depLines.push(el('p', { className: 'body-text', text: 'この環境の依存関係は確認できません。' }));
   } else {
+    const unblockSummary = item.unblockCount > 0
+      ? `${item.unblockCount} 件（${item.downstreamNames.join('、')}）`
+      : '0 件';
     depLines.push(el('dl', { className: 'kv-list' }, [
       el('dt', { text: '解消できる件数' }),
-      el('dd', { text: item.unblockCount > 0 ? `${item.unblockCount} 件（${item.downstreamNames.join('、')}）` : '0 件' }),
+      el('dd', { text: unblockSummary }),
       el('dt', { text: 'この席を待つ作業' }),
       el('dd', { text: item.blocks.length > 0 ? item.blocks.map(b => `${b.name}（${b.via}）`).join('、') : 'なし' }),
       el('dt', { text: 'この席の依存先' }),
@@ -814,6 +903,8 @@ function render() {
   renderTopbar();
   renderToolbar();
   renderBanner();
+  renderFeedbackBanner();
+  renderPendingUpdateBanner();
   const entries = currentEntries();
   const selected = ensureSelection(entries);
   renderList(entries, selected);
@@ -827,16 +918,21 @@ function render() {
   else renderItemDetail(selected);
 }
 
-async function refreshBoard(force = false) {
+async function refreshBoard(force = false, bypassEditGuard = false) {
   const { ok, status, data } = await apiGet(force ? '/api/board?refresh=1' : '/api/board');
   if (status === 401) {
     showLogin(state.board?.demo ?? false);
     return;
   }
-  if (ok) {
-    state.board = data;
-    render();
+  if (!ok) return;
+  if (!bypassEditGuard && isEditingDetailForm()) {
+    state.pendingBoard = data;
+    renderPendingUpdateBanner();
+    return;
   }
+  state.board = data;
+  state.pendingBoard = null;
+  render();
 }
 
 async function enterApp(csrfToken) {
@@ -844,12 +940,20 @@ async function enterApp(csrfToken) {
   state.csrfToken = csrfToken;
   $('login-view').hidden = true;
   $('app-view').hidden = false;
-  await refreshBoard(false);
+  await refreshBoard(false, true);
   if (state.timer) clearInterval(state.timer);
   state.timer = setInterval(() => {
-    if (!state.pendingConfirm && !state.submitting) refreshBoard(false);
+    refreshBoard(false, false);
   }, AUTO_REFRESH_MS);
 }
+
+document.addEventListener('compositionstart', () => {
+  state.isComposing = true;
+});
+
+document.addEventListener('compositionend', () => {
+  state.isComposing = false;
+});
 
 $('login-form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -868,7 +972,7 @@ $('login-form').addEventListener('submit', async event => {
 
 $('refresh-btn').addEventListener('click', () => {
   state.pendingConfirm = null;
-  refreshBoard(true);
+  refreshBoard(true, true);
 });
 
 $('logout-btn').addEventListener('click', async () => {
@@ -877,7 +981,7 @@ $('logout-btn').addEventListener('click', async () => {
 });
 
 document.addEventListener('keydown', event => {
-  if (!state.authenticated || state.pendingConfirm) return;
+  if (!state.authenticated || state.pendingConfirm || state.isComposing) return;
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
   const entries = currentEntries();

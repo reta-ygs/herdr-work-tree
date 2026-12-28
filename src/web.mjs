@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { HctError, usageError } from './errors.mjs';
+import { usageError } from './errors.mjs';
 import { clean } from './text.mjs';
 import { createDemoStore } from './web-sample.mjs';
 import {
@@ -21,17 +21,29 @@ const SESSION_COOKIE = 'hct_web_session';
 const MAX_BODY_BYTES = 32 * 1024;
 const MAX_NOTE_LENGTH = 4_000;
 const MAX_IDEMPOTENCY_CACHE = 200;
+const MAX_SESSIONS = 16;
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const DEFAULT_PORT = 4380;
 const DEFAULT_POLL_MS = 15_000;
 const LOOPBACK_HOST = '127.0.0.1';
-const ADDED_NOTE = '\n補足: ';
 
 const TIER_ORDER = {
   human: 0,
   approval: 0,
+  question: 0,
+  starting: 0,
+  requested: 0,
   resumable: 1,
+  lifted: 1,
   stopped: 2,
+  limited: 2,
+  result: 2,
+  unusable: 2,
+  empty: 2,
+  error: 2,
+  other: 3,
   others: 3,
+  watch: 3,
   planned: 4,
   closable: 5,
 };
@@ -154,28 +166,36 @@ function itemKey(sourceId, item) {
   return `seat:${sourceId}:${item.address ?? 'unknown'}:${item.category}`;
 }
 
-function canReplyFor(sourceState, item, serverAllowReplies, isDemo) {
+function rankTier(item) {
+  if (Number.isInteger(item.tier)) return item.tier;
+  if (item.wait?.category === 'human') return 0;
+  if (Object.hasOwn(TIER_ORDER, item.category)) return TIER_ORDER[item.category];
+  if (!item.wait) return 0;
+  return 3;
+}
+
+function canReplyFor(sourceState, item, serverAllowReplies, isDemo, tier) {
   const { wait } = item;
   if (!wait) {
-    if (item.category === 'approval') return { ok: false, reason: '実行権限の許可は端末で直接行います（Web からは代理承認できません）' };
+    if (tier === 0 || ['approval', 'question', 'starting', 'requested'].includes(item.category)) {
+      return { ok: false, reason: '実行権限の許可や端末の確認は端末で直接行います（Web からは代理承認できません）' };
+    }
     return { ok: false, reason: '回答対象の待ちではありません' };
   }
   if (wait.owner) return { ok: false, reason: 'ほかの利用者が登録した待ちには回答できません' };
   if (wait.category !== 'human' || !['question', 'review'].includes(wait.kind)) {
     return { ok: false, reason: '質問と確認の待ちだけが Web から回答できます' };
   }
+  if (!isDemo && sourceState.source.kind !== 'local') {
+    return { ok: false, reason: '遠隔コマンド取得先は安全性と宛先の一意性を保証できないため閲覧専用です' };
+  }
   if (!isDemo && (!serverAllowReplies || !sourceState.source.allowReplies)) {
-    return { ok: false, reason: '読み取り専用モードです（起動時に --allow-replies を指定すると回答できます）' };
+    return { ok: false, reason: '読み取り専用モードです（起動時に --allow-replies を指定するとローカル環境で回答できます）' };
   }
   if (sourceState.status !== 'ok') {
     return { ok: false, reason: '最新の状態を取得できていないため回答できません' };
   }
   return { ok: true, reason: null };
-}
-
-function rankTier(item) {
-  if (item.wait?.category === 'human') return 0;
-  return TIER_ORDER[item.category] ?? 3;
 }
 
 function buildAggregatedBoard(states, { demo, allowReplies }) {
@@ -204,12 +224,14 @@ function buildAggregatedBoard(states, { demo, allowReplies }) {
     else if (state.status === 'stale') summary.staleSources += 1;
     else summary.errorSources += 1;
 
+    const sourceCanReply = demo || (allowReplies && source.kind === 'local' && source.allowReplies);
+
     sources.push({
       id: source.id,
       label: source.label,
       kind: source.kind,
       status: state.status,
-      allowReplies: demo || (allowReplies && source.allowReplies),
+      allowReplies: sourceCanReply,
       checkedAt: state.checkedAt,
       lastOkAt: state.lastOkAt,
       snapshotVersion: state.snapshotVersion,
@@ -257,8 +279,10 @@ function buildAggregatedBoard(states, { demo, allowReplies }) {
       const node = item.address ? nodeMap.get(item.address) ?? null : null;
       const addrMetrics = item.address ? metrics.byAddress.get(item.address) ?? null : null;
       const waitMetrics = item.wait?.id ? metrics.byWait.get(item.wait.id) ?? null : null;
-      const unblockCount = Math.max(item.held ?? 0, addrMetrics?.unblockCount ?? 0);
-      const replyCheck = canReplyFor(state, item, allowReplies, demo);
+      const downstreamNames = addrMetrics?.downstreamNames ?? [];
+      const unblockCount = downstreamNames.length;
+      const tier = rankTier(item);
+      const replyCheck = canReplyFor(state, item, allowReplies, demo, tier);
 
       items.push({
         key: itemKey(source.id, item),
@@ -266,7 +290,7 @@ function buildAggregatedBoard(states, { demo, allowReplies }) {
         sourceLabel: source.label,
         sourceStatus: state.status,
         snapshotVersion: state.snapshotVersion,
-        tier: rankTier(item),
+        tier,
         address: item.address,
         name: item.name,
         category: item.category,
@@ -276,6 +300,7 @@ function buildAggregatedBoard(states, { demo, allowReplies }) {
         since: item.since,
         links: item.links,
         wait: item.wait,
+        held: item.held,
         node: node
           ? {
               address: node.address,
@@ -294,7 +319,7 @@ function buildAggregatedBoard(states, { demo, allowReplies }) {
           : null,
         dependenciesKnown: metrics.known,
         unblockCount,
-        downstreamNames: addrMetrics?.downstreamNames ?? [],
+        downstreamNames,
         blocks: addrMetrics?.blocks ?? [],
         blockedBy: addrMetrics?.blockedBy ?? [],
         inCycle: Boolean(addrMetrics?.inCycle || waitMetrics?.cycle),
@@ -314,7 +339,7 @@ function buildAggregatedBoard(states, { demo, allowReplies }) {
   return {
     generatedAt: new Date().toISOString(),
     demo,
-    allowReplies: demo || allowReplies,
+    allowReplies: demo || (allowReplies && sources.some(s => s.allowReplies)),
     summary,
     sources,
     items,
@@ -329,7 +354,9 @@ export async function createWebServer({
   demo = false,
   allowReplies = false,
   token = crypto.randomBytes(32).toString('hex'),
+  loginCode = crypto.randomBytes(24).toString('hex'),
   pollMs = DEFAULT_POLL_MS,
+  sessionTtlMs = SESSION_TTL_MS,
   fetcher = null,
   replier = null,
 } = {}) {
@@ -343,13 +370,16 @@ export async function createWebServer({
       checkedAt: null,
       lastOkAt: null,
       snapshotVersion: 0,
+      snapshotHash: null,
       error: '初回取得前',
       data: null,
     },
   ]));
 
+  let activeLoginCode = loginCode;
   const sessions = new Map();
   const inFlight = new Set();
+  const refreshPromises = new Map();
   const completedKeys = new Map();
 
   const rememberIdempotency = (key, payload) => {
@@ -360,27 +390,50 @@ export async function createWebServer({
     completedKeys.set(key, payload);
   };
 
-  async function refreshSource(sourceId) {
-    const state = states.get(sourceId);
-    if (!state) return;
-    const now = new Date().toISOString();
-    try {
-      const raw = demo
-        ? demoStore.read(sourceId)
-        : fetcher
-          ? await fetcher(state.source)
-          : await fetchFromSource(state.source);
-      state.data = sanitizeBoard(raw);
-      state.status = 'ok';
-      state.checkedAt = now;
-      state.lastOkAt = now;
-      state.snapshotVersion += 1;
-      state.error = null;
-    } catch (error) {
-      state.checkedAt = now;
-      state.error = clean(error?.message || '状態を取得できない').slice(0, 240);
-      state.status = state.data ? 'stale' : 'error';
+  function pruneSessions(now = Date.now()) {
+    for (const [id, session] of sessions.entries()) {
+      if (now - session.createdAt > sessionTtlMs) sessions.delete(id);
     }
+    while (sessions.size >= MAX_SESSIONS) {
+      const oldest = sessions.keys().next().value;
+      sessions.delete(oldest);
+    }
+  }
+
+  function refreshSource(sourceId) {
+    if (refreshPromises.has(sourceId)) return refreshPromises.get(sourceId);
+    const state = states.get(sourceId);
+    if (!state) return Promise.resolve();
+    const promise = (async () => {
+      await Promise.resolve();
+      const now = new Date().toISOString();
+      try {
+        const raw = demo
+          ? demoStore.read(sourceId)
+          : fetcher
+            ? await fetcher(state.source)
+            : await fetchFromSource(state.source);
+        const sanitized = sanitizeBoard(raw);
+        const hash = crypto.createHash('sha256').update(JSON.stringify(sanitized)).digest('hex');
+        state.data = sanitized;
+        state.status = 'ok';
+        state.checkedAt = now;
+        state.lastOkAt = now;
+        state.error = null;
+        if (hash !== state.snapshotHash) {
+          state.snapshotHash = hash;
+          state.snapshotVersion += 1;
+        }
+      } catch (error) {
+        state.checkedAt = now;
+        state.error = clean(error?.message || '状態を取得できない').slice(0, 240);
+        state.status = state.data ? 'stale' : 'error';
+      } finally {
+        refreshPromises.delete(sourceId);
+      }
+    })();
+    refreshPromises.set(sourceId, promise);
+    return promise;
   }
 
   async function refreshAll() {
@@ -392,10 +445,17 @@ export async function createWebServer({
   function getSession(req) {
     const cookieId = parseCookies(req.headers.cookie).get(SESSION_COOKIE);
     if (!cookieId) return null;
-    return sessions.get(cookieId) ?? null;
+    const session = sessions.get(cookieId);
+    if (!session) return null;
+    if (Date.now() - session.createdAt > sessionTtlMs) {
+      sessions.delete(cookieId);
+      return null;
+    }
+    return session;
   }
 
   function createSession() {
+    pruneSessions();
     const sessionId = crypto.randomBytes(32).toString('hex');
     const csrfToken = crypto.randomBytes(24).toString('hex');
     sessions.set(sessionId, { sessionId, csrfToken, createdAt: Date.now() });
@@ -413,6 +473,7 @@ export async function createWebServer({
     const waitId = typeof body.waitId === 'string' ? body.waitId : '';
     const waitKind = typeof body.waitKind === 'string' ? body.waitKind : '';
     const action = typeof body.action === 'string' ? body.action : '';
+    const address = body.address === undefined ? undefined : body.address === null ? null : typeof body.address === 'string' ? body.address : null;
     const snapshotVersion = Number(body.snapshotVersion);
     const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
 
@@ -438,6 +499,10 @@ export async function createWebServer({
     }
 
     const state = states.get(sourceId);
+    if (!demo && state.source.kind !== 'local') {
+      sendJson(res, 403, { error: '遠隔コマンド取得先は閲覧専用のため回答できません' });
+      return;
+    }
     if (!demo && (!allowReplies || !state.source.allowReplies)) {
       sendJson(res, 403, { error: 'この環境では Web からの回答操作は無効です' });
       return;
@@ -456,6 +521,10 @@ export async function createWebServer({
       sendJson(res, 409, { error: '対象の待ちはすでに終了しているか見つかりません' });
       return;
     }
+    if (address !== undefined && (targetItem.address ?? null) !== address) {
+      sendJson(res, 409, { error: '対象の席が最新状態と一致しないため中止しました' });
+      return;
+    }
     const { wait } = targetItem;
     if (wait.owner || wait.category !== 'human' || !['question', 'review'].includes(wait.kind)) {
       sendJson(res, 403, { error: 'この待ちには Web から回答できません' });
@@ -467,7 +536,7 @@ export async function createWebServer({
     }
 
     const rawNote = typeof body.note === 'string' ? body.note.trim() : '';
-    let finalNote = rawNote;
+    let optionIndex = null;
 
     if (wait.kind === 'question') {
       if (action !== 'answered') {
@@ -479,10 +548,9 @@ export async function createWebServer({
           sendJson(res, 400, { error: '選択肢の指定が正しくありません' });
           return;
         }
-        const chosen = wait.options[body.optionIndex];
-        finalNote = rawNote ? `${chosen}${ADDED_NOTE}${rawNote}` : chosen;
+        optionIndex = body.optionIndex;
       }
-      if (!finalNote) {
+      if (optionIndex === null && !rawNote) {
         sendJson(res, 400, { error: '回答内容または選択肢を指定してください' });
         return;
       }
@@ -491,13 +559,13 @@ export async function createWebServer({
         sendJson(res, 400, { error: '確認への操作は承認または変更依頼のみです' });
         return;
       }
-      if (action === 'changes' && !finalNote) {
+      if (action === 'changes' && !rawNote) {
         sendJson(res, 400, { error: '変更依頼では理由の文章が必要です' });
         return;
       }
     }
 
-    if (finalNote.length > MAX_NOTE_LENGTH) {
+    if (rawNote.length > MAX_NOTE_LENGTH) {
       sendJson(res, 400, { error: `回答は ${MAX_NOTE_LENGTH} 文字以内にしてください` });
       return;
     }
@@ -511,11 +579,15 @@ export async function createWebServer({
     inFlight.add(lockKey);
     try {
       const result = demo
-        ? demoStore.reply(sourceId, waitId, { action, note: finalNote })
+        ? demoStore.reply(sourceId, waitId, { action, optionIndex, note: rawNote })
         : replier
-          ? await replier(state.source, { waitId, waitKind: wait.kind, action, note: finalNote })
-          : await replyToSource(state.source, { waitId, waitKind: wait.kind, action, note: finalNote });
+          ? await replier(state.source, { waitId, waitKind: wait.kind, address: targetItem.address, action, optionIndex, note: rawNote })
+          : await replyToSource(state.source, { waitId, waitKind: wait.kind, address: targetItem.address, action, optionIndex, note: rawNote });
       await refreshSource(sourceId);
+      if (result.state === 'elsewhere') {
+        sendJson(res, 409, { ok: false, error: result.title || 'この待ちはほかで先に終わっていました', result, board: getBoard() });
+        return;
+      }
       const response = { ok: true, result };
       rememberIdempotency(cachedKey, response);
       sendJson(res, 200, { ...response, board: getBoard() });
@@ -538,12 +610,13 @@ export async function createWebServer({
       const parsedUrl = new URL(req.url ?? '/', `http://${LOOPBACK_HOST}:${actualPort}`);
       const { pathname } = parsedUrl;
 
-      if (req.method === 'GET' && pathname === '/' && parsedUrl.searchParams.has('token')) {
-        const candidate = parsedUrl.searchParams.get('token') ?? '';
-        if (!timingEqual(candidate, token)) {
-          sendJson(res, 401, { error: '認証トークンが正しくありません' });
+      if (req.method === 'GET' && pathname === '/' && parsedUrl.searchParams.has('code')) {
+        const candidate = parsedUrl.searchParams.get('code') ?? '';
+        if (!activeLoginCode || !timingEqual(candidate, activeLoginCode)) {
+          sendJson(res, 401, { error: 'ワンタイムログインコードが無効または使用済みです' });
           return;
         }
+        activeLoginCode = null;
         const { sessionId } = createSession();
         setSecurityHeaders(res);
         res.writeHead(303, {
@@ -572,7 +645,7 @@ export async function createWebServer({
         sendJson(res, 200, {
           authenticated: true,
           demo,
-          allowReplies: demo || allowReplies,
+          allowReplies: demo || (allowReplies && sourceList.some(s => s.kind === 'local' && s.allowReplies)),
           csrfToken: session.csrfToken,
         });
         return;
@@ -678,8 +751,9 @@ export async function createWebServer({
     server,
     port: actualPort,
     url: `http://${LOOPBACK_HOST}:${actualPort}/`,
-    loginUrl: `http://${LOOPBACK_HOST}:${actualPort}/?token=${token}`,
+    loginUrl: `http://${LOOPBACK_HOST}:${actualPort}/?code=${loginCode}`,
     token,
+    loginCode,
     refreshAll,
     refreshSource,
     getState: getBoard,
@@ -699,9 +773,10 @@ export async function runWeb({ port = DEFAULT_PORT, sourcesFile = null, demo = f
 
   process.stdout.write([
     `hct web を起動した: ${instance.url}`,
-    `ログイン用 URL（初回のみ使用）: ${instance.loginUrl}`,
+    `ワンタイムログイン URL（1 回限り有効）: ${instance.loginUrl}`,
+    `手動ログイン用トークン: ${instance.token}`,
     `モード: ${demo ? 'デモ（架空の 2 環境・模擬回答）' : sourcesFile ? `設定ファイル（${sources.length} 環境）` : 'ローカル環境'}`,
-    `回答操作: ${demo ? '模擬回答のみ有効' : allowReplies ? '有効（許可された環境の質問・確認のみ）' : '無効（読み取り専用）'}`,
+    `回答操作: ${demo ? '模擬回答のみ有効' : allowReplies ? 'ローカル環境のみ有効（遠隔コマンドは閲覧専用）' : '無効（読み取り専用）'}`,
     'Ctrl+C で停止する',
     '',
   ].join('\n'));

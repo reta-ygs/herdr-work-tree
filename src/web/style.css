@@ -19,7 +19,7 @@
   --demo: #5b3cc4;
   --demo-bg: #f3effe;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP", "Yu Gothic", sans-serif;
 }
 
 * {
@@ -224,6 +224,41 @@ html, body {
   background: var(--danger-bg);
   color: var(--danger);
   border-bottom-color: #f3c4c0;
+}
+
+.feedback-banner,
+.pending-banner {
+  padding: 8px 18px;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.feedback-banner.is-ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border-bottom-color: #bfe4ce;
+}
+
+.feedback-banner.is-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-bottom-color: #ead4a8;
+}
+
+.feedback-banner.is-error {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border-bottom-color: #f3c4c0;
+}
+
+.pending-banner {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-bottom-color: #bfd4fa;
 }
 
 .workspace {
@@ -568,6 +603,8 @@ html, body {
   cursor: pointer;
   background: var(--surface);
   color: var(--ink);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .btn:disabled {

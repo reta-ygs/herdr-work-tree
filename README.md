@@ -183,8 +183,8 @@ hct view
 hct web --demo
 ```
 
-`hct web` starts an explicit loopback-only (`127.0.0.1`) web UI with token authentication.
-By default it reads the local `hct` in read-only mode; pass `--sources <file.json>` for a fixed server-side list of trusted environments, `--demo` for the built-in fictitious two-environment demo, and `--allow-replies` to enable answering questions and reviews (`hct answered` / `hct ok`, never terminal input or permission prompts).
+`hct web` starts an explicit loopback-only (`127.0.0.1`) web UI with one-time login code and token authentication.
+By default it reads the local `hct` in read-only mode; pass `--sources <file.json>` for a fixed server-side list of trusted environments, `--demo` for the built-in fictitious two-environment demo, and `--allow-replies` to enable answering questions and reviews on local environments through the same delivery path as `hct view` (`hct reply --json` over stdin; remote `command` sources stay read-only, and permission prompts or forced seat actions are never allowed).
 
 Then open the coordinator, an agent that splits work and hands it to others, and tell it what you want done:
 

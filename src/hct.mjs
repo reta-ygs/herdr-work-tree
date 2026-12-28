@@ -17,6 +17,7 @@ import { conversationOf, earlierPlaces, readRecord, samePlace, sharedDirectory }
 import { describeNodes, observe } from './observe.mjs';
 import { readConfig } from './policy.mjs';
 import { weeklyRefusals } from './refusals.mjs';
+import { describeResult, perform } from './reply.mjs';
 import { markRead, next, ownSession, readResult, report, why } from './report.mjs';
 import { identify, quote, resolveTarget } from './resume.mjs';
 import { currentRole, hookRole } from './role.mjs';
@@ -100,7 +101,9 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       ループバック（127.0.0.1）限定の Web GUI サーバーを明示起動する（既定ポートは 4380）
       起動時に認証トークンを発行し、未認証のリクエストには実データを返さない
       既定はローカル環境の読み取り専用。--sources に信頼済みの固定取得先 JSON を渡すと複数環境を同じ画面で見渡せる
-      --demo は架空の 2 環境（同名席あり）と模擬回答だけで動かす。--allow-replies は許可された環境の質問・確認への回答を有効にする（端末操作や代理承認は不可）
+      --demo は架空の 2 環境（同名席あり）と模擬回答だけで動かす。--allow-replies はローカル環境の質問・確認への回答を有効にする（遠隔コマンドは閲覧専用、端末操作や代理承認は不可）
+  hct reply --json
+      標準入力の JSON から質問・確認への回答を受け取り、hct view と同じ経路で記録・送信した結果を JSON で返す
   hct adopt <ターミナル> --as <slug> [--title <題名>] [--parent <slug>] [--subject <参照>] [--url <URL>]...
       既存のセッションをツリーに加える。ラベルだけを付け、動作には触れない
       --parent "" で親の指定を外す。関連先の登録は hct link と同じ
@@ -222,7 +225,7 @@ async function ls(args) {
       limits: board.limits.map(serializeLimit),
       lost: board.lost.map(serializeLost),
       ...(filters ? { unchecked: board.unchecked } : {}),
-      items: board.items.map(({ tier, held, holds, since, node, approval, ...item }) => ({
+      items: board.items.map(({ held, holds, since, node, approval, ...item }) => ({
         ...item,
         category: approval?.id ?? item.category,
         wait: serializeWait(item.wait),
@@ -833,6 +836,87 @@ async function open(args) {
   await up({ agent: options.agent, cwd: options.cwd, fresh: options.new, force: options.force, attach: !options['no-attach'] });
 }
 
+async function replyFromStdin(args) {
+  const { options } = parse(args, { json: flag }, []);
+  if (!options.json) throw usageError('hct reply は --json と標準入力 JSON で実行する');
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    total += chunk.length;
+    if (total > 32 * 1024) throw usageError('標準入力が大きすぎる');
+    chunks.push(chunk);
+  }
+  let input;
+  try {
+    input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw usageError('標準入力は JSON オブジェクトで指定する');
+  }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw usageError('標準入力は JSON オブジェクトで指定する');
+  const waitId = typeof input.waitId === 'string' ? input.waitId : '';
+  const waitKind = typeof input.waitKind === 'string' ? input.waitKind : '';
+  const action = typeof input.action === 'string' ? input.action : '';
+  const address = input.address === undefined ? undefined : input.address === null ? null : typeof input.address === 'string' ? input.address : null;
+  const note = typeof input.note === 'string' ? input.note.trim() : '';
+  if (!waitId || !['question', 'review'].includes(waitKind)) throw usageError('waitId と waitKind（question / review）が必要');
+
+  const [all, waits] = await Promise.all([readAllSessions(), listActive()]);
+  await observe(all);
+  const found = onlyLive(all.terminals);
+  const seats = describeNodes(all);
+  const facts = await linkFacts(found);
+  const board = buildBoard({ terminals: found, facts, seats, waits, checks: readChecks() });
+  const item = board.items.find(entry => entry.wait?.id === waitId);
+  if (!item || !item.wait || item.wait.owner || item.wait.category !== 'human' || item.wait.kind !== waitKind) {
+    process.stdout.write(`${JSON.stringify({
+      state: 'elsewhere',
+      ok: false,
+      delivered: false,
+      recorded: false,
+      automatic: false,
+      command: 'reply',
+      outcome: action,
+      title: 'この待ちはすでに終了しているか回答対象ではない',
+      lines: [['結果', '何も記録・送信していない']],
+    })}\n`);
+    return;
+  }
+  if (address !== undefined && (item.address ?? null) !== address) {
+    throw new HctError('対象の席が最新状態と一致しないため中止した');
+  }
+
+  let option;
+  if (waitKind === 'question') {
+    if (action !== 'answered') throw usageError('質問への操作は answered のみ');
+    if (input.optionIndex !== undefined && input.optionIndex !== null) {
+      if (!Number.isInteger(input.optionIndex) || input.optionIndex < 0 || input.optionIndex >= item.wait.options.length) {
+        throw usageError('選択肢の指定が正しくない');
+      }
+      option = item.wait.options[input.optionIndex];
+    } else if (!note) {
+      throw usageError('回答内容または選択肢が必要');
+    }
+  } else {
+    if (!['approved', 'changes'].includes(action)) throw usageError('確認への操作は approved か changes のみ');
+    if (action === 'changes' && !note) throw usageError('変更依頼では理由の文章が必要');
+  }
+
+  const replyAction = { type: 'reply', outcome: action, ...(option !== undefined ? { option } : {}) };
+  const result = await perform(replyAction, item, note, () => ({ terminals: found, waits }));
+  const described = describeResult(replyAction, item, result);
+  process.stdout.write(`${JSON.stringify({
+    state: result.state,
+    ok: Boolean(described.ok),
+    delivered: result.state === 'sent',
+    recorded: ['sent', 'pending', 'unknown'].includes(result.state) || Boolean(result.isRecorded),
+    automatic: Boolean(result.isAutomatic),
+    command: 'reply',
+    outcome: action,
+    title: described.title,
+    lines: described.lines ?? [],
+  })}\n`);
+}
+
 const commands = {
   'memory-refusals': args => {
     const { options } = parse(args, { weeks: string, json: flag }, []);
@@ -868,6 +952,7 @@ const commands = {
   ask,
   answered,
   ok,
+  reply: replyFromStdin,
   done,
   cancel: cancelWait,
   view: async args => {
