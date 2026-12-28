@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { agentName, resumeCommand, sessionOf } from './agents.mjs';
 import { buildBoard } from './board.mjs';
-import { findSharers, inspectNow, isClosable, jobsIn, jobsText, judge } from './closing.mjs';
+import { compareIdentity, compareJobs, findSharers, inspectNow, isClosable, jobsIn, jobsText, judge } from './closing.mjs';
 import { HctError } from './errors.mjs';
 import { attachCommand, coreIsRunning, currentFolders, readAllSessions, readSession, readSessionAmongAll, rpc, terminalCommand } from './hc.mjs';
 import { findTranscript } from './limits.mjs';
@@ -71,16 +71,7 @@ async function readIdentity({ address, created_ms: created }) {
   return { all, terminal, identity: identityOf(all, terminal), refusal: busy ? `エージェントが${busy}` : readiness(terminal).replace('宛先', 'このセッション') };
 }
 
-export function compareIdentity(before, after) {
-  const differs = (...names) => names.some(name => before[name] !== after[name]);
-  if (differs('core', 'address', 'created_ms')) return ['セッションが別のものになった'];
-  return [
-    ...(differs('agent', 'app', 'pid', 'isSeat') ? ['エージェントが入れ替わった'] : []),
-    ...(differs('session') ? ['会話が変わった'] : []),
-    ...(before.state !== after.state && STATES[after.state] ? [`エージェントが${STATES[after.state]}になった`] : differs('state', 'turn', 'changed') ? ['確認の画面を開いた後に、エージェントが動いた'] : []),
-    ...(differs('slug', 'cwd') ? ['名前かフォルダーが変わった'] : []),
-  ];
-}
+export { compareIdentity, compareJobs };
 
 export function compareItems(before, after) {
   const list = ({ remaining, unconfirmed }) => [...remaining, ...unconfirmed.map(({ text }) => ({ text: `確認できない: ${text}` }))];
@@ -92,12 +83,6 @@ export function compareItems(before, after) {
 }
 
 const dyingWith = (all, address) => dependents(all, address).map(terminal => clean(slugOf(terminal)) || terminal.address);
-
-export function compareJobs(before, after) {
-  if (before && !after) return ['動いているプロセスを確認できない'];
-  const keys = jobs => (jobs ?? []).map(({ pid, start }) => `${pid}:${start}`).sort().join();
-  return keys(before) === keys(after) ? [] : ['動いているプロセスが入れ替わった'];
-}
 
 const pullsOf = node => ownPullRequests(node).map(({ ref, state }) => `${ref} ${state ?? ''}`).sort();
 
