@@ -1,5 +1,5 @@
 import { notFound, usageError } from './errors.mjs';
-import { issueUrl, onlyWorkspace, plain } from './hyperlinks.mjs';
+import { SECRET_TOKEN, hasSecretUrl, isSecretParam, issueUrl, onlyWorkspace, plain } from './hyperlinks.mjs';
 import { conditionLeaves, issueInRef, issueKey, requirePullRequest } from './kinds.mjs';
 import { clean, fit } from './text.mjs';
 import { TITLE_LABEL, parseTitle } from './titles.mjs';
@@ -15,8 +15,7 @@ const PROJECT_URL = /^(?:https?:\/\/)?linear\.app\/([^/\s]+)\/project\/([^/?#\s]
 const ISSUE_URL = /^(?:https?:\/\/)?linear\.app\/([a-z0-9][a-z0-9-]*)\/issue\/([a-z][a-z0-9]{0,6}-[1-9][0-9]{0,5})(?:[/?#].*)?$/i;
 const PROJECT_ID = /-?([0-9a-f]{12})$/;
 const RAW_CONTROL = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u;
-const SECRET_PARAM = /^(?:token|access_token|id_token|refresh_token|api_?key|key|secret|password|passwd|pwd|auth|authorization|sig|signature|credential|session|cookie|jwt|bearer|x-amz-signature|x-amz-security-token|x-goog-signature)$/i;
-const SECRET_TOKEN = /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,})/;
+const LOOKS_LIKE_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 const NOT_TEAMS = new Set(`
   AES ALPHA ANSI ARM ASCII BASE BETA BUG CHANGE CLAUDE CODE COMMIT CP CVE CWE DAY DEV EC ED ERR ERROR ES EXIT FEAT FIX
@@ -84,19 +83,13 @@ function decode(text) {
   try { return decodeURIComponent(text); } catch { return text; }
 }
 
-function hasSecretFragment(hash) {
-  if (!hash || !hash.includes('=')) return false;
-  const body = hash.slice(1);
-  const query = body.indexOf('?');
-  const segments = query >= 0 ? [body.slice(0, query), body.slice(query + 1)] : [body];
-  for (const segment of segments) {
-    for (const part of segment.split('&')) {
-      const eq = part.indexOf('=');
-      if (eq <= 0) continue;
-      const key = decode(part.slice(0, eq)).trim();
-      const value = decode(part.slice(eq + 1));
-      if (SECRET_PARAM.test(key) || SECRET_TOKEN.test(value)) return true;
-    }
+function hasSecretText(raw) {
+  const text = String(raw ?? '');
+  if (SECRET_TOKEN.test(text) || SECRET_TOKEN.test(decode(text))) return true;
+  if (URL.canParse(text) && hasSecretUrl(new URL(text))) return true;
+  for (const part of text.split(/[?&#;]/)) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && isSecretParam(part.slice(0, eq))) return true;
   }
   return false;
 }
@@ -106,29 +99,33 @@ function parseGenericUrl(raw) {
   if (RAW_CONTROL.test(value)) throw usageError('URL に制御文字は使えない');
   const text = value.replace(/^[ \t]+|[ \t]+$/g, '');
   if (!text) throw usageError('URL の指定が空');
-  if (text.length > MAX_URL || !URL.canParse(text)) throw usageError(`URL の形式が不正: ${text}`);
+  if (text.length > MAX_URL || !URL.canParse(text)) throw usageError('URL の形式が不正');
   const parsed = new URL(text);
   if (parsed.href.length > MAX_URL) throw usageError(`URL は ${MAX_URL} 文字以内にする`);
-  if (parsed.protocol !== 'https:') throw usageError(`URL は https:// で指定する: ${text}`);
+  if (parsed.protocol !== 'https:') throw usageError('URL は https:// で指定する');
   if (parsed.username || parsed.password) throw usageError('認証情報を含む URL は指定できない');
-  for (const [key, value] of parsed.searchParams) {
-    if (SECRET_PARAM.test(key) || SECRET_TOKEN.test(value)) throw usageError('秘密情報を含み得る URL は指定できない');
-  }
-  if (hasSecretFragment(parsed.hash) || SECRET_TOKEN.test(parsed.href)) throw usageError('秘密情報を含み得る URL は指定できない');
+  if (hasSecretUrl(parsed)) throw usageError('秘密情報を含み得る URL は指定できない');
   return { ref: parsed.href, url: parsed.href };
 }
 
 const parsers = {
   pr(text) {
+    if (URL.canParse(text) && hasSecretUrl(new URL(text))) throw usageError('秘密情報を含み得る URL は指定できない');
     const found = requirePullRequest(text);
     return { ref: found.ref.replace(/^pr:/, ''), url: found.url };
   },
   issue(text) {
+    if (URL.canParse(text) && hasSecretUrl(new URL(text))) throw usageError('秘密情報を含み得る URL は指定できない');
     const key = issueKey(text);
-    if (!key) throw usageError(`Issue は TSK-711 の形か linear.app の URL で指定する: ${text}`);
+    if (!key) {
+      throw usageError(LOOKS_LIKE_URL.test(text) || hasSecretText(text)
+        ? 'Issue は TSK-711 の形か linear.app の URL で指定する'
+        : `Issue は TSK-711 の形か linear.app の URL で指定する: ${text}`);
+    }
     return { ref: key, url: issueUrl(key, ISSUE_URL.exec(text)?.[1].toLowerCase()) };
   },
   project(text) {
+    if (URL.canParse(text) && hasSecretUrl(new URL(text))) throw usageError('秘密情報を含み得る URL は指定できない');
     const match = PROJECT_URL.exec(text);
     if (match) {
       const slug = clean(decode(match[2]));
@@ -138,7 +135,7 @@ const parsers = {
       };
     }
     if (/^https?:\/\//i.test(text) || /^linear\.app\//i.test(text)) {
-      throw usageError(`プロジェクトは名前か linear.app のプロジェクト URL で指定する: ${text}`);
+      throw usageError('プロジェクトは名前か linear.app のプロジェクト URL で指定する');
     }
     if (text.length > MAX_PROJECT) throw usageError(`プロジェクト名は ${MAX_PROJECT} 文字以内にする`);
     return { ref: text, url: null };
@@ -209,6 +206,12 @@ const writeLinks = (kind, links) => links
   .map(link => (kind === 'url' ? link.url.replace(/[%,]/g, encodeURIComponent) : (kind !== 'pr' && link.url) || link.ref.replace(/[%,]/g, encodeURIComponent)))
   .join(',');
 
+export const sanitizeUrlLabel = value => writeLinks('url', readLinks({ labels: { 'link.url': value } }, 'url'));
+
+export const encodeUrlList = urls => writeLinks('url', unique('url', (urls ?? []).flatMap(raw => {
+  try { return [parseGenericUrl(raw)]; } catch { return []; }
+})));
+
 const REMOVAL_ORDER = ['url', 'pr', 'issue', 'project'];
 
 function removal(current, value) {
@@ -225,6 +228,8 @@ function removal(current, value) {
       return { kind, matches: link => sameLink(kind, link, wanted) && (!isExact || Boolean(link.url)) };
     }
   }
+  if (LOOKS_LIKE_URL.test(text) || /^linear\.app\//i.test(text)) throw notFound('指定した URL は手動で付けたリンクにない');
+  if (hasSecretText(value)) throw notFound('指定した対象は手動で付けたリンクにない');
   throw notFound(`手動で付けたリンクにない: ${text}`);
 }
 

@@ -68,10 +68,18 @@ test('generic --url keeps exact destinations without service-specific rewriting 
     Object.assign(new URL('https://example.slack.com/archives/C0123ABC'), { username: 'alice', password: 'secret' }).href,
     'https://docs.example.com/spec?token=abc',
     'https://docs.example.com/spec?api_key=abc',
+    'https://docs.example.com/spec?client_secret=dummy_secret_value',
+    'https://docs.example.com/spec?client-secret=dummy_secret_value',
+    'https://docs.example.com/spec?clientSecret=dummy_secret_value',
+    'https://docs.example.com/spec?x-api-key=dummy_key_value',
+    'https://docs.example.com/spec?a=1;client_secret=dummy_secret_value',
     'https://docs.example.com/app#access_token=dummy_value_12345',
+    'https://docs.example.com/app#client_secret=dummy_secret_value',
     'https://docs.example.com/app#state=ok&token=dummy_value_12345',
     'https://docs.example.com/app#/callback?access_token=dummy_value_12345',
+    'https://docs.example.com/app#/callback?tab=overview&client_secret=dummy_secret_value',
     'https://docs.example.com/app#/callback?tab=overview&token=dummy_value_12345',
+    `https://docs.example.com/spec?v=${['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJhbGljZSJ9', 'dummySignature12345'].join('.')}`,
     `https://docs.example.com/spec?x=${'ghp_'}${'a'.repeat(24)}`,
     `https://example.slack.com/archives/C0123ABC?x=${'xoxb-'}${'1'.repeat(12)}`,
     'https://example.slack.com/archives/C0123ABC\u001b[31m',
@@ -87,6 +95,63 @@ test('generic --url keeps exact destinations without service-specific rewriting 
   const existing = { 'link.url': 'https://example.slack.com/archives/C0123ABC' };
   assert.throws(() => editLinks({ labels: existing }, { url: [`https://docs.example.com/${'あ'.repeat(250)}`] }), error => error.exitCode === 2);
   assert.deepEqual(readLinks({ labels: existing }, 'url').map(link => link.url), ['https://example.slack.com/archives/C0123ABC']);
+
+  const secretValue = 'dummy_client_secret_value_999';
+  const secretQueries = [
+    `https://docs.example.com/oauth?client_secret=${secretValue}`,
+    `http://docs.example.com/oauth?client_secret=${secretValue}`,
+    `https://docs.example.com/oauth#client_secret=${secretValue}`,
+    `not a url client_secret=${secretValue}`,
+  ];
+  for (const raw of secretQueries) {
+    assert.throws(
+      () => parseLink('url', raw),
+      error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+      raw,
+    );
+    assert.throws(
+      () => editLinks({ labels: existing }, { remove: [raw] }),
+      error => error.exitCode === 3 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+      `remove ${raw}`,
+    );
+  }
+  assert.throws(
+    () => editLinks({ labels: existing }, { remove: ['https://docs.example.com/not-saved?tab=1'] }),
+    error => error.exitCode === 3 && !error.message.includes('docs.example.com'),
+  );
+
+  const savedSecret = `https://docs.example.com/oauth?client_secret=${secretValue}`;
+  const savedSafe = 'https://docs.example.com/specs/ok';
+  const legacyDirty = { 'link.url': `${savedSecret},${savedSafe}` };
+  assert.deepEqual(readLinks({ labels: legacyDirty }, 'url').map(link => link.url), [savedSafe]);
+  assert.equal(keptLabels(legacyDirty)['link.url'], savedSafe);
+  assert.equal(keptLabels({ 'link.url': savedSecret })['link.url'], undefined);
+  assert.equal(hyperlink('oauth', `https://github.com/acme/shop/pull/41?client_secret=${secretValue}`), 'oauth');
+
+  const dirtyBoard = buildBoard({
+    terminals: [
+      terminal('t1', { 'tree.slug': 'lead', 'link.url': `${savedSecret},${savedSafe}` }),
+      terminal('t2', { 'tree.slug': 'worker', 'tree.parent': 'lead' }),
+    ],
+    waits: [],
+    facts: new Map([['t1', { status: 'known', issue: null, teams: new Set(), prs: [] }], ['t2', { status: 'known', issue: null, teams: new Set(), prs: [] }]]),
+    now: NOW,
+  });
+  const [dirtyLead] = dirtyBoard.roots;
+  const [dirtyWorker] = dirtyLead.children;
+  for (const text of [
+    describeLinks(dirtyLead),
+    describeLinks(dirtyWorker),
+    compactLinks(dirtyLead).join(' '),
+    compactLinks(dirtyWorker).join(' '),
+    JSON.stringify(serializeNode(dirtyLead)),
+    JSON.stringify(serializeNode(dirtyWorker)),
+    describeRole(dirtyBoard, 't1', { now: new Date(NOW), isSeat: true }),
+    describeRole(dirtyBoard, 't2', { now: new Date(NOW), isSeat: true }),
+  ]) {
+    assert.ok(!text.includes(secretValue), text);
+  }
+  assert.deepEqual(dirtyWorker.links.url.map(link => link.url), [savedSafe]);
 });
 
 test('removed registration flags are rejected on link, adopt and run CLI', () => {

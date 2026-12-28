@@ -272,7 +272,7 @@ async function launch(record, all, start, { config = readConfig() } = {}) {
     argv: [supervisor, 'run', nodeDirectory(next.slug)],
     name: chooseName(next.slug, all.terminals, config),
     cwd: next.cwd,
-    labels: { ...next.labels, 'seat.launch': next.launch, 'agent.name': next.agent },
+    labels: { ...keptLabels(next.labels), 'seat.launch': next.launch, 'agent.name': next.agent },
     ...(parent ? { parent: parent.address } : { no_parent: true }),
     outlive_parent: true,
     no_notify: true,

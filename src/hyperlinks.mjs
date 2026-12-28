@@ -9,13 +9,58 @@ const LINKED = /\u001b\]8;;([!-~]+)\u001b\\([^\u0000-\u001f\u007f-\u009f]*)\u001
 const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/gu;
 const REFERENCE = /^(pr|run|commit|branch|release):([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)([#@])(.+)$/;
 const NO_LINK_TERMINALS = ['', 'dumb', 'linux'];
+const SECRET_WORDS = new Set([
+  'token', 'secret', 'password', 'passwd', 'pwd', 'passphrase', 'key', 'apikey',
+  'auth', 'authorization', 'sig', 'signature', 'credential', 'credentials',
+  'session', 'sessionid', 'sid', 'cookie', 'jwt', 'bearer',
+]);
+const SECRET_JOINED = /^(?:api|access|secret|private|signing|client|app|consumer|webhook)?key$|^(?:client|app|consumer|webhook|shared|signing)?secret$|^(?:access|id|refresh|auth|oauth|csrf|xsrf|session|bearer|api)token$|^sessionid$|^passphrase$/i;
+export const SECRET_TOKEN = /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/;
 
 const strip = text => stripVTControlCharacters(text).replace(CONTROLS, '');
 
+function decodePart(text) {
+  try { return decodeURIComponent(text); } catch { return text; }
+}
+
+export function isSecretParam(name) {
+  const text = decodePart(String(name ?? '')).trim();
+  if (!text) return false;
+  if (SECRET_JOINED.test(text)) return true;
+  const words = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  return words.some(word => SECRET_WORDS.has(word));
+}
+
+function hasSecretPairs(text) {
+  if (!text || !text.includes('=')) return false;
+  for (const segment of text.split('?')) {
+    for (const part of segment.split(/[&;]/)) {
+      const eq = part.indexOf('=');
+      if (eq <= 0) continue;
+      const key = part.slice(0, eq);
+      const rawValue = part.slice(eq + 1);
+      const value = decodePart(rawValue);
+      if (isSecretParam(key) || SECRET_TOKEN.test(rawValue) || SECRET_TOKEN.test(value)) return true;
+    }
+  }
+  return false;
+}
+
+export function hasSecretUrl(parsed) {
+  if (!parsed) return false;
+  if (parsed.username || parsed.password) return true;
+  for (const [key, value] of parsed.searchParams) {
+    if (isSecretParam(key) || SECRET_TOKEN.test(value) || SECRET_TOKEN.test(decodePart(value))) return true;
+  }
+  if (hasSecretPairs(parsed.search.slice(1)) || hasSecretPairs(parsed.hash.slice(1))) return true;
+  return SECRET_TOKEN.test(parsed.href) || SECRET_TOKEN.test(decodePart(parsed.href));
+}
+
 export function trustedUrl(url) {
   if (typeof url !== 'string' || url.length > MAX_URL || !URL.canParse(url)) return null;
-  const { href } = new URL(url);
-  return TRUSTED.test(href) ? href : null;
+  const parsed = new URL(url);
+  if (hasSecretUrl(parsed)) return null;
+  return TRUSTED.test(parsed.href) ? parsed.href : null;
 }
 
 export function hyperlink(text, url) {

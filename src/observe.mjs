@@ -179,7 +179,7 @@ export function findLost(all, records = listRecords()) {
       agent: record.agent ?? null,
       cwd: record.cwd,
       parent: record.labels['tree.parent'] || null,
-      labels: record.labels,
+      labels: keptLabels(record.labels),
       places: [record.terminal, ...record.previous].filter(Boolean),
       session,
       resumable: Boolean(findTranscript(record.agent, session)),
