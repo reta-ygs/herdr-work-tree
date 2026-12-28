@@ -15,7 +15,7 @@ const SECRET_WORDS = new Set([
   'session', 'sessionid', 'sid', 'cookie', 'jwt', 'bearer',
 ]);
 const SECRET_JOINED = /^(?:api|access|secret|private|signing|client|app|consumer|webhook)?key$|^(?:client|app|consumer|webhook|shared|signing)?secret$|^(?:access|id|refresh|auth|oauth|csrf|xsrf|session|bearer|api)token$|^sessionid$|^passphrase$/i;
-export const SECRET_TOKEN = /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,})/;
+export const SECRET_TOKEN = /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abeprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|tskey-[a-z]+-[A-Za-z0-9-]{10,})/;
 const B64URL_CHAR = /[A-Za-z0-9_-]/;
 const B64URL = /^[A-Za-z0-9_-]+$/;
 
@@ -73,7 +73,9 @@ export function hasSecretUrl(parsed) {
   for (const [key, value] of parsed.searchParams) {
     if (isSecretParam(key) || hasSecretToken(value) || hasSecretToken(decodePart(value))) return true;
   }
-  if (hasSecretPairs(parsed.search.slice(1)) || hasSecretPairs(parsed.hash.slice(1))) return true;
+  const search = parsed.search.slice(1);
+  const hash = parsed.hash.slice(1);
+  if (hasSecretPairs(search) || hasSecretPairs(decodePart(search)) || hasSecretPairs(hash) || hasSecretPairs(decodePart(hash))) return true;
   return hasSecretToken(parsed.href) || hasSecretToken(decodePart(parsed.href));
 }
 

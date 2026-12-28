@@ -782,3 +782,58 @@ test('JWT scan stays linear on repeated prefixes, removal hides scheme-less URLs
     fs.rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('token boundary preserves ordinary task-management references while rejecting standalone sk- secrets and encoded secret pairs', () => {
+  const projectUrl = 'https://linear.app/acme/project/task-management-0123456789ab';
+  const prRef = 'acme/task-management-implementation#41';
+  const docsUrl = 'https://docs.example.com/task-management-implementation';
+  assert.equal(parseLink('project', projectUrl).url, projectUrl);
+  assert.equal(parseLink('pr', prRef).ref, prRef);
+  assert.equal(parseLink('url', docsUrl).url, docsUrl);
+
+  const savedOrdinary = { 'link.project': projectUrl, 'link.pr': prRef, 'link.url': docsUrl };
+  assert.equal(readLinks({ labels: savedOrdinary }, 'project')[0].url, projectUrl);
+  assert.equal(readLinks({ labels: savedOrdinary }, 'pr')[0].ref, prRef);
+  assert.equal(readLinks({ labels: savedOrdinary }, 'url')[0].url, docsUrl);
+  assert.deepEqual(keptLabels(savedOrdinary), savedOrdinary);
+
+  const standaloneSecret = `${'sk-'}${'a'.repeat(24)}`;
+  for (const bad of [
+    `https://docs.example.com/spec?x=${standaloneSecret}`,
+    `https://docs.example.com/${standaloneSecret}`,
+    `https://linear.app/acme/project/${standaloneSecret}-0123456789ab`,
+  ]) {
+    assert.throws(
+      () => parseLink('url', bad),
+      error => error.exitCode === 2 && !error.message.includes(standaloneSecret),
+      bad,
+    );
+  }
+
+  const secretValue = 'dummy_encoded_secret_987';
+  const encodedCases = [
+    `https://docs.example.com/app#access_token%3D${secretValue}`,
+    `https://docs.example.com/app?x=1%26access_token%3D${secretValue}`,
+    `https://docs.example.com/app?x=1%26client_secret%3D${secretValue}`,
+    `https://docs.example.com/app#client_secret%3D${secretValue}`,
+  ];
+  for (const raw of encodedCases) {
+    assert.throws(
+      () => parseLink('url', raw),
+      error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+      raw,
+    );
+    assert.equal(readLinks({ labels: { 'link.url': raw } }, 'url').length, 0, raw);
+    assert.equal(keptLabels({ 'link.url': raw })['link.url'], undefined, raw);
+    assert.equal(hyperlink('doc', raw.replace('docs.example.com', 'github.com/acme/shop/pull/41')), 'doc', raw);
+    assert.throws(
+      () => editLinks({ labels: { 'link.url': docsUrl } }, { remove: [raw] }),
+      error => error.exitCode === 3 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+      raw,
+    );
+  }
+  assert.throws(
+    () => editLinks({ labels: { 'link.url': docsUrl } }, { remove: [`access_token%3D${secretValue}`] }),
+    error => error.exitCode === 3 && !error.message.includes(secretValue),
+  );
+});

@@ -85,11 +85,14 @@ function decode(text) {
 
 function hasSecretText(raw) {
   const text = String(raw ?? '');
-  if (hasSecretToken(text) || hasSecretToken(decode(text))) return true;
+  const decoded = decode(text);
+  if (hasSecretToken(text) || hasSecretToken(decoded)) return true;
   if (URL.canParse(text) && hasSecretUrl(new URL(text))) return true;
-  for (const part of text.split(/[?&#;]/)) {
-    const eq = part.indexOf('=');
-    if (eq > 0 && isSecretParam(part.slice(0, eq))) return true;
+  for (const candidate of text === decoded ? [text] : [text, decoded]) {
+    for (const part of candidate.split(/[?&#;]/)) {
+      const eq = part.indexOf('=');
+      if (eq > 0 && isSecretParam(part.slice(0, eq))) return true;
+    }
   }
   return false;
 }
