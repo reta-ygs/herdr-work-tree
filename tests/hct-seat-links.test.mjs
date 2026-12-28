@@ -480,3 +480,77 @@ test('dependencies confirm --url PRs when lookup is unconfirmed and closing matc
   assert.deepEqual(filterBoard(candidateAndManualBoard, parseFilters({ url: ['https://github.com/acme/shop/pull/77#discussion_r1'] })).unchecked, []);
   assert.deepEqual(filterBoard(candidateAndManualBoard, parseFilters({ url: ['https://example.slack.com/archives/C0123ABC'] })).unchecked, []);
 });
+
+test('mixed explicit issue links and guessed issues still allow legitimate close candidates without relaxing candidate-only guards', () => {
+  const issue711 = 'https://linear.app/acme/issue/TSK-711';
+  const issue712 = 'https://linear.app/acme/issue/TSK-712';
+  const docsUrl = 'https://docs.example.com/specs/checkout';
+  const cleanFolder = { status: 'known', changes: 0, hasFilters: false, stashes: 0, unclaimed: 0, unpushed: 0, leftBehind: { count: 0, names: [] }, isInterrupted: false, hasSubmodules: false, isIncluded: true };
+  const cleanJobs = [];
+  const doneAt = (address, ref) => ({ ref, outcome: 'done', time: NOW + 500, session: { address, created_ms: NOW, turn: 2 } });
+
+  const terminals = [
+    terminal('t30', { 'tree.slug': 'explicit-plus-guessed-branch', ...editLinks({ labels: {} }, { url: [issue711] }) }, { turn: 2 }),
+    terminal('t31', { 'tree.slug': 'explicit-plus-guessed-body', ...editLinks({ labels: {} }, { url: [issue711] }) }, { turn: 2 }),
+    terminal('t32', { 'tree.slug': 'explicit-plus-confirmed-branch', ...editLinks({ labels: {} }, { url: [issue711] }) }, { turn: 2 }),
+    terminal('t33', { 'tree.slug': 'two-explicit-plus-guessed', ...editLinks({ labels: {} }, { url: [issue711, issue712] }) }, { turn: 2 }),
+    terminal('t34', { 'tree.slug': 'guessed-only' }, { turn: 2 }),
+    terminal('t35', { 'tree.slug': 'non-issue-url-plus-guessed', ...editLinks({ labels: {} }, { url: [docsUrl] }) }, { turn: 2 }),
+    terminal('t36', { 'tree.slug': 'confirmed-branch-plus-guessed-body' }, { turn: 2 }),
+  ];
+  const facts = new Map([
+    ['t30', { status: 'known', issue: 'FOO-123', teams: new Set(), prs: [] }],
+    ['t31', { status: 'known', issue: null, teams: new Set(), prs: [{ ref: 'acme/shop#60', url: 'https://github.com/acme/shop/pull/60', state: 'OPEN', issues: { supported: ['OTH-999'], bare: [], teams: [] } }] }],
+    ['t32', { status: 'known', issue: 'TSK-712', teams: new Set(['TSK']), prs: [] }],
+    ['t33', { status: 'known', issue: 'FOO-123', teams: new Set(), prs: [] }],
+    ['t34', { status: 'known', issue: 'FOO-123', teams: new Set(), prs: [] }],
+    ['t35', { status: 'known', issue: 'FOO-123', teams: new Set(), prs: [] }],
+    ['t36', { status: 'known', issue: 'TSK-711', teams: new Set(['TSK']), prs: [{ ref: 'acme/shop#61', url: 'https://github.com/acme/shop/pull/61', state: 'OPEN', issues: { supported: ['OTH-999'], bare: [], teams: [] } }] }],
+  ]);
+
+  const seatState = { kind: 'seat', phase: 'running', unread: false, problem: null, limit: null, reported: null };
+  const board = buildBoard({
+    terminals,
+    waits: [],
+    facts,
+    seats: { nodes: new Map(terminals.map(entry => [entry.address, seatState])) },
+    approvals: { labels: [], problem: '' },
+    now: NOW,
+  });
+  const nodeOf = slug => board.roots.find(node => node.slug === slug);
+  const check = (slug, reports) => judge(nodeOf(slug), { waits: [], reports, terminals: [], folder: cleanFolder, jobs: cleanJobs });
+
+  const branchMixed = check('explicit-plus-guessed-branch', [doneAt('t30', 'issue:TSK-711')]);
+  assert.equal(branchMixed.isReported, true);
+  assert.equal(branchMixed.isCandidate, true);
+
+  const bodyMixed = check('explicit-plus-guessed-body', [doneAt('t31', 'issue:TSK-711')]);
+  assert.equal(bodyMixed.isReported, true);
+  assert.equal(bodyMixed.isCandidate, true);
+
+  const confirmedSecond = check('explicit-plus-confirmed-branch', [doneAt('t32', 'issue:TSK-711')]);
+  assert.equal(confirmedSecond.isReported, false);
+  assert.equal(confirmedSecond.isCandidate, false);
+  const confirmedBoth = check('explicit-plus-confirmed-branch', [doneAt('t32', 'issue:TSK-711'), doneAt('t32', 'issue:TSK-712')]);
+  assert.equal(confirmedBoth.isReported, true);
+  assert.equal(confirmedBoth.isCandidate, true);
+
+  const partialExplicit = check('two-explicit-plus-guessed', [doneAt('t33', 'issue:TSK-711')]);
+  assert.equal(partialExplicit.isReported, false);
+  assert.equal(partialExplicit.isCandidate, false);
+  const bothExplicit = check('two-explicit-plus-guessed', [doneAt('t33', 'issue:TSK-711'), doneAt('t33', 'issue:TSK-712')]);
+  assert.equal(bothExplicit.isReported, true);
+  assert.equal(bothExplicit.isCandidate, true);
+
+  const guessedOnly = check('guessed-only', [doneAt('t34', 'issue:FOO-123')]);
+  assert.equal(guessedOnly.isReported, false);
+  assert.equal(guessedOnly.isCandidate, false);
+
+  const nonIssueUrl = check('non-issue-url-plus-guessed', [doneAt('t35', 'issue:FOO-123')]);
+  assert.equal(nonIssueUrl.isReported, false);
+  assert.equal(nonIssueUrl.isCandidate, false);
+
+  const autoOnlyMixed = check('confirmed-branch-plus-guessed-body', [doneAt('t36', 'issue:TSK-711')]);
+  assert.equal(autoOnlyMixed.isReported, false);
+  assert.equal(autoOnlyMixed.isCandidate, false);
+});
