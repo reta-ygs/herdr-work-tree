@@ -7,7 +7,7 @@ import { answer, openBoard, shows, succeed, until, work } from './hct-live-suppo
 export const SESSION = '11111111-2222-4333-8444-555555555555';
 export const OTHER = '99999999-2222-4333-8444-555555555555';
 export const shipped = path.join(work, 'shipped');
-export const LIST = /Enter: (詳細と開き方|操作を選ぶ)/;
+export const LIST = /Enter\/Tab: 操作/;
 
 export const addressOf = async name => (await rpc('terminal.get', { terminal: name })).address;
 export const reaches = (name, state) => until(async () => (await rpc('terminal.get', { terminal: name })).status?.state === state, `${name} の ${state}`);
@@ -18,7 +18,7 @@ export async function goes(name, folder) {
 }
 export const openDetail = async title => {
   await shows('desk', LIST);
-  await choose('desk', title, /❯ 一覧へ戻る/);
+  await choose('desk', title, /操作選択中/);
 };
 
 export async function openDesk({ withGate }) {

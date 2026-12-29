@@ -16,6 +16,7 @@
   agent-wait-graph-surreal,
   agent-wait-graph-surrealdb-start,
   hct,
+  hct-view,
   herdr-core,
   rex-json-render,
 }:
@@ -50,7 +51,8 @@ let
     AGENT_WAIT_GRAPH_TEST_CLI = lib.getExe agent-wait-graph-surreal;
     AGENT_WAIT_GRAPH_TEST_PYTHON = lib.getExe python3;
     AGENT_WAIT_GRAPH_TEST_START = lib.getExe agent-wait-graph-surrealdb-start;
-    HCT_CATALOG = hct.catalog;
+    HCT_CATALOG = "${rex-json-render}/lib/node_modules/rex-json-render/dist/catalog.mjs";
+    HCT_VIEW = lib.getExe hct-view;
     HCT_TEST_NODE = "${nodejs}";
     HCT_TEST_PACKAGE = "${hct}";
     HCT_TEST_RESTRICTED_BIN = configuredHct [

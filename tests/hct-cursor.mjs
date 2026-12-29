@@ -44,7 +44,12 @@ function readView(root, choose) {
   for (const pid of candidates(root)) {
     try {
       const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-      if (!argv.some(word => word.includes('rex-json-render')) || !argv.includes('--state-out') || !descendsFrom(pid, root)) continue;
+      if (!argv.includes('--state-out') || !descendsFrom(pid, root)) continue;
+      if (argv.some(word => word.includes('hct-view'))) {
+        const state = JSON.parse(fs.readFileSync(argv[argv.indexOf('--state-out') + 1], 'utf8'));
+        return choose(null, state, pid);
+      }
+      if (!argv.some(word => word.includes('rex-json-render'))) continue;
       const [spec, state] = ['--watch', '--state-out'].map(option => JSON.parse(fs.readFileSync(argv[argv.indexOf(option) + 1], 'utf8')));
       return choose(spec, state, pid);
     } catch {
@@ -55,8 +60,12 @@ function readView(root, choose) {
 }
 
 export const readCursor = root => readView(root, (spec, state, renderer) => {
+  if (!spec) {
+    if (!state?.key) return null;
+    return { tab: state.tab, key: state.key, focus: state.focus, modal: state.modal, revision: state.revision, text: state.text ?? '', renderer, isRatatui: true };
+  }
   const cursor = describeCursor(spec, state);
-  return cursor && { ...cursor, renderer };
+  return cursor && { ...cursor, renderer, isRatatui: false };
 });
 export const readTab = root => readView(root, (spec, { tab }) => tab);
 

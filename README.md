@@ -20,7 +20,7 @@ This project is not affiliated with herdr-core or Rex.
 | What | Notes |
 | --- | --- |
 | Linux with systemd | x86_64 or aarch64. Seats and the timer need a systemd user session. Used on NixOS; other distributions are untested, and so is aarch64. |
-| Nix with flakes | The flake builds hct with the `hc`, SurrealDB, Node.js and `rex-json-render` that it needs. hct keeps this `hc` to itself: the example below also adds it to your profile. |
+| Nix with flakes | The flake builds hct with the `hc`, SurrealDB, Node.js and `hct-view` (Ratatui TUI) that it needs. hct keeps this `hc` to itself: the example below also adds it to your profile. |
 | Home Manager | For the units, the skill and the settings. |
 | Claude Code, Codex, pi or Antigravity CLI (`agy`) | Install and log in yourself. Running pi or Antigravity CLI in a seat is untested with the real programs. |
 | `gh`, logged in | Optional. Without it, waits on GitHub do not end by themselves and pull requests are not found. |

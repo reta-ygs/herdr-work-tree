@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { rpc } from '../src/hc.mjs';
 import { moveCursor, readCursor, readTab } from './hct-cursor.mjs';
+import { cleanupOwnedHandles, findIsolatedProcesses, isViewArgv } from './hct-live-guard.mjs';
 
 const bin = process.env.HCT_TEST_BIN;
 export const work = process.env.HCT_TEST_WORK;
@@ -158,7 +159,15 @@ async function keyEffect(name, key) {
       };
     }
     const cursor = readCursor(pid);
-    if (cursor) return () => !fs.existsSync(`/proc/${cursor.renderer}`);
+    if (cursor && !cursor.isRatatui) return () => !fs.existsSync(`/proc/${cursor.renderer}`);
+    if (cursor?.isRatatui) {
+      const before = await screen(name);
+      return async () => {
+        const next = readCursor(pid);
+        if (next && (next.focus !== cursor.focus || next.modal !== cursor.modal || next.key !== cursor.key)) return true;
+        return await screen(name) !== before;
+      };
+    }
   }
   const before = await screen(name);
   return async () => await screen(name) !== before;
@@ -186,20 +195,29 @@ export async function moveTo(name, pattern, { stableList = false } = {}) {
   if (!stableList) await new Promise(resolve => setTimeout(resolve, KEYS_HELD_MS));
   await shows(name, pattern);
 }
-export const processes = pattern => fs.readdirSync('/proc').filter(pid => /^\d+$/.test(pid)).filter(pid => {
-  try {
-    return fs.readFileSync(`/proc/${pid}/environ`, 'utf8').includes(`HC_SOCKET=${process.env.HC_SOCKET}`)
-      && pattern.test(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' '));
-  } catch {
-    return false;
-  }
-});
-export const viewProcesses = () => processes(/hct\.mjs view|rex-json-render.* --watch|hc events|hc attach/);
+export const processes = pattern => findIsolatedProcesses({
+  socket: process.env.HC_SOCKET,
+  workDir: work,
+  pattern,
+}).pids;
+export const viewProcesses = () => findIsolatedProcesses({
+  socket: process.env.HC_SOCKET,
+  workDir: work,
+  matchArgv: isViewArgv,
+}).pids;
 
-export function openBoard(name, cols = 110, rows = 30, option = '--all', wrap = argv => argv) {
+const ownedBoards = [];
+
+export async function openBoard(name, cols = 110, rows = 30, option = '--all', wrap = argv => argv) {
   const variables = ['HCT_OWNER', 'HCT_CONFIG', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'HC_SESSION', 'HC_SOCKET', 'AGENT_WAIT_GRAPH_SURREAL_ENDPOINT', 'HOME', 'PATH', 'NODE_COMPILE_CACHE'];
   const env = Object.fromEntries(variables.map(variable => [variable, process.env[variable]]));
-  return start(name, wrap(['bash', board, bin, path.join(work, name), option]), { size: { cols, rows }, env });
+  const created = await rpc('terminal.run', { argv: wrap(['bash', board, bin, path.join(work, name), option]), name, cwd: work, size: { cols, rows }, env });
+  const terminal = created?.address ? created : created?.terminal;
+  if (terminal?.address) {
+    const info = typeof terminal.created_ms === 'number' ? terminal : await rpc('terminal.get', { terminal: terminal.address }).catch(() => null);
+    ownedBoards.push({ name, address: terminal.address, created_ms: info?.created_ms ?? null });
+  }
+  return terminal?.address;
 }
 
 fs.writeFileSync(board, 'stty -a >"$2.before"\n"$1" view $3\necho "view exit $?"\nstty -a >"$2.after"\nexec sleep 600\n');
@@ -211,7 +229,19 @@ if (process.env.HCT_TEST_SESSIONS !== '0') {
   await start('shell', ['bash', '--norc']);
   await until(async () => (await list()).summary.agents === 6, '仮のエージェントの状態報告');
 }
-after(() => {
+after(async () => {
+  const leftover = viewProcesses();
+  const cleaned = leftover.length > 0
+    ? await cleanupOwnedHandles({
+        handles: ownedBoards,
+        socket: process.env.HC_SOCKET,
+        workDir: work,
+        readTerminal: address => rpc('terminal.get', { terminal: address }),
+        killTerminal: address => rpc('terminal.kill', { terminal: address }),
+      })
+    : { ok: true, closed: [], refused: [], errors: [] };
   assert.deepEqual(fs.readdirSync(callerDirectory), []);
-  assert.deepEqual(viewProcesses(), []);
+  assert.deepEqual(cleaned.errors, []);
+  assert.deepEqual(cleaned.refused, []);
+  assert.deepEqual(leftover, []);
 });

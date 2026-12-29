@@ -43,8 +43,8 @@ test('work waits end together with hct done, once, and only for that reference',
   await press('chains', 'right', /\[質問 \d+\]/);
   await press('chains', 'right', /lead [^\n]*\d件が待つ[^]*└ ! api/);
   await moveTo('chains', /❯ \S lead [^\n]*\d件が待つ/);
-  assert.match(await press('chains', 'enter', /❯ 一覧へ戻る/), new RegExp(`hc attach ${lead}\\b`));
-  await press('chains', 'enter', /❯ \S lead [^\n]*\d件が待つ/);
+  assert.match(await press('chains', 'enter', /操作選択中/), new RegExp(`hc attach ${lead}\\b`));
+  await press('chains', 'esc', /❯ \S lead [^\n]*\d件が待つ/);
   assert.deepEqual(processes(/hc attach/), []);
 
   const rename = await hct('adopt', 'lead', '--as', 'renamed');

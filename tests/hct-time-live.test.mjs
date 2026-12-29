@@ -297,13 +297,16 @@ test('the board links references, pipes and the switch keep them out', async () 
   await openBoard('plain', 110, 30, '--all', argv => record(plain)(['env', 'HCT_HYPERLINKS=0', ...argv]));
   const seen = {};
   for (const name of ['linked', 'plain']) {
-    await shows(name, /←→: 作業/);
+    await shows(name, /←→: タブ/);
     await moveTo(name, /❯ ◔ gate/, { stableList: true });
     seen[name] = await shows(name, /対象: pr:acme\/api#9/);
     await moveTo(name, /❯ \S lead/, { stableList: true });
     seen[name] += await shows(name, /URL: https:\/\/linear\.app\/acme\/issue\/OPS-7[^]*https:\/\/github\.com\/acme\/shop\/pull\/41/);
   }
-  const rows = text => text.split('\n').filter(line => /acme\/api#9|OPS-7/.test(line)).map(line => line.slice(line.indexOf('│')));
+  const rows = text => text.split('\n').filter(line => /acme\/api#9|OPS-7/.test(line)).map(line => {
+    const right = line.indexOf('││');
+    return line.slice(right >= 0 ? right + 1 : line.indexOf('│'));
+  });
   assert.deepEqual(rows(seen.linked), rows(seen.plain));
   const written = fs.readFileSync(raw, 'utf8');
   for (const [url, text] of [
@@ -331,7 +334,7 @@ test('a stopped session shows its last wait and the ways to go on', async () => 
   await succeed('ok', id, '--note', '月末締め');
   await succeed('ok', id, '--done');
   await openBoard('desk', 100, 40);
-  await shows('desk', /✕ lead [^\n]*\n +codex[^\n]*次の予定が未登録/);
+  await shows('desk', /✕ lead [^\n]*\n│? +codex[^\n]*次の予定が未登録/);
   const choose = async (label, after) => {
     await moveTo('desk', new RegExp(`❯ .*${label}`));
     return press('desk', 'enter', after);

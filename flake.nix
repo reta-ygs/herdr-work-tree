@@ -35,15 +35,21 @@
         let
           inherit (nix-packages.packages.${system}) herdr-core surrealdb;
           rex-json-render = pkgs.callPackage ./nix/rex-json-render.nix { };
+          hct-view = pkgs.callPackage ./nix/hct-view.nix { };
           agent-wait-graph-surreal = pkgs.callPackage ./nix/agent-wait-graph-surreal.nix {
             inherit surrealdb;
           };
           hct = pkgs.callPackage ./nix/hct.nix {
-            inherit herdr-core agent-wait-graph-surreal rex-json-render;
+            inherit herdr-core agent-wait-graph-surreal hct-view;
           };
         in
         {
-          inherit agent-wait-graph-surreal hct rex-json-render;
+          inherit
+            agent-wait-graph-surreal
+            hct
+            hct-view
+            rex-json-render
+            ;
           default = hct;
           agent-wait-graph-surrealdb-start = pkgs.callPackage ./nix/surrealdb-start.nix {
             inherit surrealdb;
@@ -60,6 +66,7 @@
               agent-wait-graph-surreal
               agent-wait-graph-surrealdb-start
               hct
+              hct-view
               rex-json-render
               ;
           };
