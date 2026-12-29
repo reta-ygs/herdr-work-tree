@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { HctError, usageError } from './errors.mjs';
-import { trustedUrl } from './hyperlinks.mjs';
+import { decodePart, hasSecretToken, hasSecretUrl, isSecretParam, trustedUrl } from './hyperlinks.mjs';
 import { clean } from './text.mjs';
 
 const HCT_SCRIPT = fileURLToPath(new URL('./hct.mjs', import.meta.url));
@@ -32,10 +32,30 @@ const cleanOptional = (value, max = 500) => {
 };
 const countOf = value => (Number.isInteger(value) && value >= 0 ? value : 0);
 
+function hasSecretValue(raw) {
+  if (typeof raw !== 'string' || !raw) return false;
+  const cleaned = clean(raw);
+  for (const text of cleaned === raw ? [raw] : [raw, cleaned]) {
+    const trimmed = text.trim();
+    const decoded = decodePart(trimmed);
+    if (hasSecretToken(trimmed) || hasSecretToken(decoded)) return true;
+    if (URL.canParse(trimmed) && hasSecretUrl(new URL(trimmed))) return true;
+    for (const candidate of trimmed === decoded ? [trimmed] : [trimmed, decoded]) {
+      for (const part of candidate.split(/[?&#;]/)) {
+        const eq = part.indexOf('=');
+        if (eq > 0 && isSecretParam(part.slice(0, eq))) return true;
+      }
+    }
+  }
+  return false;
+}
+
 function sanitizeLinkEntry(entry) {
   if (!isRecord(entry)) return null;
-  const ref = cleanText(entry.ref, 200);
+  const rawRef = typeof entry.ref === 'string' ? entry.ref : '';
   const rawUrl = typeof entry.url === 'string' ? entry.url : typeof entry.href === 'string' ? entry.href : '';
+  if (hasSecretValue(rawUrl) || hasSecretValue(rawRef)) return null;
+  const ref = cleanText(rawRef, 200);
   const href = trustedUrl(rawUrl);
   const label = ref || cleanText(rawUrl, 200);
   if (!label && !href) return null;
@@ -76,6 +96,9 @@ function sanitizeWait(wait) {
   if (!id) return null;
   const ref = cleanTracked(wait.ref, MAX_WAIT_TEXT);
   const question = cleanTracked(wait.question, MAX_WAIT_TEXT);
+  const rawUrl = typeof wait.url === 'string' ? wait.url : typeof wait.href === 'string' ? wait.href : '';
+  const rawUrlText = typeof wait.url === 'string' ? wait.url : typeof wait.urlText === 'string' ? wait.urlText : '';
+  const secretUrl = hasSecretValue(rawUrl) || hasSecretValue(rawUrlText);
   return {
     id,
     short: cleanText(wait.short, 80) || id.split('/').at(-1),
@@ -88,8 +111,8 @@ function sanitizeWait(wait) {
     title: cleanText(wait.title, 500),
     ref: ref.text,
     refTruncated: Boolean(wait.refTruncated || ref.truncated),
-    href: trustedUrl(typeof wait.url === 'string' ? wait.url : typeof wait.href === 'string' ? wait.href : ''),
-    urlText: cleanText(typeof wait.url === 'string' ? wait.url : wait.urlText, 300),
+    href: secretUrl ? null : trustedUrl(rawUrl),
+    urlText: secretUrl ? '' : cleanText(rawUrlText, 300),
     subject: cleanText(wait.subject, 120),
     target: cleanText(wait.target, 120),
     instruction: cleanText(wait.instruction, MAX_WAIT_TEXT),

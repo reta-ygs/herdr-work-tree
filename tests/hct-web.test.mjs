@@ -1442,6 +1442,308 @@ test('frontend board sync clears stale pendingBoard on failed/unconfirmed/elsewh
   assert.equal(isCurrentAuthGen(sync, gen2), true);
 });
 
+test('sanitizeBoard and /api/board strip secret-bearing link and wait URLs while preserving trusted and non-allowed domain URLs', async t => {
+  const userinfoUrl = Object.assign(new URL('https://example.slack.com/archives/C0123ABC'), { username: 'alice', password: 'dummy-password' }).href;
+  const tokenParamUrl = 'https://github.com/acme/shop/pull/42?token=dummy_secret_param_1';
+  const encodedParamUrl = 'https://github.com/acme/shop/pull/42?%74oken=dummy_secret_encoded_2';
+  const fragmentSecretUrl = 'https://linear.app/acme/issue/TSK-711#access_token=dummy_secret_frag_3';
+  const nonAllowedSecretUrl = 'https://docs.example.com/spec?client_secret=dummy_secret_ext_4';
+  const malformedEscapeSecretUrl = 'https://docs.example.com/spec?%E0%A4%A&api_key=dummy_secret_esc_5';
+  const bearerTokenUrl = `https://docs.example.com/cb?x=${'ghp_'}${'a'.repeat(24)}`;
+  const jwtUrl = `https://docs.example.com/cb?v=${['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJhbGljZSJ9', 'dummySignature12345'].join('.')}`;
+  const longSecretUrl = `https://docs.example.com/${'a'.repeat(2200)}?client_secret=dummy_secret_long_6`;
+  const safeTrustedPr = 'https://github.com/acme/shop/pull/42?w=1';
+  const safeTrustedIssue = 'https://linear.app/acme/issue/TSK-711';
+  const safeNonAllowedUrl = 'https://docs.example.com/public-spec?page=2#overview';
+  const safeWaitTrustedUrl = 'https://github.com/acme/shop/issues/99';
+  const safeWaitNonAllowedUrl = 'https://docs.example.com/review-notes?section=3';
+
+  const rawBoard = {
+    summary: { user: 3, resumable: 0, stopped: 0, others: 0, planned: 0, questions: 3, asking: 0, working: 0, agents: 1, unmanaged: 0, closable: 0 },
+    errors: { waits: null, approvals: null, watcher: null },
+    limits: [],
+    lost: [],
+    items: [
+      {
+        key: 'i:human:alice/q-secret-wait',
+        tier: 0,
+        address: 't1',
+        name: 'shop-api',
+        category: 'human',
+        label: '質問',
+        text: '仕様確認',
+        wait: {
+          id: 'alice/q-secret-wait',
+          short: 'q-secret-wait',
+          owner: null,
+          kind: 'question',
+          category: 'human',
+          tier: 0,
+          label: '質問',
+          waiting: '回答待ち',
+          title: '仕様確認',
+          ref: 'question:仕様確認',
+          url: nonAllowedSecretUrl,
+          subject: 'work:shop-api',
+          target: 'session:shop-api',
+          instruction: '続ける',
+          question: '仕様確認',
+          options: ['はい'],
+          outcome: '',
+          note: '',
+          due: null,
+          when: '',
+          since: '2026-12-28T09:00:00.000Z',
+          reply: false,
+          notice: '',
+          stale: false,
+        },
+        title: '仕様確認',
+        links: {
+          pr: [
+            { ref: 'acme/shop#42', url: safeTrustedPr, source: 'manual' },
+            { ref: 'acme/shop#42', url: tokenParamUrl, source: 'manual' },
+          ],
+          issue: [
+            { ref: 'TSK-711', url: safeTrustedIssue, source: 'manual' },
+            { ref: 'TSK-711', url: fragmentSecretUrl, source: 'manual' },
+          ],
+          project: [
+            { ref: 'Rotate API keys and tokens', url: null, source: 'manual' },
+          ],
+          url: [
+            { ref: safeNonAllowedUrl, url: safeNonAllowedUrl, source: 'manual' },
+            { ref: tokenParamUrl, url: tokenParamUrl, source: 'manual' },
+            { ref: '', url: userinfoUrl, source: 'manual' },
+            { ref: encodedParamUrl, url: encodedParamUrl, source: 'manual' },
+            { ref: malformedEscapeSecretUrl, url: malformedEscapeSecretUrl, source: 'manual' },
+            { ref: bearerTokenUrl, url: bearerTokenUrl, source: 'manual' },
+            { ref: jwtUrl, url: jwtUrl, source: 'manual' },
+            { ref: '', url: longSecretUrl, source: 'manual' },
+            { ref: 'docs.example.com/legacy?client_secret=dummy_secret_ref_7', url: '', source: 'manual' },
+          ],
+        },
+        held: 0,
+        since: '2026-12-28T09:00:00.000Z',
+      },
+      {
+        key: 'i:human:alice/q-trusted-wait',
+        tier: 0,
+        address: 't1',
+        name: 'shop-api',
+        category: 'human',
+        label: '質問',
+        text: 'PR 確認',
+        wait: {
+          id: 'alice/q-trusted-wait',
+          short: 'q-trusted-wait',
+          owner: null,
+          kind: 'question',
+          category: 'human',
+          tier: 0,
+          label: '質問',
+          waiting: '回答待ち',
+          title: 'PR 確認',
+          ref: 'question:PR 確認',
+          url: safeWaitTrustedUrl,
+          subject: 'work:shop-api',
+          target: 'session:shop-api',
+          instruction: '続ける',
+          question: 'PR 確認',
+          options: ['はい'],
+          outcome: '',
+          note: '',
+          due: null,
+          when: '',
+          since: '2026-12-28T09:01:00.000Z',
+          reply: false,
+          notice: '',
+          stale: false,
+        },
+        title: 'PR 確認',
+        links: { pr: [], issue: [], project: [], url: [] },
+        held: 0,
+        since: '2026-12-28T09:01:00.000Z',
+      },
+      {
+        key: 'i:human:alice/q-nonallowed-wait',
+        tier: 0,
+        address: 't1',
+        name: 'shop-api',
+        category: 'human',
+        label: '質問',
+        text: '外部資料確認',
+        wait: {
+          id: 'alice/q-nonallowed-wait',
+          short: 'q-nonallowed-wait',
+          owner: null,
+          kind: 'question',
+          category: 'human',
+          tier: 0,
+          label: '質問',
+          waiting: '回答待ち',
+          title: '外部資料確認',
+          ref: 'question:外部資料確認',
+          url: safeWaitNonAllowedUrl,
+          subject: 'work:shop-api',
+          target: 'session:shop-api',
+          instruction: '続ける',
+          question: '外部資料確認',
+          options: ['はい'],
+          outcome: '',
+          note: '',
+          due: null,
+          when: '',
+          since: '2026-12-28T09:02:00.000Z',
+          reply: false,
+          notice: '',
+          stale: false,
+        },
+        title: '外部資料確認',
+        links: { pr: [], issue: [], project: [], url: [] },
+        held: 0,
+        since: '2026-12-28T09:02:00.000Z',
+      },
+      {
+        key: 'i:human:alice/q-secret-urltext',
+        tier: 0,
+        address: 't1',
+        name: 'shop-api',
+        category: 'human',
+        label: '質問',
+        text: '旧 urlText 確認',
+        wait: {
+          id: 'alice/q-secret-urltext',
+          short: 'q-secret-urltext',
+          owner: null,
+          kind: 'question',
+          category: 'human',
+          tier: 0,
+          label: '質問',
+          waiting: '回答待ち',
+          title: '旧 urlText 確認',
+          ref: 'question:旧 urlText 確認',
+          href: safeWaitTrustedUrl,
+          urlText: 'https://github.com/acme/shop/issues/99?token=dummy_secret_urltext_8',
+          subject: 'work:shop-api',
+          target: 'session:shop-api',
+          instruction: '続ける',
+          question: '旧 urlText 確認',
+          options: ['はい'],
+          outcome: '',
+          note: '',
+          due: null,
+          when: '',
+          since: '2026-12-28T09:03:00.000Z',
+          reply: false,
+          notice: '',
+          stale: false,
+        },
+        title: '旧 urlText 確認',
+        links: { pr: [], issue: [], project: [], url: [] },
+        held: 0,
+        since: '2026-12-28T09:03:00.000Z',
+      },
+    ],
+    dependencies: [],
+    nodes: [
+      {
+        address: 't1',
+        slug: 'shop-api',
+        managed: true,
+        role: 'lead',
+        parent: null,
+        created_ms: 1700000050000,
+        agent: 'claude',
+        title: '仕様確認',
+        status: 'idle',
+        reason: '回答待ち',
+        seat: null,
+        note: null,
+        since: null,
+        links: {
+          pr: [{ ref: 'acme/shop#42', url: safeTrustedPr, source: 'manual' }],
+          issue: [{ ref: 'TSK-711', url: safeTrustedIssue, source: 'manual' }],
+          project: [{ ref: 'Rotate API keys and tokens', url: null, source: 'manual' }],
+          url: [
+            { ref: safeNonAllowedUrl, url: safeNonAllowedUrl, source: 'manual' },
+            { ref: tokenParamUrl, url: tokenParamUrl, source: 'manual' },
+            { ref: '', url: userinfoUrl, source: 'manual' },
+          ],
+        },
+        waits: ['alice/q-secret-wait', 'alice/q-trusted-wait', 'alice/q-nonallowed-wait', 'alice/q-secret-urltext'],
+        children: [],
+      },
+    ],
+  };
+
+  const sanitized = sanitizeBoard(rawBoard);
+  const sanitizedText = JSON.stringify(sanitized);
+  for (const leaked of [
+    'dummy-password',
+    'dummy_secret_param_1',
+    'dummy_secret_encoded_2',
+    'dummy_secret_frag_3',
+    'dummy_secret_ext_4',
+    'dummy_secret_esc_5',
+    'dummy_secret_long_6',
+    'dummy_secret_ref_7',
+    'dummy_secret_urltext_8',
+    `${'ghp_'}${'a'.repeat(24)}`,
+    'dummySignature12345',
+  ]) {
+    assert.equal(sanitizedText.includes(leaked), false, `expected secret stripped: ${leaked}`);
+  }
+
+  const instance = await createWebServer({
+    port: 0,
+    sources: [{ id: 'remote-legacy', label: '旧版遠隔環境', kind: 'command', argv: ['true'], allowReplies: false, timeoutMs: 2000, replyTimeoutMs: 5000 }],
+    pollMs: 0,
+    fetcher: async () => rawBoard,
+  });
+  t.after(() => instance.close());
+
+  const client = await loginClient(instance);
+  const boardRes = await rawRequest(instance.port, { path: '/api/board', headers: client.getHeaders });
+  assert.equal(boardRes.status, 200);
+  for (const leaked of [
+    'dummy-password',
+    'dummy_secret_param_1',
+    'dummy_secret_encoded_2',
+    'dummy_secret_frag_3',
+    'dummy_secret_ext_4',
+    'dummy_secret_esc_5',
+    'dummy_secret_long_6',
+    'dummy_secret_ref_7',
+    'dummy_secret_urltext_8',
+    `${'ghp_'}${'a'.repeat(24)}`,
+    'dummySignature12345',
+  ]) {
+    assert.equal(boardRes.text.includes(leaked), false, `/api/board leaked secret: ${leaked}`);
+  }
+
+  const secretItem = boardRes.json.items.find(i => i.wait?.id === 'alice/q-secret-wait');
+  assert.equal(secretItem.wait.href, null);
+  assert.equal(secretItem.wait.urlText, '');
+  assert.deepEqual(secretItem.links.pr, [{ ref: 'acme/shop#42', href: safeTrustedPr, source: 'manual' }]);
+  assert.deepEqual(secretItem.links.issue, [{ ref: 'TSK-711', href: safeTrustedIssue, source: 'manual' }]);
+  assert.deepEqual(secretItem.links.project, [{ ref: 'Rotate API keys and tokens', href: null, source: 'manual' }]);
+  assert.deepEqual(secretItem.links.url, [{ ref: safeNonAllowedUrl, href: null, source: 'manual' }]);
+  assert.deepEqual(secretItem.node.links.url, [{ ref: safeNonAllowedUrl, href: null, source: 'manual' }]);
+
+  const trustedWaitItem = boardRes.json.items.find(i => i.wait?.id === 'alice/q-trusted-wait');
+  assert.equal(trustedWaitItem.wait.href, safeWaitTrustedUrl);
+  assert.equal(trustedWaitItem.wait.urlText, safeWaitTrustedUrl);
+
+  const nonAllowedWaitItem = boardRes.json.items.find(i => i.wait?.id === 'alice/q-nonallowed-wait');
+  assert.equal(nonAllowedWaitItem.wait.href, null);
+  assert.equal(nonAllowedWaitItem.wait.urlText, safeWaitNonAllowedUrl);
+
+  const secretUrlTextItem = boardRes.json.items.find(i => i.wait?.id === 'alice/q-secret-urltext');
+  assert.equal(secretUrlTextItem.wait.href, null);
+  assert.equal(secretUrlTextItem.wait.urlText, '');
+});
+
 test('hct CLI help and web argument validation work without touching real hct state', async () => {
   const { stdout } = await execFileAsync(process.execPath, [path.join(ROOT, 'src/hct.mjs'), '--help']);
   assert.match(stdout, /hct web/);
