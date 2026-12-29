@@ -49,12 +49,16 @@ A question in the chat is soon buried as the conversation goes on. The 「質問
 Whenever you ask the user something in the chat that you need an answer to, register it in the same turn, one command per question, and still ask it in the chat as well:
 
 ```sh
+hct ask "May I merge acme/shop#12? If no, I will leave the PR open without merging." --option "Yes" --option "No" --then "If yes, merge acme/shop#12; if no, leave it open"
 hct ask "Must a customer give a reason for a return?" --option "Required" --option "Optional" --then "Apply the answer to the form, then fix the tests"
 hct answered question-ab12cd34 --note "Required"
 hct cancel question-ab12cd34
 ```
 
-- Write each question so that it can be understood without the chat: name the thing, and what each choice leads to. Use `--option` (up to 8) when there are choices, and `--url` when the user needs a page to decide.
+- Ask for one decision per question in principle. If the user could agree to only part of it, split it into separate questions, keeping a 1-to-1 correspondence between questions in the chat and records in `hct` (`hct ask` / `hct wait review`).
+- Prefer an affirmative yes/no question (e.g. `Yes` / `No`, or `はい` / `いいえ` in the user's language) whenever possible, written so that reading the notification alone makes clear the target, the action being authorized, and what happens if declined.
+- Ask dependent actions separately—for example, confirm merging a PR (`acme/shop#12`) and releasing (`acme/shop`) separately, and do not ask about a release that becomes unnecessary if the merge is declined until the merge is done.
+- When the user must choose among multiple candidates or provide a specific value, ask only that single item. Use `--option` (up to 8) when there are choices, and `--url` when the user needs a page to decide. Do not ask about things that need no confirmation, and do not re-ask what has already been approved.
 - You do not have to stop. Go on with whatever does not depend on the answer.
 - When the user answers in the chat, run `hct answered <id>` immediately. It sends nothing. When the question no longer matters, run `hct cancel <id>`.
 - An answer given in `hct view` is typed into this session once, when you are idle. See "When the wait is over" for how to check it.
@@ -97,6 +101,7 @@ hct wait time "明日 9:00" --resume --then "Check the nightly batch result; if 
 - Add `--url` when the user needs a page to decide, and `--title` when the target alone does not explain the question.
 - Never put credentials, tokens or message bodies in a title, a note or `--then`. Use references and links.
 - Registering the same wait again returns the existing one.
+- Keep `hct wait review` 1-to-1 with each approval asked in the chat, one decision per record. Do not bundle unrelated approvals or ask for a dependent step (such as a release) before its prerequisite (such as a PR merge) is done.
 - Do not register permission prompts; the board shows them already. Register questions with `hct ask`, as described above.
 - If `hct` cannot reach the store, say in your final message what you are waiting for instead.
 
@@ -238,7 +243,7 @@ In Codex, the sandbox cannot reach herdr-core. If the user installed the Codex r
    Leave out what `hct ls` already shows, and remove what is no longer true. `hct role` prints the path and when you last wrote to it; the records that `hct` appends do not count. Your successor gets this file however it is started: by `hct swap` or by `hct up`, also with another agent, another folder or `--new`.
    If `hct role` prints no path, this session was only adopted and has no such file. Do not make one yourself: tell the user your open decisions and promises in the conversation, and that ending this session and running `hct up` puts the coordinator in a seat.
 
-Merging, releasing and posting need the user's approval, whoever does the work.
+Merging, releasing and posting need the user's approval, whoever does the work. Ask for one decision at a time—for example, confirm a PR merge and a release separately, and do not ask about a release until the merge is done—following "When you ask the user something".
 
 ### Closing finished children on user request
 

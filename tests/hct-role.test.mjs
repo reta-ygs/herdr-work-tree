@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, test } from 'node:test';
 import { buildBoard } from '../src/board.mjs';
-import { CHILD_RULE, COORDINATOR_RULES, DUTIES, HANDOFF_RULE, dutyFor } from '../src/duties.mjs';
+import { CHILD_RULE, COORDINATOR_RULES, DUTIES, HANDOFF_RULE, QUESTION_RULES, dutyFor } from '../src/duties.mjs';
 import { appendShared, createNode, sharedFile, UNWRITTEN, writeShared } from '../src/nodes.mjs';
 import { currentRole, describeRole, hookCaller, quoteData, withoutPredecessors } from '../src/role.mjs';
 import { HANDOFF } from '../src/seats.mjs';
@@ -196,6 +196,44 @@ test('the coordinator closing delegation rule matches role output, launch duties
   assert.match(skill, /### Closing finished children on user request[^]*hct ls --json[^]*hct why <slug> --json[^]*hct close <slug> --if-closable --parent coord --address <address> --created <created_ms> --turn <turn>/);
   assert.match(manual, /不要なセッションを閉じて[^]*hct close <slug> --if-closable --parent coord --address <端末ID> --created <作成時刻ms> --turn <ターン>[^]*`hct ls --json`[^]*`hct why <slug> --json`/);
   assert.match(cli, /hct close <slug> --if-closable --parent <親slug> --address <端末ID> --created <作成時刻ms> --turn <ターン>[^]*--force とは同時に使えない/);
+});
+
+test('the single-decision question rules match role output, launch duties, skill, help and manual', () => {
+  const board = buildBoard({ terminals: [node('t1', 'coord'), node('t2', 'shop-api', 'coord')], waits: [], now: NOW.getTime() });
+  const coordinatorRole = describeRole(board, 't1', { now: NOW, isSeat: true });
+  const childRole = describeRole(board, 't2', { now: NOW, isSeat: true });
+  for (const rule of QUESTION_RULES) {
+    assert.ok(DUTIES.coordinator.includes(rule), rule);
+    assert.ok(DUTIES.seat.includes(rule), rule);
+    assert.ok(coordinatorRole.includes(rule), rule);
+    assert.ok(childRole.includes(rule), rule);
+  }
+  const required = [
+    /原則 1 問 1 判断[^]*一部だけ同意できる内容は分けて[^]*一対一/,
+    /「はい」「いいえ」の肯定形[^]*対象・許可操作・断った場合の扱い/,
+    /候補選択や値はその 1 項目だけ聞き/,
+    /PR マージとリリース[^]*マージ前のリリース確認など前段で不要になる質問は完了まで出さない/,
+    /確認不要や承認済みのことは聞き直さない/,
+    /hct ask[^]*hct answered[^]*hct wait review[^]*返事がないことを答えとみなさない[^]*許可ではない/,
+  ];
+  for (const pattern of required) {
+    for (const target of [DUTIES.coordinator, DUTIES.seat, coordinatorRole, childRole]) {
+      assert.match(target, pattern);
+    }
+  }
+  const root = path.resolve(import.meta.dirname, '..');
+  const skill = fs.readFileSync(path.join(root, 'skills/work-tree/SKILL.md'), 'utf8');
+  const manual = fs.readFileSync(path.join(root, 'docs/manual.ja.md'), 'utf8');
+  const cli = fs.readFileSync(path.join(root, 'src/hct.mjs'), 'utf8');
+  assert.match(skill, /one decision per question[^]*1-to-1[^]*affirmative yes\/no[^]*target, the action being authorized, and what happens if declined/i);
+  assert.match(skill, /acme\/shop#12[^]*releasing[^]*until the merge is done/i);
+  assert.match(skill, /choose among multiple candidates or provide a specific value, ask only that single item[^]*do not re-ask what has already been approved/i);
+  assert.match(skill, /Keep `hct wait review` 1-to-1[^]*one decision per record/);
+  assert.match(skill, /Ask for one decision at a time[^]*confirm a PR merge and a release separately/);
+  assert.match(manual, /原則として 1 問につき判断は 1 つ[^]*一対一[^]*「はい」「いいえ」で回答できる肯定形[^]*対象・許可する操作・断った場合の扱い/);
+  assert.match(manual, /`acme\/shop#12` の PR マージとリリースは別々に確認[^]*マージが済むまで出さない/);
+  assert.match(manual, /複数の候補から選ぶときや値そのものが必要なときは、その 1 項目だけを聞く[^]*確認不要なことや、既に承認されたことは聞き直さない/);
+  assert.match(cli, /原則 1 問につき判断は 1 つ[^]*「はい」「いいえ」で答えられる肯定形[^]*対象・許可する操作・断った場合の扱い/);
 });
 
 test('a session learns to omit --agent only where the settings choose the agent', () => {
