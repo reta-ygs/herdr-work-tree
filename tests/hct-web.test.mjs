@@ -1833,7 +1833,7 @@ test('review waits built from secret-bearing URLs redact ref/title/dependencies 
       label,
       text,
       wait: wait ? serializeWait(wait) : null,
-      title: node?.title ?? null,
+      title: node?.plainTitle ?? null,
       links: node ? serializeLinks(node) : null,
       held,
       since: since ? new Date(since).toISOString() : null,
@@ -1944,6 +1944,210 @@ test('review waits built from secret-bearing URLs redact ref/title/dependencies 
   });
   assert.equal(safeApprove.status, 200);
   assert.equal(replyCalls, 1);
+});
+
+test('normal prose questions, reviews, titles, and dependencies with = are not redacted or blocked while embedded secret URLs remain blocked', async t => {
+  const proseQuestion = 'auth の設定で SameSite=Strict にしますか？';
+  const proseNodeTitle = 'Fix auth cookie SameSite=Strict';
+  const proseReview = 'session timeout=12h の仕様確認';
+  const proseProject = 'API key ローテーション (limit=100)';
+  const safeEmbeddedReview = '確認: https://docs.example.com/public-spec?page=2 を確認してください';
+  const secretEmbeddedReview = '確認: https://docs.example.com/spec?client_secret=dummy_prose_secret_1 を確認してください';
+  const secretUserinfoEmbedded = `確認（${Object.assign(new URL('https://docs.example.com/private'), { username: 'alice', password: 'dummy_prose_secret_2' }).href}）`;
+  const now = Date.parse('2026-12-28T09:10:00.000Z');
+
+  const waits = [
+    buildWait({
+      kind: 'question',
+      reference: proseQuestion,
+      options: ['SameSite=Strict', 'SameSite=Lax'],
+      instruction: '回答を反映する',
+      slug: 'shop-api',
+      terminal: 't1',
+      destination: { core: 'c1', terminal: 't1', created_ms: 1700000070000 },
+      now: new Date(now),
+    }),
+    buildWait({
+      kind: 'review',
+      reference: proseReview,
+      title: proseProject,
+      instruction: '承認後に進める',
+      slug: 'shop-api',
+      terminal: 't1',
+      now: new Date(now + 1000),
+    }),
+    buildWait({
+      kind: 'review',
+      reference: safeEmbeddedReview,
+      instruction: '承認後に進める',
+      slug: 'shop-api',
+      terminal: 't1',
+      now: new Date(now + 2000),
+    }),
+    buildWait({
+      kind: 'review',
+      reference: secretEmbeddedReview,
+      instruction: '承認後に進める',
+      slug: 'shop-api',
+      terminal: 't1',
+      now: new Date(now + 3000),
+    }),
+    buildWait({
+      kind: 'review',
+      reference: secretUserinfoEmbedded,
+      instruction: '承認後に進める',
+      slug: 'shop-api',
+      terminal: 't1',
+      now: new Date(now + 4000),
+    }),
+  ];
+
+  const built = buildBoard({
+    terminals: [{
+      address: 't1',
+      slug: 'shop-api',
+      managed: true,
+      role: 'lead',
+      parent: null,
+      created_ms: 1700000070000,
+      agent: 'claude',
+      status: 'idle',
+      labels: {
+        'tree.slug': 'shop-api',
+        'tree.role': 'lead',
+        'tree.title': proseNodeTitle,
+      },
+    }],
+    waits,
+    approvals: [],
+    me: waits[0].owner,
+    now: now + 5000,
+  });
+
+  const rawJson = {
+    summary: built.summary,
+    errors: { waits: null, approvals: null, watcher: null },
+    limits: [],
+    lost: [],
+    items: built.items.map(({ key, tier, node, name, category, label, text, wait, held, since }) => ({
+      key,
+      tier,
+      address: node?.address ?? null,
+      name,
+      category,
+      label,
+      text,
+      wait: wait ? serializeWait(wait) : null,
+      title: node?.plainTitle ?? proseNodeTitle,
+      links: { ...(node ? serializeLinks(node) : { pr: [], issue: [], project: [], url: [] }), project: [{ ref: proseProject, url: null, source: 'manual' }] },
+      held,
+      since: since ? new Date(since).toISOString() : null,
+    })),
+    dependencies: serializeDependencies(built.dependencies),
+    nodes: built.roots.map(root => ({ ...serializeNode(root), title: proseNodeTitle })),
+  };
+
+  const replied = [];
+  const instance = await createWebServer({
+    port: 0,
+    allowReplies: true,
+    pollMs: 0,
+    fetcher: async () => rawJson,
+    replier: async (_source, payload) => {
+      replied.push(payload.waitId);
+      return { state: 'sent', ok: true, delivered: true, recorded: true, automatic: false, outcome: payload.action, title: '処理した', lines: [] };
+    },
+  });
+  t.after(() => instance.close());
+
+  const client = await loginClient(instance);
+  const boardRes = await rawRequest(instance.port, { path: '/api/board', headers: client.getHeaders });
+  assert.equal(boardRes.status, 200);
+  assert.equal(boardRes.text.includes('dummy_prose_secret_1'), false);
+  assert.equal(boardRes.text.includes('dummy_prose_secret_2'), false);
+
+  const byId = id => boardRes.json.items.find(item => item.wait?.id === id);
+  const qItem = byId(waits[0].wait_id);
+  const rItem = byId(waits[1].wait_id);
+  const safeEmbeddedItem = byId(waits[2].wait_id);
+  const secretEmbeddedItem = byId(waits[3].wait_id);
+  const secretUserinfoItem = byId(waits[4].wait_id);
+
+  assert.equal(qItem.text, proseQuestion);
+  assert.equal(qItem.title, proseNodeTitle);
+  assert.equal(qItem.node.title, proseNodeTitle);
+  assert.equal(qItem.wait.title, proseQuestion);
+  assert.equal(qItem.wait.ref, `question:${proseQuestion}`);
+  assert.equal(qItem.wait.targetRedacted, false);
+  assert.equal(qItem.canReply, true);
+  assert.deepEqual(qItem.links.project, [{ ref: proseProject, href: null, source: 'manual' }]);
+
+  assert.equal(rItem.text, proseProject);
+  assert.equal(rItem.title, proseNodeTitle);
+  assert.equal(rItem.wait.title, proseProject);
+  assert.equal(rItem.wait.ref, `review:${proseReview}`);
+  assert.equal(rItem.wait.targetRedacted, false);
+  assert.equal(rItem.canReply, true);
+
+  const reviewDep = boardRes.json.dependencies.find(edge => edge.wait === waits[1].wait_id);
+  assert.ok(reviewDep);
+  assert.equal(reviewDep.resource, `review:${proseReview}`);
+  assert.notEqual(reviewDep.from.name, '秘密情報を含む URL（Web では非表示）');
+
+  assert.equal(safeEmbeddedItem.wait.title, safeEmbeddedReview);
+  assert.equal(safeEmbeddedItem.wait.ref, `review:${safeEmbeddedReview}`);
+  assert.equal(safeEmbeddedItem.wait.targetRedacted, false);
+  assert.equal(safeEmbeddedItem.canReply, true);
+
+  for (const [item, action, optionIndex] of [
+    [qItem, 'answered', 0],
+    [rItem, 'approved', null],
+    [safeEmbeddedItem, 'approved', null],
+  ]) {
+    const res = await rawRequest(instance.port, {
+      method: 'POST',
+      path: '/api/reply',
+      headers: client.postHeaders,
+      body: JSON.stringify({
+        sourceId: 'local',
+        waitId: item.wait.id,
+        waitKind: item.wait.kind,
+        address: item.address,
+        createdMs: item.createdMs,
+        snapshotVersion: item.snapshotVersion,
+        action,
+        optionIndex,
+        note: '',
+        idempotencyKey: `prose-ok-${item.wait.short}`,
+      }),
+    });
+    assert.equal(res.status, 200);
+  }
+  assert.deepEqual(replied, [waits[0].wait_id, waits[1].wait_id, waits[2].wait_id]);
+
+  for (const blocked of [secretEmbeddedItem, secretUserinfoItem]) {
+    assert.equal(blocked.wait.targetRedacted, true);
+    assert.equal(blocked.wait.ref, '');
+    assert.equal(blocked.canReply, false);
+    const res = await rawRequest(instance.port, {
+      method: 'POST',
+      path: '/api/reply',
+      headers: client.postHeaders,
+      body: JSON.stringify({
+        sourceId: 'local',
+        waitId: blocked.wait.id,
+        waitKind: 'review',
+        address: blocked.address,
+        createdMs: blocked.createdMs,
+        snapshotVersion: blocked.snapshotVersion,
+        action: 'approved',
+        note: '',
+        idempotencyKey: `prose-blocked-${blocked.wait.short}`,
+      }),
+    });
+    assert.equal(res.status, 409);
+  }
+  assert.equal(replied.length, 3);
 });
 
 test('hct CLI help and web argument validation work without touching real hct state', async () => {

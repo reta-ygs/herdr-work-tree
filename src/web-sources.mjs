@@ -33,32 +33,55 @@ const cleanOptional = (value, max = 500) => {
 };
 const countOf = value => (Number.isInteger(value) && value >= 0 ? value : 0);
 
-function hasSecretValue(raw) {
-  if (typeof raw !== 'string' || !raw) return false;
-  const cleaned = clean(raw);
-  for (const text of cleaned === raw ? [raw] : [raw, cleaned]) {
-    const trimmed = text.trim();
-    const decoded = decodePart(trimmed);
-    if (hasSecretToken(trimmed) || hasSecretToken(decoded)) return true;
-    if (URL.canParse(trimmed) && hasSecretUrl(new URL(trimmed))) return true;
-    for (const match of trimmed.matchAll(/https?:\/\/\S+/gi)) {
-      if (URL.canParse(match[0]) && hasSecretUrl(new URL(match[0]))) return true;
-    }
-    for (const candidate of trimmed === decoded ? [trimmed] : [trimmed, decoded]) {
-      for (const part of candidate.split(/[?&#;]/)) {
-        const eq = part.indexOf('=');
-        if (eq > 0 && isSecretParam(part.slice(0, eq))) return true;
-      }
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'`「」『』（）【】、。]+/gi;
+
+function hasSecretUrlCandidate(candidate) {
+  const trimmed = candidate.trim();
+  if (!trimmed) return false;
+  const decoded = decodePart(trimmed);
+  if (hasSecretToken(trimmed) || hasSecretToken(decoded)) return true;
+  if (URL.canParse(trimmed) && hasSecretUrl(new URL(trimmed))) return true;
+  for (const text of trimmed === decoded ? [trimmed] : [trimmed, decoded]) {
+    for (const part of text.split(/[?&#;]/)) {
+      const eq = part.indexOf('=');
+      if (eq > 0 && isSecretParam(part.slice(0, eq))) return true;
     }
   }
   return false;
 }
 
-function sanitizeLinkEntry(entry) {
+function hasSecretUrlValue(raw) {
+  if (typeof raw !== 'string' || !raw) return false;
+  const cleaned = clean(raw);
+  for (const text of cleaned === raw ? [raw] : [raw, cleaned]) {
+    if (hasSecretUrlCandidate(text)) return true;
+  }
+  return false;
+}
+
+function hasSecretUrlInText(raw) {
+  if (typeof raw !== 'string' || !raw) return false;
+  const cleaned = clean(raw);
+  for (const text of cleaned === raw ? [raw] : [raw, cleaned]) {
+    const trimmed = text.trim();
+    if (!trimmed) continue;
+    const decoded = decodePart(trimmed);
+    if (hasSecretToken(trimmed) || hasSecretToken(decoded)) return true;
+    const direct = trimmed.startsWith('review:') ? trimmed.slice('review:'.length) : trimmed;
+    if (/^https?:\/\//i.test(direct) && URL.canParse(direct) && hasSecretUrl(new URL(direct))) return true;
+    for (const match of trimmed.matchAll(URL_IN_TEXT)) {
+      const token = match[0].replace(/[),.;:\]}>]+$/, '');
+      if (hasSecretUrlCandidate(match[0]) || (token !== match[0] && hasSecretUrlCandidate(token))) return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeLinkEntry(entry, urlRef = false) {
   if (!isRecord(entry)) return null;
   const rawRef = typeof entry.ref === 'string' ? entry.ref : '';
   const rawUrl = typeof entry.url === 'string' ? entry.url : typeof entry.href === 'string' ? entry.href : '';
-  if (hasSecretValue(rawUrl) || hasSecretValue(rawRef)) return null;
+  if (hasSecretUrlValue(rawUrl) || (urlRef ? hasSecretUrlValue(rawRef) : hasSecretUrlInText(rawRef))) return null;
   const ref = cleanText(rawRef, 200);
   const href = trustedUrl(rawUrl);
   const label = ref || cleanText(rawUrl, 200);
@@ -72,12 +95,12 @@ function sanitizeLinkEntry(entry) {
 
 function sanitizeLinks(links) {
   if (!isRecord(links)) return { pr: [], issue: [], project: [], url: [] };
-  const pick = key => (Array.isArray(links[key]) ? links[key].map(sanitizeLinkEntry).filter(Boolean) : []);
+  const pick = (key, urlRef = false) => (Array.isArray(links[key]) ? links[key].map(entry => sanitizeLinkEntry(entry, urlRef)).filter(Boolean) : []);
   return {
     pr: pick('pr'),
     issue: pick('issue'),
     project: pick('project'),
-    url: pick('url'),
+    url: pick('url', true),
   };
 }
 
@@ -102,9 +125,9 @@ function sanitizeWait(wait) {
   const rawTitle = typeof wait.title === 'string' ? wait.title : '';
   const rawUrl = typeof wait.url === 'string' ? wait.url : typeof wait.href === 'string' ? wait.href : '';
   const rawUrlText = typeof wait.url === 'string' ? wait.url : typeof wait.urlText === 'string' ? wait.urlText : '';
-  const secretRef = hasSecretValue(rawRef);
-  const secretTitle = hasSecretValue(rawTitle);
-  const secretUrl = hasSecretValue(rawUrl) || hasSecretValue(rawUrlText);
+  const secretRef = hasSecretUrlInText(rawRef);
+  const secretTitle = hasSecretUrlInText(rawTitle);
+  const secretUrl = hasSecretUrlValue(rawUrl) || hasSecretUrlValue(rawUrlText);
   const targetRedacted = Boolean(wait.targetRedacted || secretRef || secretTitle || (wait.kind === 'review' && secretUrl));
   const ref = secretRef ? { text: '', truncated: false } : cleanTracked(rawRef, MAX_WAIT_TEXT);
   const question = cleanTracked(wait.question, MAX_WAIT_TEXT);
@@ -153,7 +176,7 @@ function sanitizeNode(node, depth = 0) {
     parent: cleanOptional(node.parent, 64),
     created_ms: Number.isInteger(node.created_ms) ? node.created_ms : null,
     agent: cleanOptional(node.agent, 40),
-    title: hasSecretValue(typeof node.title === 'string' ? node.title : '') ? REDACTED_URL_TEXT : cleanOptional(node.title, 200),
+    title: hasSecretUrlInText(typeof node.title === 'string' ? node.title : '') ? REDACTED_URL_TEXT : cleanOptional(node.title, 200),
     title_source: cleanOptional(node.title_source, 32),
     status: cleanOptional(node.status, 32),
     reason: cleanText(node.reason, 120),
@@ -189,7 +212,7 @@ function sanitizeParty(party) {
     type: cleanOptional(party.type, 32) ?? 'session',
     address: cleanOptional(party.address, 64),
     slug: cleanOptional(party.slug, 80),
-    name: hasSecretValue(rawName) ? REDACTED_URL_TEXT : cleanText(rawName, 160),
+    name: hasSecretUrlInText(rawName) ? REDACTED_URL_TEXT : cleanText(rawName, 160),
     owner: cleanOptional(party.owner, 64),
     actor: cleanOptional(party.actor, 32),
     unverified: Boolean(party.unverified),
@@ -206,7 +229,7 @@ function sanitizeDependency(edge) {
     from,
     to,
     via: cleanText(edge.via, 64),
-    resource: hasSecretValue(rawResource) ? REDACTED_URL_TEXT : cleanOptional(rawResource, 200),
+    resource: hasSecretUrlInText(rawResource) ? REDACTED_URL_TEXT : cleanOptional(rawResource, 200),
     events: Array.isArray(edge.events) ? edge.events.map(ev => cleanText(ev, 80)).filter(Boolean) : [],
     wait: cleanOptional(edge.wait, 160),
     cycle: Boolean(edge.cycle),
@@ -227,9 +250,9 @@ function sanitizeItem(item) {
     name: cleanText(item.name, 120),
     category: cleanText(item.category, 64) || 'other',
     label: cleanText(item.label, 64),
-    text: hasSecretValue(rawText) ? REDACTED_URL_TEXT : cleanText(rawText, 500),
+    text: hasSecretUrlInText(rawText) ? REDACTED_URL_TEXT : cleanText(rawText, 500),
     wait,
-    title: hasSecretValue(rawTitle) ? REDACTED_URL_TEXT : cleanOptional(rawTitle, 200),
+    title: hasSecretUrlInText(rawTitle) ? REDACTED_URL_TEXT : cleanOptional(rawTitle, 200),
     links: sanitizeLinks(item.links),
     held: countOf(item.held),
     since: cleanOptional(item.since, 64),
