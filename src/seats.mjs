@@ -10,7 +10,7 @@ import { findTranscript, hasConversation } from './limits.mjs';
 import { withLock } from './lock.mjs';
 import {
   appendHistory, appendShared, archiveNode, conversationOf, createNode, currentResultId, dropRequest, fitsShared, hasRequest, isLive, keptLabels, listRecords, newId, newRecord, nodeDirectory, ownerOf, passesThrough,
-  placeOf, readRecord, readSeat, readShared, readSupervisorConfig, readText, requireOutsideState, requireShared, resultState, samePlace, setAside, sharedDirectory, sharedFile, sliceOf, stateDirectory, takeRequest,
+  placeOf, readRecord, readSeat, readShared, readSupervisorConfig, readText, recordLabels, requireOutsideState, requireShared, resultState, samePlace, setAside, sharedDirectory, sharedFile, sliceOf, stateDirectory, storedLinkUrls, takeRequest,
   UNWRITTEN, withNode, writeRecord, writeRequest, writeShared, writeSupervisorConfig,
 } from './nodes.mjs';
 import { availableMemory, capacity, configFile, picksAgent, readConfig, selectForSeat } from './policy.mjs';
@@ -272,7 +272,7 @@ async function launch(record, all, start, { config = readConfig() } = {}) {
     argv: [supervisor, 'run', nodeDirectory(next.slug)],
     name: chooseName(next.slug, all.terminals, config),
     cwd: next.cwd,
-    labels: { ...next.labels, 'seat.launch': next.launch, 'agent.name': next.agent },
+    labels: { ...recordLabels(next), 'seat.launch': next.launch, 'agent.name': next.agent },
     ...(parent ? { parent: parent.address } : { no_parent: true }),
     outlive_parent: true,
     no_notify: true,
@@ -450,8 +450,11 @@ export async function createSeat({ slug, agent: requested, model, cwd, brief, pr
     writeShared(slug, 'handoff.md', HANDOFF, { time: UNWRITTEN });
     const autoClose = config.autoCloseCompletedChildren === true && slug !== 'coord' && !adopted && Boolean(clean(labels?.['tree.parent']));
     const initialSessions = adopted ? { [agent]: adopted.session } : sessionFor(agent);
+    const kept = keptLabels(labels);
+    const linkUrls = storedLinkUrls(kept);
     const created = newRecord(slug, {
-      agent, model: model ?? null, cwd, labels: keptLabels(labels),
+      agent, model: model ?? null, cwd, labels: kept,
+      ...(linkUrls ? { link_urls: linkUrls } : {}),
       sessions: initialSessions,
       previous: adopted ? [adopted.terminal] : [], origins,
       personal: !adopted && personal && (!origins.length || notes.personal),

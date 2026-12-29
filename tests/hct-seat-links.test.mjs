@@ -9,9 +9,10 @@ import { judge } from '../src/closing.mjs';
 import { responsibleFor } from '../src/dependencies.mjs';
 import { detailParts } from '../src/detail.mjs';
 import { hyperlink } from '../src/hyperlinks.mjs';
+import { requirePullRequest } from '../src/kinds.mjs';
 import { compactLinks, describeLinks, editLinks, linkLines, parseFilters, parseLink, readLinks } from '../src/links.mjs';
-import { keptLabels, newRecord, readRecord, writeRecord } from '../src/nodes.mjs';
-import { findLost } from '../src/observe.mjs';
+import { keptLabels, newRecord, readRecord, recordLabels, storedLinkUrls, withNode, writeRecord } from '../src/nodes.mjs';
+import { findLost, observe } from '../src/observe.mjs';
 import { describeRole } from '../src/role.mjs';
 
 const NOW = Date.parse('2026-12-27T00:00:00.000Z');
@@ -68,10 +69,18 @@ test('generic --url keeps exact destinations without service-specific rewriting 
     Object.assign(new URL('https://example.slack.com/archives/C0123ABC'), { username: 'alice', password: 'secret' }).href,
     'https://docs.example.com/spec?token=abc',
     'https://docs.example.com/spec?api_key=abc',
+    'https://docs.example.com/spec?client_secret=dummy_secret_value',
+    'https://docs.example.com/spec?client-secret=dummy_secret_value',
+    'https://docs.example.com/spec?clientSecret=dummy_secret_value',
+    'https://docs.example.com/spec?x-api-key=dummy_key_value',
+    'https://docs.example.com/spec?a=1;client_secret=dummy_secret_value',
     'https://docs.example.com/app#access_token=dummy_value_12345',
+    'https://docs.example.com/app#client_secret=dummy_secret_value',
     'https://docs.example.com/app#state=ok&token=dummy_value_12345',
     'https://docs.example.com/app#/callback?access_token=dummy_value_12345',
+    'https://docs.example.com/app#/callback?tab=overview&client_secret=dummy_secret_value',
     'https://docs.example.com/app#/callback?tab=overview&token=dummy_value_12345',
+    `https://docs.example.com/spec?v=${['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJhbGljZSJ9', 'dummySignature12345'].join('.')}`,
     `https://docs.example.com/spec?x=${'ghp_'}${'a'.repeat(24)}`,
     `https://example.slack.com/archives/C0123ABC?x=${'xoxb-'}${'1'.repeat(12)}`,
     'https://example.slack.com/archives/C0123ABC\u001b[31m',
@@ -87,6 +96,63 @@ test('generic --url keeps exact destinations without service-specific rewriting 
   const existing = { 'link.url': 'https://example.slack.com/archives/C0123ABC' };
   assert.throws(() => editLinks({ labels: existing }, { url: [`https://docs.example.com/${'あ'.repeat(250)}`] }), error => error.exitCode === 2);
   assert.deepEqual(readLinks({ labels: existing }, 'url').map(link => link.url), ['https://example.slack.com/archives/C0123ABC']);
+
+  const secretValue = 'dummy_client_secret_value_999';
+  const secretQueries = [
+    `https://docs.example.com/oauth?client_secret=${secretValue}`,
+    `http://docs.example.com/oauth?client_secret=${secretValue}`,
+    `https://docs.example.com/oauth#client_secret=${secretValue}`,
+    `not a url client_secret=${secretValue}`,
+  ];
+  for (const raw of secretQueries) {
+    assert.throws(
+      () => parseLink('url', raw),
+      error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+      raw,
+    );
+    assert.throws(
+      () => editLinks({ labels: existing }, { remove: [raw] }),
+      error => error.exitCode === 3 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+      `remove ${raw}`,
+    );
+  }
+  assert.throws(
+    () => editLinks({ labels: existing }, { remove: ['https://docs.example.com/not-saved?tab=1'] }),
+    error => error.exitCode === 3 && !error.message.includes('docs.example.com'),
+  );
+
+  const savedSecret = `https://docs.example.com/oauth?client_secret=${secretValue}`;
+  const savedSafe = 'https://docs.example.com/specs/ok';
+  const legacyDirty = { 'link.url': `${savedSecret},${savedSafe}` };
+  assert.deepEqual(readLinks({ labels: legacyDirty }, 'url').map(link => link.url), [savedSafe]);
+  assert.equal(keptLabels(legacyDirty)['link.url'], savedSafe);
+  assert.equal(keptLabels({ 'link.url': savedSecret })['link.url'], undefined);
+  assert.equal(hyperlink('oauth', `https://github.com/acme/shop/pull/41?client_secret=${secretValue}`), 'oauth');
+
+  const dirtyBoard = buildBoard({
+    terminals: [
+      terminal('t1', { 'tree.slug': 'lead', 'link.url': `${savedSecret},${savedSafe}` }),
+      terminal('t2', { 'tree.slug': 'worker', 'tree.parent': 'lead' }),
+    ],
+    waits: [],
+    facts: new Map([['t1', { status: 'known', issue: null, teams: new Set(), prs: [] }], ['t2', { status: 'known', issue: null, teams: new Set(), prs: [] }]]),
+    now: NOW,
+  });
+  const [dirtyLead] = dirtyBoard.roots;
+  const [dirtyWorker] = dirtyLead.children;
+  for (const text of [
+    describeLinks(dirtyLead),
+    describeLinks(dirtyWorker),
+    compactLinks(dirtyLead).join(' '),
+    compactLinks(dirtyWorker).join(' '),
+    JSON.stringify(serializeNode(dirtyLead)),
+    JSON.stringify(serializeNode(dirtyWorker)),
+    describeRole(dirtyBoard, 't1', { now: new Date(NOW), isSeat: true }),
+    describeRole(dirtyBoard, 't2', { now: new Date(NOW), isSeat: true }),
+  ]) {
+    assert.ok(!text.includes(secretValue), text);
+  }
+  assert.deepEqual(dirtyWorker.links.url.map(link => link.url), [savedSafe]);
 });
 
 test('removed registration flags are rejected on link, adopt and run CLI', () => {
@@ -295,6 +361,7 @@ test('seat records preserve link.url with commas, queries and fragments across s
       phase: 'running',
       terminal: { core: 'core-1', address: 't1', created_ms: NOW },
       labels,
+      link_urls: storedLinkUrls(labels),
     });
     writeRecord(record);
     const loaded = readRecord('shop-api');
@@ -306,6 +373,13 @@ test('seat records preserve link.url with commas, queries and fragments across s
       { ref: 'TSK-711', url: null },
     ]);
 
+    const { 'link.url': droppedUrl, ...olderLabels } = loaded.labels;
+    assert.ok(droppedUrl);
+    writeRecord({ ...loaded, labels: olderLabels });
+    const afterOlderObserve = readRecord('shop-api');
+    assert.equal(afterOlderObserve.labels['link.url'], undefined);
+    assert.deepEqual(readLinks({ labels: recordLabels(afterOlderObserve) }, 'url').map(link => link.url), [slackReply, complexUrl]);
+
     const lost = findLost({
       core: 'core-1',
       terminals: [{ address: 't1', state: 'exited', created_ms: NOW, finished_ms: NOW + 1000, reason: 'host_shutdown', labels: {} }],
@@ -313,6 +387,14 @@ test('seat records preserve link.url with commas, queries and fragments across s
     assert.equal(lost.length, 1);
     assert.deepEqual(readLinks({ labels: lost[0].labels }, 'url').map(link => link.url), [slackReply, complexUrl]);
     assert.equal(lost[0].labels['link.issue'], 'TSK-711');
+
+    assert.equal(recordLabels({
+      labels: olderLabels,
+      link_urls: ['https://docs.example.com/oauth?client_secret=dummy_secret_value'],
+    })['link.url'], undefined);
+
+    writeRecord({ ...loaded, labels: olderLabels, link_urls: undefined });
+    assert.equal(recordLabels(readRecord('shop-api'))['link.url'], undefined);
   } finally {
     if (previousState === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = previousState;
@@ -398,4 +480,394 @@ test('dependencies confirm --url PRs when lookup is unconfirmed and closing matc
   assert.deepEqual(filterBoard(candidateAndManualBoard, parseFilters({ url: ['https://github.com/acme/shop/pull/77'] })).unchecked, ['t21']);
   assert.deepEqual(filterBoard(candidateAndManualBoard, parseFilters({ url: ['https://github.com/acme/shop/pull/77#discussion_r1'] })).unchecked, []);
   assert.deepEqual(filterBoard(candidateAndManualBoard, parseFilters({ url: ['https://example.slack.com/archives/C0123ABC'] })).unchecked, []);
+});
+
+test('mixed explicit issue links and guessed issues still allow legitimate close candidates without relaxing candidate-only guards', () => {
+  const issue711 = 'https://linear.app/acme/issue/TSK-711';
+  const issue712 = 'https://linear.app/acme/issue/TSK-712';
+  const docsUrl = 'https://docs.example.com/specs/checkout';
+  const cleanFolder = { status: 'known', changes: 0, hasFilters: false, stashes: 0, unclaimed: 0, unpushed: 0, leftBehind: { count: 0, names: [] }, isInterrupted: false, hasSubmodules: false, isIncluded: true };
+  const cleanJobs = [];
+  const doneAt = (address, ref) => ({ ref, outcome: 'done', time: NOW + 500, session: { address, created_ms: NOW, turn: 2 } });
+
+  const terminals = [
+    terminal('t30', { 'tree.slug': 'explicit-plus-guessed-branch', ...editLinks({ labels: {} }, { url: [issue711] }) }, { turn: 2 }),
+    terminal('t31', { 'tree.slug': 'explicit-plus-guessed-body', ...editLinks({ labels: {} }, { url: [issue711] }) }, { turn: 2 }),
+    terminal('t32', { 'tree.slug': 'explicit-plus-confirmed-branch', ...editLinks({ labels: {} }, { url: [issue711] }) }, { turn: 2 }),
+    terminal('t33', { 'tree.slug': 'two-explicit-plus-guessed', ...editLinks({ labels: {} }, { url: [issue711, issue712] }) }, { turn: 2 }),
+    terminal('t34', { 'tree.slug': 'guessed-only' }, { turn: 2 }),
+    terminal('t35', { 'tree.slug': 'non-issue-url-plus-guessed', ...editLinks({ labels: {} }, { url: [docsUrl] }) }, { turn: 2 }),
+    terminal('t36', { 'tree.slug': 'confirmed-branch-plus-guessed-body' }, { turn: 2 }),
+  ];
+  const facts = new Map([
+    ['t30', { status: 'known', issue: 'FOO-123', teams: new Set(), prs: [] }],
+    ['t31', { status: 'known', issue: null, teams: new Set(), prs: [{ ref: 'acme/shop#60', url: 'https://github.com/acme/shop/pull/60', state: 'OPEN', issues: { supported: ['OTH-999'], bare: [], teams: [] } }] }],
+    ['t32', { status: 'known', issue: 'TSK-712', teams: new Set(['TSK']), prs: [] }],
+    ['t33', { status: 'known', issue: 'FOO-123', teams: new Set(), prs: [] }],
+    ['t34', { status: 'known', issue: 'FOO-123', teams: new Set(), prs: [] }],
+    ['t35', { status: 'known', issue: 'FOO-123', teams: new Set(), prs: [] }],
+    ['t36', { status: 'known', issue: 'TSK-711', teams: new Set(['TSK']), prs: [{ ref: 'acme/shop#61', url: 'https://github.com/acme/shop/pull/61', state: 'OPEN', issues: { supported: ['OTH-999'], bare: [], teams: [] } }] }],
+  ]);
+
+  const seatState = { kind: 'seat', phase: 'running', unread: false, problem: null, limit: null, reported: null };
+  const board = buildBoard({
+    terminals,
+    waits: [],
+    facts,
+    seats: { nodes: new Map(terminals.map(entry => [entry.address, seatState])) },
+    approvals: { labels: [], problem: '' },
+    now: NOW,
+  });
+  const nodeOf = slug => board.roots.find(node => node.slug === slug);
+  const check = (slug, reports) => judge(nodeOf(slug), { waits: [], reports, terminals: [], folder: cleanFolder, jobs: cleanJobs });
+
+  const branchMixed = check('explicit-plus-guessed-branch', [doneAt('t30', 'issue:TSK-711')]);
+  assert.equal(branchMixed.isReported, true);
+  assert.equal(branchMixed.isCandidate, true);
+
+  const bodyMixed = check('explicit-plus-guessed-body', [doneAt('t31', 'issue:TSK-711')]);
+  assert.equal(bodyMixed.isReported, true);
+  assert.equal(bodyMixed.isCandidate, true);
+
+  const confirmedSecond = check('explicit-plus-confirmed-branch', [doneAt('t32', 'issue:TSK-711')]);
+  assert.equal(confirmedSecond.isReported, false);
+  assert.equal(confirmedSecond.isCandidate, false);
+  const confirmedBoth = check('explicit-plus-confirmed-branch', [doneAt('t32', 'issue:TSK-711'), doneAt('t32', 'issue:TSK-712')]);
+  assert.equal(confirmedBoth.isReported, true);
+  assert.equal(confirmedBoth.isCandidate, true);
+
+  const partialExplicit = check('two-explicit-plus-guessed', [doneAt('t33', 'issue:TSK-711')]);
+  assert.equal(partialExplicit.isReported, false);
+  assert.equal(partialExplicit.isCandidate, false);
+  const bothExplicit = check('two-explicit-plus-guessed', [doneAt('t33', 'issue:TSK-711'), doneAt('t33', 'issue:TSK-712')]);
+  assert.equal(bothExplicit.isReported, true);
+  assert.equal(bothExplicit.isCandidate, true);
+
+  const guessedOnly = check('guessed-only', [doneAt('t34', 'issue:FOO-123')]);
+  assert.equal(guessedOnly.isReported, false);
+  assert.equal(guessedOnly.isCandidate, false);
+
+  const nonIssueUrl = check('non-issue-url-plus-guessed', [doneAt('t35', 'issue:FOO-123')]);
+  assert.equal(nonIssueUrl.isReported, false);
+  assert.equal(nonIssueUrl.isCandidate, false);
+
+  const autoOnlyMixed = check('confirmed-branch-plus-guessed-body', [doneAt('t36', 'issue:TSK-711')]);
+  assert.equal(autoOnlyMixed.isReported, false);
+  assert.equal(autoOnlyMixed.isCandidate, false);
+});
+
+test('invalid PR specs never echo raw URLs or secrets and legacy link labels are sanitized before saving, inheriting or restoring', () => {
+  const secretValue = 'dummy_legacy_secret_789';
+  const badPrInputs = [
+    `https://github.com/acme/shop/pull/41?client_secret=${secretValue}`,
+    `github.com/acme/shop/pull/41?client_secret=${secretValue}`,
+    `not a url client_secret=${secretValue}`,
+    'https://docs.example.com/not-a-pr?tab=1',
+  ];
+  for (const raw of badPrInputs) {
+    assert.throws(
+      () => parseLink('pr', raw),
+      error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com') && !error.message.includes('github.com/acme'),
+      raw,
+    );
+  }
+  assert.throws(
+    () => requirePullRequest(`https://docs.example.com/not-a-pr?client_secret=${secretValue}`),
+    error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+  );
+  for (const [kind, raw] of [
+    ['issue', `linear.app/acme/issue/TSK-711?client_secret=${secretValue}`],
+    ['project', `linear.app/acme/project/billing-0123456789ab?client_secret=${secretValue}`],
+  ]) {
+    assert.throws(
+      () => parseLink(kind, raw),
+      error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('linear.app/acme'),
+      `${kind} ${raw}`,
+    );
+  }
+
+  const dirtyLegacy = {
+    'tree.slug': 'shop-api',
+    'link.pr': `https://github.com/acme/shop/pull/41?client_secret=${secretValue},acme/shop#42`,
+    'link.issue': `https://linear.app/acme/issue/TSK-711?client_secret=${secretValue},https://linear.app/acme/issue/TSK-712,TSK-713`,
+    'link.project': `https://linear.app/acme/project/billing-0123456789ab?client_secret=${secretValue},決済基盤の刷新`,
+  };
+  const cleaned = keptLabels(dirtyLegacy);
+  assert.equal(cleaned['link.pr'], 'acme/shop#42');
+  assert.equal(cleaned['link.issue'], 'https://linear.app/acme/issue/TSK-712,TSK-713');
+  assert.equal(cleaned['link.project'], '決済基盤の刷新');
+  assert.ok(!JSON.stringify(cleaned).includes(secretValue));
+
+  const allDirtyLegacy = {
+    'link.pr': `https://github.com/acme/shop/pull/41?client_secret=${secretValue}`,
+    'link.issue': `linear.app/acme/issue/TSK-711?client_secret=${secretValue}`,
+    'link.project': `linear.app/acme/project/billing-0123456789ab?client_secret=${secretValue}`,
+  };
+  assert.deepEqual(keptLabels(allDirtyLegacy), {});
+  assert.deepEqual(recordLabels({ labels: allDirtyLegacy }), {});
+
+  const board = buildBoard({
+    terminals: [
+      terminal('t40', dirtyLegacy),
+      terminal('t41', { 'tree.slug': 'child-api', 'tree.parent': 'shop-api' }),
+    ],
+    waits: [],
+    facts: new Map([
+      ['t40', { status: 'known', issue: null, teams: new Set(), prs: [] }],
+      ['t41', { status: 'known', issue: null, teams: new Set(), prs: [] }],
+    ]),
+    now: NOW,
+  });
+  const [parent] = board.roots;
+  const [child] = parent.children;
+  assert.deepEqual(parent.links.pr.map(link => link.ref), ['acme/shop#42']);
+  assert.deepEqual(parent.links.issue.map(link => link.ref), ['TSK-712', 'TSK-713']);
+  assert.deepEqual(parent.links.project.map(link => link.ref), ['決済基盤の刷新']);
+  assert.deepEqual(child.links.issue.map(link => link.ref), ['TSK-712', 'TSK-713']);
+  for (const text of [
+    describeLinks(parent),
+    describeLinks(child),
+    describeRole(board, 't40', { now: new Date(NOW), isSeat: true }),
+    describeRole(board, 't41', { now: new Date(NOW), isSeat: true }),
+  ]) {
+    assert.ok(!text.includes(secretValue), text);
+  }
+});
+
+test('previously saved rejected URLs can be removed individually without deleting valid links or leaking secrets', () => {
+  const safeDoc = 'https://docs.example.com/specs/checkout';
+  const safeComma = 'https://docs.example.com/specs/a,b?x=1,2';
+  const secretValue = 'dummy_saved_secret_456';
+  const savedSecret = `https://docs.example.com/oauth?client_secret=${secretValue}`;
+  const wrongSecret = 'https://docs.example.com/oauth?client_secret=different_value';
+  const wrongFragment = `${savedSecret}#other`;
+  const commaSecretRaw = `https://docs.example.com/a,b?client_secret=x,y_${secretValue}`;
+  const commaSecretEncoded = `https://docs.example.com/a%2Cb?client_secret=x%2Cy_${secretValue}`;
+
+  const mixedLabels = {
+    'link.issue': 'TSK-711',
+    'link.url': [
+      safeDoc,
+      savedSecret,
+      safeComma.replace(/[%,]/g, encodeURIComponent),
+    ].join(','),
+  };
+
+  for (const mismatch of [wrongSecret, wrongFragment]) {
+    assert.throws(
+      () => editLinks({ labels: mixedLabels }, { remove: [mismatch] }),
+      error => error.exitCode === 3 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+      mismatch,
+    );
+  }
+
+  const afterRemove = editLinks({ labels: mixedLabels }, { remove: [savedSecret] });
+  assert.equal(afterRemove['link.issue'], undefined);
+  assert.deepEqual(readLinks({ labels: { ...mixedLabels, ...afterRemove } }, 'url').map(link => link.url), [safeDoc, safeComma]);
+  assert.ok(!afterRemove['link.url'].includes(secretValue));
+
+  assert.throws(
+    () => editLinks({ labels: { ...mixedLabels, ...afterRemove } }, { remove: [savedSecret] }),
+    error => error.exitCode === 3 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+  );
+
+  const encodedMixed = {
+    'link.url': [safeDoc, commaSecretRaw.replace(/[%,]/g, encodeURIComponent)].join(','),
+  };
+  assert.throws(
+    () => editLinks({ labels: encodedMixed }, { remove: [commaSecretEncoded] }),
+    error => error.exitCode === 3 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+  );
+  const removedEncoded = editLinks({ labels: encodedMixed }, { remove: [commaSecretRaw.replace('https://docs.example.com', 'HTTPS://DOCS.EXAMPLE.COM')] });
+  assert.deepEqual(readLinks({ labels: removedEncoded }, 'url').map(link => link.url), [safeDoc]);
+
+  const onlyRejected = { 'link.url': savedSecret };
+  const cleared = editLinks({ labels: onlyRejected }, { remove: [savedSecret] });
+  assert.equal(cleared['link.url'], '');
+  assert.equal(keptLabels(cleared)['link.url'], undefined);
+  assert.equal(storedLinkUrls(cleared), undefined);
+  assert.equal(recordLabels({ labels: cleared, link_urls: [safeDoc] })['link.url'], undefined);
+
+  const legacyMixed = {
+    'link.issue': `https://linear.app/acme/issue/TSK-711?client_secret=${secretValue},TSK-712`,
+  };
+  const removedLegacy = editLinks({ labels: legacyMixed }, { remove: [`https://linear.app/acme/issue/TSK-711?client_secret=${secretValue}`] });
+  assert.equal(removedLegacy['link.issue'], 'TSK-712');
+
+  const skillText = fs.readFileSync(path.resolve(import.meta.dirname, '../skills/work-tree/SKILL.md'), 'utf8');
+  assert.ok(!skillText.includes('node.json'));
+  assert.ok(!skillText.includes('control/'));
+});
+
+test('JWT scan stays linear on repeated prefixes, removal hides scheme-less URLs, help documents policy, and observe waits on node lock', async () => {
+  const repeatedProject = `https://linear.app/acme/project/${'eyJ'.repeat(6000)}-0123456789ab`;
+  assert.equal(parseLink('project', repeatedProject).url, repeatedProject);
+  assert.equal(readLinks({ labels: { 'link.project': repeatedProject } }, 'project')[0].url, repeatedProject);
+
+  const syntheticJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJhbGljZSJ9', 'dummySignature12345'].join('.');
+  assert.throws(() => parseLink('project', `https://linear.app/acme/project/${syntheticJwt}-0123456789ab`), error => error.exitCode === 2);
+  assert.throws(() => parseLink('url', `https://docs.example.com/app#${syntheticJwt}`), error => error.exitCode === 2);
+  assert.equal(parseLink('url', 'https://docs.example.com/spec?v=eyJshort.eyJshort.short').url, 'https://docs.example.com/spec?v=eyJshort.eyJshort.short');
+
+  const existing = { 'link.pr': 'acme/shop#41', 'link.issue': 'TSK-711' };
+  const secretToken = 'dummy_opaque_val_321';
+  for (const raw of [
+    `example.com/path?code=${secretToken}`,
+    `example.com#section=${secretToken}`,
+    `code=${secretToken}`,
+    'acme/shop#999',
+  ]) {
+    assert.throws(
+      () => editLinks({ labels: existing }, { remove: [raw] }),
+      error => error.exitCode === 3 && !error.message.includes(secretToken) && !error.message.includes('example.com') && !error.message.includes('acme/shop#999'),
+      raw,
+    );
+  }
+  assert.equal(editLinks({ labels: existing }, { remove: ['acme/shop#41'] })['link.pr'], '');
+  assert.throws(() => editLinks({ labels: existing }, { remove: ['TSK-999'] }), error => error.exitCode === 3 && error.message.includes('TSK-999'));
+
+  const helpText = execFileSync(process.execPath, [HCT, '--help'], { encoding: 'utf8' });
+  assert.match(helpText, /認証情報や秘密情報を含み得る URL は登録を拒否/);
+  assert.match(helpText, /保存済みの値も一覧・引き継ぎ・復元時には出力しない/);
+  assert.match(helpText, /明示登録した Issue があるときは/);
+
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hct-observe-lock-'));
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = work;
+  try {
+    const safeDoc = 'https://docs.example.com/specs/checkout';
+    const liveTerminal = terminal('t50', { 'tree.slug': 'shop-api' }, { cwd: work, status: { state: 'idle', app: 'codex', since: '2026-12-26T23:00:00.000Z' } });
+    const seed = () => writeRecord(newRecord('shop-api', {
+      agent: 'codex',
+      cwd: work,
+      phase: 'running',
+      terminal: { core: 'core-1', address: 't50', created_ms: NOW },
+      labels: { 'tree.slug': 'shop-api' },
+      link_urls: [safeDoc],
+    }));
+    const readLive = async () => ({ core: 'core-1', terminal: liveTerminal });
+
+    seed();
+    await observe({ core: 'core-1', terminals: [liveTerminal] }, { limit: 2_000, read: readLive });
+    assert.equal(readRecord('shop-api').link_urls, undefined);
+    assert.equal(recordLabels(readRecord('shop-api'))['link.url'], undefined);
+
+    seed();
+    let releaseBrief;
+    const heldBrief = new Promise(resolve => { releaseBrief = resolve; });
+    const holder = withNode('shop-api', async () => {
+      setTimeout(releaseBrief, 80);
+      await heldBrief;
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    await observe({ core: 'core-1', terminals: [liveTerminal] }, { limit: 2_000, read: readLive });
+    await holder;
+    assert.equal(readRecord('shop-api').link_urls, undefined);
+    assert.equal(recordLabels(readRecord('shop-api'))['link.url'], undefined);
+
+    seed();
+    let releaseLong;
+    const heldLong = new Promise(resolve => { releaseLong = resolve; });
+    const longHolder = withNode('shop-api', async () => { await heldLong; });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const errors = [];
+    await observe({ core: 'core-1', terminals: [liveTerminal] }, { limit: 50, onError: error => errors.push(error), read: readLive });
+    releaseLong();
+    await longHolder;
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].busy, true);
+  } finally {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('token boundary preserves ordinary task-management references while rejecting standalone sk- secrets and encoded secret pairs', () => {
+  const projectUrl = 'https://linear.app/acme/project/task-management-0123456789ab';
+  const prRef = 'acme/task-management-implementation#41';
+  const docsUrl = 'https://docs.example.com/task-management-implementation';
+  assert.equal(parseLink('project', projectUrl).url, projectUrl);
+  assert.equal(parseLink('pr', prRef).ref, prRef);
+  assert.equal(parseLink('url', docsUrl).url, docsUrl);
+
+  const savedOrdinary = { 'link.project': projectUrl, 'link.pr': prRef, 'link.url': docsUrl };
+  assert.equal(readLinks({ labels: savedOrdinary }, 'project')[0].url, projectUrl);
+  assert.equal(readLinks({ labels: savedOrdinary }, 'pr')[0].ref, prRef);
+  assert.equal(readLinks({ labels: savedOrdinary }, 'url')[0].url, docsUrl);
+  assert.deepEqual(keptLabels(savedOrdinary), savedOrdinary);
+
+  const standaloneSecret = `${'sk-'}${'a'.repeat(24)}`;
+  for (const bad of [
+    `https://docs.example.com/spec?x=${standaloneSecret}`,
+    `https://docs.example.com/${standaloneSecret}`,
+    `https://linear.app/acme/project/${standaloneSecret}-0123456789ab`,
+  ]) {
+    assert.throws(
+      () => parseLink('url', bad),
+      error => error.exitCode === 2 && !error.message.includes(standaloneSecret),
+      bad,
+    );
+  }
+
+  const secretValue = 'dummy_encoded_secret_987';
+  const encodedCases = [
+    `https://docs.example.com/app#access_token%3D${secretValue}`,
+    `https://docs.example.com/app?x=1%26access_token%3D${secretValue}`,
+    `https://docs.example.com/app?x=1%26client_secret%3D${secretValue}`,
+    `https://docs.example.com/app#client_secret%3D${secretValue}`,
+  ];
+  for (const raw of encodedCases) {
+    assert.throws(
+      () => parseLink('url', raw),
+      error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+      raw,
+    );
+    assert.equal(readLinks({ labels: { 'link.url': raw } }, 'url').length, 0, raw);
+    assert.equal(keptLabels({ 'link.url': raw })['link.url'], undefined, raw);
+    assert.equal(hyperlink('doc', raw.replace('docs.example.com', 'github.com/acme/shop/pull/41')), 'doc', raw);
+    assert.throws(
+      () => editLinks({ labels: { 'link.url': docsUrl } }, { remove: [raw] }),
+      error => error.exitCode === 3 && !error.message.includes(secretValue) && !error.message.includes('docs.example.com'),
+      raw,
+    );
+  }
+  assert.throws(
+    () => editLinks({ labels: { 'link.url': docsUrl } }, { remove: [`access_token%3D${secretValue}`] }),
+    error => error.exitCode === 3 && !error.message.includes(secretValue),
+  );
+
+  const malformedSecretCases = [
+    `https://github.com/acme/shop#access_token%3D${secretValue}%`,
+    `https://github.com/acme/shop#access_token%3D%FF${secretValue}`,
+    `https://github.com/acme/shop?x=1%26access_token%3D${secretValue}%`,
+    `https://github.com/acme/shop?x=1%26client_secret%3D${secretValue}%FF`,
+  ];
+  for (const raw of malformedSecretCases) {
+    assert.throws(
+      () => parseLink('url', raw),
+      error => error.exitCode === 2 && !error.message.includes(secretValue) && !error.message.includes('github.com/acme'),
+      raw,
+    );
+    assert.equal(readLinks({ labels: { 'link.url': raw } }, 'url').length, 0, raw);
+    assert.equal(keptLabels({ 'link.url': raw })['link.url'], undefined, raw);
+    assert.equal(hyperlink('repo', raw), 'repo', raw);
+  }
+  for (const raw of [`access_token%3D${secretValue}%`, `access_token%3D%FF${secretValue}`]) {
+    assert.throws(
+      () => editLinks({ labels: { 'link.url': docsUrl } }, { remove: [raw] }),
+      error => error.exitCode === 3 && !error.message.includes(secretValue),
+      raw,
+    );
+  }
+
+  const embeddedGhp = `foo_${'ghp_'}${'a'.repeat(36)}`;
+  const embeddedGhpUrl = `https://github.com/acme/shop?t=${embeddedGhp}`;
+  assert.throws(
+    () => parseLink('url', embeddedGhpUrl),
+    error => error.exitCode === 2 && !error.message.includes(embeddedGhp),
+  );
+  assert.equal(hyperlink('repo', embeddedGhpUrl), 'repo');
+  assert.equal(keptLabels({ 'link.url': embeddedGhpUrl })['link.url'], undefined);
+  assert.equal(parseLink('url', 'https://docs.example.com/risk-management-implementation').url, 'https://docs.example.com/risk-management-implementation');
 });
