@@ -5,7 +5,7 @@ description: Register with hct what a session waits for and what it asks the use
 
 # Waiting and resuming with `hct`
 
-`hct` shows, on one board, where work is stopped and what resumes it.
+`hct` shows, on one board, where work is stopped and what resumes it (`hct ls`, `hct view`, and the optional loopback-only `hct web`).
 The board already sees the permission prompts and question dialogs that your own program opens, through herdr-core.
 It cannot see a question you write in the chat, or anything you are waiting for outside this session, so register those yourself.
 

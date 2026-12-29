@@ -46,6 +46,7 @@ stdenv.mkDerivation {
     runHook preInstall
     test -r ${catalog}
     install -Dm644 -t "$out/libexec/hct" *.mjs categories.json
+    install -Dm644 -t "$out/libexec/hct/web" web/*
     install -Dm755 hct-seat "$out/libexec/hct/hct-seat"
     makeWrapper ${lib.getExe nodejs} "$out/bin/hct" \
       --add-flags "$out/libexec/hct/hct.mjs" \
