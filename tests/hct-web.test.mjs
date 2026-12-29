@@ -7,6 +7,10 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { buildBoard, serializeNode, serializeWait } from '../src/board.mjs';
+import { serializeDependencies } from '../src/dependencies.mjs';
+import { serializeLinks } from '../src/links.mjs';
+import { buildWait } from '../src/waits.mjs';
 import { createWebServer } from '../src/web.mjs';
 import { defaultSources, loadSourcesFile, sanitizeBoard } from '../src/web-sources.mjs';
 import {
@@ -1742,6 +1746,204 @@ test('sanitizeBoard and /api/board strip secret-bearing link and wait URLs while
   const secretUrlTextItem = boardRes.json.items.find(i => i.wait?.id === 'alice/q-secret-urltext');
   assert.equal(secretUrlTextItem.wait.href, null);
   assert.equal(secretUrlTextItem.wait.urlText, '');
+});
+
+test('review waits built from secret-bearing URLs redact ref/title/dependencies and block web approval while preserving safe URL reviews', async t => {
+  const secretReviewUrl = 'https://docs.example.com/spec?client_secret=dummy_review_secret_1';
+  const titledSecretReviewUrl = 'https://linear.app/acme/issue/TSK-711?token=dummy_review_secret_2';
+  const attachedSecretUrl = 'https://docs.example.com/notes?api_key=dummy_review_secret_3';
+  const userinfoReviewUrl = Object.assign(new URL('https://docs.example.com/private'), { username: 'alice', password: 'dummy_review_secret_4' }).href;
+  const safeNonAllowedReviewUrl = 'https://docs.example.com/public-spec?page=2';
+  const now = Date.parse('2026-12-28T09:00:00.000Z');
+
+  const waits = [
+    buildWait({
+      kind: 'review',
+      reference: secretReviewUrl,
+      instruction: '承認後に進める',
+      slug: 'shop-api',
+      terminal: 't1',
+      now: new Date(now),
+    }),
+    buildWait({
+      kind: 'review',
+      reference: titledSecretReviewUrl,
+      title: '仕様書レビュー',
+      instruction: '承認後に進める',
+      slug: 'shop-api',
+      terminal: 't1',
+      now: new Date(now + 1000),
+    }),
+    buildWait({
+      kind: 'review',
+      reference: '設計メモ確認',
+      url: attachedSecretUrl,
+      instruction: '承認後に進める',
+      slug: 'shop-api',
+      terminal: 't1',
+      now: new Date(now + 2000),
+    }),
+    buildWait({
+      kind: 'review',
+      reference: userinfoReviewUrl,
+      instruction: '承認後に進める',
+      slug: 'shop-api',
+      terminal: 't1',
+      now: new Date(now + 3000),
+    }),
+    buildWait({
+      kind: 'review',
+      reference: safeNonAllowedReviewUrl,
+      instruction: '承認後に進める',
+      slug: 'shop-api',
+      terminal: 't1',
+      now: new Date(now + 4000),
+    }),
+  ];
+
+  const built = buildBoard({
+    terminals: [{
+      address: 't1',
+      slug: 'shop-api',
+      managed: true,
+      role: 'lead',
+      parent: null,
+      created_ms: 1700000060000,
+      agent: 'claude',
+      status: 'idle',
+      labels: { 'tree.slug': 'shop-api', 'tree.role': 'lead' },
+    }],
+    waits,
+    approvals: [],
+    me: waits[0].owner,
+    now: now + 5000,
+  });
+
+  const rawJson = {
+    summary: built.summary,
+    errors: { waits: null, approvals: null, watcher: null },
+    limits: [],
+    lost: [],
+    items: built.items.map(({ key, tier, node, name, category, label, text, wait, held, since }) => ({
+      key,
+      tier,
+      address: node?.address ?? null,
+      name,
+      category,
+      label,
+      text,
+      wait: wait ? serializeWait(wait) : null,
+      title: node?.title ?? null,
+      links: node ? serializeLinks(node) : null,
+      held,
+      since: since ? new Date(since).toISOString() : null,
+    })),
+    dependencies: serializeDependencies(built.dependencies),
+    nodes: built.roots.map(serializeNode),
+  };
+
+  let replyCalls = 0;
+  const instance = await createWebServer({
+    port: 0,
+    allowReplies: true,
+    pollMs: 0,
+    fetcher: async () => rawJson,
+    replier: async () => {
+      replyCalls += 1;
+      return { state: 'sent', ok: true, delivered: true, recorded: true, automatic: false, outcome: 'approved', title: '承認した', lines: [] };
+    },
+  });
+  t.after(() => instance.close());
+
+  const client = await loginClient(instance);
+  const boardRes = await rawRequest(instance.port, { path: '/api/board', headers: client.getHeaders });
+  assert.equal(boardRes.status, 200);
+
+  for (const secret of [
+    'dummy_review_secret_1',
+    'dummy_review_secret_2',
+    'dummy_review_secret_3',
+    'dummy_review_secret_4',
+  ]) {
+    assert.equal(boardRes.text.includes(secret), false, `/api/board leaked review secret: ${secret}`);
+  }
+
+  const byId = id => boardRes.json.items.find(item => item.wait?.id === id);
+  const untitledSecret = byId(waits[0].wait_id);
+  const titledSecret = byId(waits[1].wait_id);
+  const attachedSecret = byId(waits[2].wait_id);
+  const userinfoSecret = byId(waits[3].wait_id);
+  const safeReview = byId(waits[4].wait_id);
+
+  assert.equal(untitledSecret.wait.targetRedacted, true);
+  assert.equal(untitledSecret.wait.ref, '');
+  assert.equal(untitledSecret.wait.href, null);
+  assert.equal(untitledSecret.wait.urlText, '');
+  assert.equal(untitledSecret.canReply, false);
+  assert.match(untitledSecret.replyBlockedReason, /秘密情報/);
+
+  assert.equal(titledSecret.wait.title, '仕様書レビュー');
+  assert.equal(titledSecret.wait.targetRedacted, true);
+  assert.equal(titledSecret.wait.ref, '');
+  assert.equal(titledSecret.wait.href, null);
+  assert.equal(titledSecret.wait.urlText, '');
+  assert.equal(titledSecret.canReply, false);
+
+  assert.equal(attachedSecret.wait.targetRedacted, true);
+  assert.equal(attachedSecret.wait.href, null);
+  assert.equal(attachedSecret.wait.urlText, '');
+  assert.equal(attachedSecret.canReply, false);
+
+  assert.equal(userinfoSecret.wait.targetRedacted, true);
+  assert.equal(userinfoSecret.wait.ref, '');
+  assert.equal(userinfoSecret.canReply, false);
+
+  for (const [index, blockedItem] of [untitledSecret, titledSecret, attachedSecret, userinfoSecret].entries()) {
+    const attempt = await rawRequest(instance.port, {
+      method: 'POST',
+      path: '/api/reply',
+      headers: client.postHeaders,
+      body: JSON.stringify({
+        sourceId: 'local',
+        waitId: blockedItem.wait.id,
+        waitKind: 'review',
+        address: blockedItem.address,
+        createdMs: blockedItem.createdMs,
+        snapshotVersion: blockedItem.snapshotVersion,
+        action: 'approved',
+        note: '',
+        idempotencyKey: `redacted-review-${index}`,
+      }),
+    });
+    assert.equal(attempt.status, 409);
+    assert.match(attempt.json.error, /対象不明な承認/);
+  }
+  assert.equal(replyCalls, 0);
+
+  assert.equal(safeReview.wait.targetRedacted, false);
+  assert.equal(safeReview.wait.href, null);
+  assert.equal(safeReview.wait.urlText, safeNonAllowedReviewUrl);
+  assert.equal(safeReview.wait.title, safeNonAllowedReviewUrl);
+  assert.equal(safeReview.canReply, true);
+
+  const safeApprove = await rawRequest(instance.port, {
+    method: 'POST',
+    path: '/api/reply',
+    headers: client.postHeaders,
+    body: JSON.stringify({
+      sourceId: 'local',
+      waitId: safeReview.wait.id,
+      waitKind: 'review',
+      address: safeReview.address,
+      createdMs: safeReview.createdMs,
+      snapshotVersion: safeReview.snapshotVersion,
+      action: 'approved',
+      note: '',
+      idempotencyKey: 'safe-review-1',
+    }),
+  });
+  assert.equal(safeApprove.status, 200);
+  assert.equal(replyCalls, 1);
 });
 
 test('hct CLI help and web argument validation work without touching real hct state', async () => {

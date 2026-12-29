@@ -18,6 +18,7 @@ const KILL_GRACE_MS = 500;
 const MAX_BUFFER = 4 * 1024 * 1024;
 const MAX_SOURCES = 20;
 const MAX_WAIT_TEXT = 4_100;
+const REDACTED_URL_TEXT = '秘密情報を含む URL（Web では非表示）';
 
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const cleanText = (value, max = 500) => (typeof value === 'string' ? clean(value).slice(0, max) : '');
@@ -40,6 +41,9 @@ function hasSecretValue(raw) {
     const decoded = decodePart(trimmed);
     if (hasSecretToken(trimmed) || hasSecretToken(decoded)) return true;
     if (URL.canParse(trimmed) && hasSecretUrl(new URL(trimmed))) return true;
+    for (const match of trimmed.matchAll(/https?:\/\/\S+/gi)) {
+      if (URL.canParse(match[0]) && hasSecretUrl(new URL(match[0]))) return true;
+    }
     for (const candidate of trimmed === decoded ? [trimmed] : [trimmed, decoded]) {
       for (const part of candidate.split(/[?&#;]/)) {
         const eq = part.indexOf('=');
@@ -94,11 +98,16 @@ function sanitizeWait(wait) {
   if (!isRecord(wait)) return null;
   const id = cleanText(wait.id, 160);
   if (!id) return null;
-  const ref = cleanTracked(wait.ref, MAX_WAIT_TEXT);
-  const question = cleanTracked(wait.question, MAX_WAIT_TEXT);
+  const rawRef = typeof wait.ref === 'string' ? wait.ref : '';
+  const rawTitle = typeof wait.title === 'string' ? wait.title : '';
   const rawUrl = typeof wait.url === 'string' ? wait.url : typeof wait.href === 'string' ? wait.href : '';
   const rawUrlText = typeof wait.url === 'string' ? wait.url : typeof wait.urlText === 'string' ? wait.urlText : '';
+  const secretRef = hasSecretValue(rawRef);
+  const secretTitle = hasSecretValue(rawTitle);
   const secretUrl = hasSecretValue(rawUrl) || hasSecretValue(rawUrlText);
+  const targetRedacted = Boolean(wait.targetRedacted || secretRef || secretTitle || (wait.kind === 'review' && secretUrl));
+  const ref = secretRef ? { text: '', truncated: false } : cleanTracked(rawRef, MAX_WAIT_TEXT);
+  const question = cleanTracked(wait.question, MAX_WAIT_TEXT);
   return {
     id,
     short: cleanText(wait.short, 80) || id.split('/').at(-1),
@@ -108,9 +117,10 @@ function sanitizeWait(wait) {
     tier: Number.isInteger(wait.tier) ? wait.tier : 3,
     label: cleanText(wait.label, 64),
     waiting: cleanText(wait.waiting, 64),
-    title: cleanText(wait.title, 500),
+    title: secretTitle ? REDACTED_URL_TEXT : cleanText(rawTitle, 500),
     ref: ref.text,
     refTruncated: Boolean(wait.refTruncated || ref.truncated),
+    targetRedacted,
     href: secretUrl ? null : trustedUrl(rawUrl),
     urlText: secretUrl ? '' : cleanText(rawUrlText, 300),
     subject: cleanText(wait.subject, 120),
@@ -143,7 +153,7 @@ function sanitizeNode(node, depth = 0) {
     parent: cleanOptional(node.parent, 64),
     created_ms: Number.isInteger(node.created_ms) ? node.created_ms : null,
     agent: cleanOptional(node.agent, 40),
-    title: cleanOptional(node.title, 200),
+    title: hasSecretValue(typeof node.title === 'string' ? node.title : '') ? REDACTED_URL_TEXT : cleanOptional(node.title, 200),
     title_source: cleanOptional(node.title_source, 32),
     status: cleanOptional(node.status, 32),
     reason: cleanText(node.reason, 120),
@@ -174,11 +184,12 @@ function sanitizeNode(node, depth = 0) {
 
 function sanitizeParty(party) {
   if (!isRecord(party)) return null;
+  const rawName = typeof party.name === 'string' ? party.name : '';
   return {
     type: cleanOptional(party.type, 32) ?? 'session',
     address: cleanOptional(party.address, 64),
     slug: cleanOptional(party.slug, 80),
-    name: cleanText(party.name, 160),
+    name: hasSecretValue(rawName) ? REDACTED_URL_TEXT : cleanText(rawName, 160),
     owner: cleanOptional(party.owner, 64),
     actor: cleanOptional(party.actor, 32),
     unverified: Boolean(party.unverified),
@@ -190,11 +201,12 @@ function sanitizeDependency(edge) {
   const from = sanitizeParty(edge.from);
   const to = sanitizeParty(edge.to);
   if (!from || !to) return null;
+  const rawResource = typeof edge.resource === 'string' ? edge.resource : '';
   return {
     from,
     to,
     via: cleanText(edge.via, 64),
-    resource: cleanOptional(edge.resource, 200),
+    resource: hasSecretValue(rawResource) ? REDACTED_URL_TEXT : cleanOptional(rawResource, 200),
     events: Array.isArray(edge.events) ? edge.events.map(ev => cleanText(ev, 80)).filter(Boolean) : [],
     wait: cleanOptional(edge.wait, 160),
     cycle: Boolean(edge.cycle),
@@ -206,6 +218,8 @@ function sanitizeItem(item) {
   const address = cleanOptional(item.address, 64);
   const wait = sanitizeWait(item.wait);
   if (!address && !wait) return null;
+  const rawText = typeof item.text === 'string' ? item.text : '';
+  const rawTitle = typeof item.title === 'string' ? item.title : '';
   return {
     key: cleanOptional(item.key, 200),
     tier: Number.isInteger(item.tier) && item.tier >= 0 && item.tier <= 5 ? item.tier : null,
@@ -213,9 +227,9 @@ function sanitizeItem(item) {
     name: cleanText(item.name, 120),
     category: cleanText(item.category, 64) || 'other',
     label: cleanText(item.label, 64),
-    text: cleanText(item.text, 500),
+    text: hasSecretValue(rawText) ? REDACTED_URL_TEXT : cleanText(rawText, 500),
     wait,
-    title: cleanOptional(item.title, 200),
+    title: hasSecretValue(rawTitle) ? REDACTED_URL_TEXT : cleanOptional(rawTitle, 200),
     links: sanitizeLinks(item.links),
     held: countOf(item.held),
     since: cleanOptional(item.since, 64),

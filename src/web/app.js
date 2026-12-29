@@ -836,6 +836,9 @@ function renderItemDetail(item) {
       wait?.refTruncated || wait?.questionTruncated
         ? el('div', { className: 'notice-box is-error', text: '本文が表示上限を超えたため末尾を省略しています。\n全文を確認できないため Web からは回答できません（hct view で全文を確認してください）。' })
         : null,
+      wait?.targetRedacted
+        ? el('div', { className: 'notice-box is-error', text: '確認対象に秘密情報を含み得る URL が含まれるため、Web 画面では対象 URL を非表示にしています。\n対象不明な承認を防ぐため Web からは回答できません（hct view で確認してください）。' })
+        : null,
       wait ? el('dl', { className: 'kv-list', style: 'margin-top: 10px;' }, [
         el('dt', { text: '待ち ID' }),
         el('dd', { className: 'mono', text: wait.short }),

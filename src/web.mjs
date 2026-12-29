@@ -191,6 +191,9 @@ function canReplyFor(sourceState, item, node, serverAllowReplies, isDemo, tier) 
   if (wait.refTruncated || wait.questionTruncated) {
     return { ok: false, reason: '確認内容や質問の全文が表示上限を超えているため、Web からは回答できません（hct view で全文を確認してください）' };
   }
+  if (wait.targetRedacted) {
+    return { ok: false, reason: '確認対象に秘密情報を含み得る URL が含まれるため Web では非表示にしており、対象不明な承認を防ぐため Web からは回答できません（hct view で確認してください）' };
+  }
   if (!isDemo && sourceState.source.kind !== 'local') {
     return { ok: false, reason: '遠隔コマンド取得先は安全性と宛先の一意性を保証できないため閲覧専用です' };
   }
@@ -569,6 +572,10 @@ export async function createWebServer({
     }
     if (wait.refTruncated || wait.questionTruncated) {
       sendJson(res, 409, { error: '確認内容や質問の全文が表示上限を超えているため、Web からは回答できません（hct view で全文を確認してください）' });
+      return;
+    }
+    if (wait.targetRedacted) {
+      sendJson(res, 409, { error: '確認対象に秘密情報を含み得る URL が含まれるため Web では非表示にしており、対象不明な承認を防ぐため Web からは回答できません（hct view で確認してください）' });
       return;
     }
     if (waitKind !== wait.kind) {
