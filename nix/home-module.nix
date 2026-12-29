@@ -110,6 +110,7 @@ in
         default = false;
         description = "Whether `hct run` without `--agent` starts the first installed agent of personalAgents in a personal repository.";
       };
+      trustAgySeatWorkspace = lib.mkEnableOption "passing the seat's normalized working directory in `trustedWorkspaces` via `--settings` for that session only when starting `agy` in a child seat";
       approvalLabels = lib.mkOption {
         type = lib.types.attrsOf (
           lib.types.submodule {

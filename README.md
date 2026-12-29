@@ -105,6 +105,7 @@ All settings are under `programs.hct.settings`.
 | `personalOwners` | `[ ]` | GitHub owners whose repositories are personal. All others count as company repositories. |
 | `personalAgents`, `companyAgents` | `[ "claude" "codex" "pi" ]` | Agents that may work in each kind of repository. `personalAgents` also accepts `"agy"`, Antigravity CLI. |
 | `autoSelectPersonalAgent` | `false` | In personal repositories, `hct run` without `--agent` starts the first agent of `personalAgents` that is installed |
+| `trustAgySeatWorkspace` | `false` | When `true`, passes only the seat's normalized working directory in `trustedWorkspaces` via `--settings` for that session only when starting `agy` in a child seat (`hct run`, `hct swap`, `hct up --restore`). Never modifies persistent settings, adds parent/`shared` folders, or overrides `permissions`. |
 | `approvalLabels` | `{ }` | herdr-core labels that mark a session as waiting for your approval |
 
 hct starts Antigravity CLI only if you add it. This example prefers it for new seats in your own repositories:
@@ -114,10 +115,12 @@ programs.hct.settings = {
   personalOwners = [ "alice" ];
   personalAgents = [ "agy" "codex" "claude" ];
   autoSelectPersonalAgent = true;
+  trustAgySeatWorkspace = true;
 };
 ```
 
 It works only in seats made with `hct run`, not as the coordinator, and always starts with a new conversation.
+`trustAgySeatWorkspace` is `false` by default. When enabled, `hct` passes `--settings '{"trustedWorkspaces":["<normalized-cwd>"]}'` only for `agy` child seats on launch, swap and restore, skipping the initial folder trust prompt for that session without writing to persistent settings or passing `permissions`.
 
 Other options of `programs.hct`:
 
@@ -209,7 +212,7 @@ hct wait ci acme/shop#12 --then "Fix it if it failed, or ask for a review" --res
 
 Read this before you install it. hct acts on your behalf:
 
-- **It starts agents.** `hct up`, `hct run`, `hct swap` and `hct up --restore` start Claude Code, Codex or pi in the folder you name, or Antigravity CLI if you allowed it. It passes no option that skips permission prompts. Claude Code and Antigravity CLI get only access to the seat's own `shared/` folder in addition. **Codex always runs with the `workspace-write` sandbox**, whatever your Codex configuration says: even if you set `read-only`, it may write in that folder and in `shared/`.
+- **It starts agents.** `hct up`, `hct run`, `hct swap` and `hct up --restore` start Claude Code, Codex or pi in the folder you name, or Antigravity CLI if you allowed it. It passes no option that skips permission prompts. Claude Code and Antigravity CLI get only access to the seat's own `shared/` folder in addition; when `trustAgySeatWorkspace` is enabled, Antigravity CLI child seats also receive only that seat's normalized working directory in `trustedWorkspaces` via session-only `--settings` (without changing persistent settings or overriding `permissions`). **Codex always runs with the `workspace-write` sandbox**, whatever your Codex configuration says: even if you set `read-only`, it may write in that folder and in `shared/`.
 - **It types into sessions.** Answers and messages that you confirm in `hct view` are typed into the session. For a wait registered with `--resume`, the timer types the registered instruction by itself, once.
 - **It can start an agent while you are away.** When a wait with `--resume` ends and its seat was lost in a reboot, the timer makes that seat again with the same conversation.
 - **It does not answer for you.** It never answers a permission prompt.

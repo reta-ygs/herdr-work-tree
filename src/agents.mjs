@@ -110,8 +110,11 @@ const CONTRACTS = {
   },
   agy: {
     alias: 'antigravity',
-    build: ({ model, prompt, shared, duty }) => [
-      '--no-server', '--add-dir', shared, ...(model ? ['--model', model] : []), '-i', `${duty}\n\n${prompt}`,
+    build: ({ model, prompt, shared, duty, trustWorkspace }) => [
+      '--no-server', '--add-dir', shared,
+      ...(trustWorkspace ? ['--settings', JSON.stringify({ trustedWorkspaces: [trustWorkspace] })] : []),
+      ...(model ? ['--model', model] : []),
+      '-i', `${duty}\n\n${prompt}`,
     ],
   },
 };
@@ -122,7 +125,7 @@ const contract = agent => AGENTS.includes(agent) ? CONTRACTS[agent] : null;
 export const choosesSession = agent => Boolean(contract(agent)?.assignsSession);
 export const detectsSession = agent => Boolean(contract(agent)?.detect);
 
-export function buildArguments({ agent, resume, session, model, prompt, shared, duty, picksAgent, generation = null }) {
+export function buildArguments({ agent, resume, session, model, prompt, shared, duty, picksAgent, generation = null, trustWorkspace = null }) {
   assertAgent(agent);
   assertModel(model);
   if (prompt !== null && !Object.hasOwn(PROMPTS, prompt)) throw new HctError('起動の指示の種類が正しくない');
@@ -135,6 +138,24 @@ export function buildArguments({ agent, resume, session, model, prompt, shared, 
   if (!detectsSession(agent) && (resume || session != null || !['brief', 'handoff'].includes(prompt) || duty !== 'seat')) {
     throw new HctError(`${agent} は子の席の新しい会話でのみ使える`);
   }
+  let trusted = null;
+  if (trustWorkspace !== null && trustWorkspace !== undefined) {
+    if (agent !== 'agy' || duty !== 'seat') throw new HctError('信頼する作業フォルダーは agy の子の席だけで使える');
+    if (typeof trustWorkspace !== 'string' || !path.isAbsolute(trustWorkspace) || trustWorkspace.includes('\0')) {
+      throw new HctError('信頼する作業フォルダーが正しくない');
+    }
+    const normalized = path.resolve(trustWorkspace);
+    const resolvedShared = path.resolve(shared);
+    if (
+      normalized === path.parse(normalized).root
+      || normalized === resolvedShared
+      || normalized.startsWith(`${resolvedShared}/`)
+      || resolvedShared.startsWith(`${normalized}/`)
+    ) {
+      throw new HctError('信頼する作業フォルダーが正しくない');
+    }
+    trusted = normalized;
+  }
   return CONTRACTS[agent].build({
     resume,
     session,
@@ -142,6 +163,7 @@ export function buildArguments({ agent, resume, session, model, prompt, shared, 
     prompt: prompt && PROMPTS[prompt](shared, generation).join(' '),
     shared,
     duty: dutyFor(duty, { picksAgent }),
+    trustWorkspace: trusted,
   });
 }
 

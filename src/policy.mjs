@@ -19,6 +19,7 @@ const DEFAULTS = {
   recordMemoryRefusals: false,
   autoCloseCompletedChildren: false,
   autoCloseIdleSeconds: 300,
+  trustAgySeatWorkspace: false,
   minAvailable: '4G',
 };
 const UNITS = { K: 2 ** 10, M: 2 ** 20, G: 2 ** 30, T: 2 ** 40 };
@@ -57,7 +58,7 @@ export function readConfig(env = process.env) {
     throw new HctError(`hct の設定の coordinatorName は英小文字・数字で始まり、英小文字・数字・ . _ - の 1〜32 文字にする: ${file}`);
   }
   const valid = ['personalOwners', 'companyAgents', 'personalAgents'].every(name => names(found[name]))
-    && ['autoSelectPersonalAgent', 'limitAgents', 'recordMemoryRefusals', 'autoCloseCompletedChildren'].every(name => typeof found[name] === 'boolean')
+    && ['autoSelectPersonalAgent', 'limitAgents', 'recordMemoryRefusals', 'autoCloseCompletedChildren', 'trustAgySeatWorkspace'].every(name => typeof found[name] === 'boolean')
     && ['memoryMax', 'memorySwapMax', 'minAvailable'].every(name => Number.isFinite(bytes(found[name])))
     && ['maxWorking', 'maxAgents', 'autoCloseIdleSeconds'].every(name => Number.isInteger(found[name]) && found[name] > 0)
     && (found.approvalLabels === undefined || (isRecord(found.approvalLabels) && Object.entries(found.approvalLabels).every(isApproval)));
