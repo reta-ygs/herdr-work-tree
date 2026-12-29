@@ -6,6 +6,13 @@ const PAGES = 20;
 const RUN_PAGES = 5;
 const LOW_BUDGET = 100;
 const PAGE_INFO = 'pageInfo { hasNextPage endCursor }';
+const BACK_PAGE_INFO = 'pageInfo { hasPreviousPage startCursor }';
+const ACTOR = 'author { __typename login }';
+const PR_STATE = 'state mergedAt closedAt mergeCommit { oid }';
+const ISSUE_COMMENTS = `${BACK_PAGE_INFO} nodes { databaseId url createdAt ${ACTOR} }`;
+const ALL_REVIEWS = `${BACK_PAGE_INFO} nodes { databaseId url state submittedAt createdAt body ${ACTOR} }`;
+const REVIEW_COMMENTS = `${BACK_PAGE_INFO} nodes { databaseId url createdAt state pullRequestReview { state submittedAt } ${ACTOR} }`;
+const REVIEW_THREADS = `${PAGE_INFO} nodes { id comments(last: 100) { ${REVIEW_COMMENTS} } }`;
 
 const CONTEXTS = `${PAGE_INFO} nodes {
   __typename
@@ -218,9 +225,138 @@ export function createGitHub({ run = runCommand, now = Date.now, deadline = Infi
     return failure('Actions の実行が多すぎる', { crowded: true });
   };
 
+  const oldestTime = (nodes, field) => {
+    const times = nodes.map(node => new Date(node?.[field] ?? NaN).getTime()).filter(Number.isFinite);
+    return times.length > 0 ? Math.min(...times) : Infinity;
+  };
+
+  const prComments = async (target, { since = NaN, registering = false } = {}) => {
+    const sinceSec = Number.isFinite(since) ? Math.floor(since / 1000) * 1000 : NaN;
+    const needsEarlier = (info, nodes, field) => !registering && Boolean(info?.hasPreviousPage)
+      && (!Number.isFinite(sinceSec) || !(oldestTime(nodes, field) < sinceSec));
+    const initial = await graphql({
+      query: `query($o: String!, $n: String!, $p: Int!) {
+        rateLimit { remaining resetAt }
+        r0: repository(owner: $o, name: $n) {
+          pullRequest(number: $p) {
+            ${PR_STATE}
+            comments(last: 100) { ${ISSUE_COMMENTS} }
+            reviews(last: 100) { ${ALL_REVIEWS} }
+            reviewThreads(first: 100) { ${REVIEW_THREADS} }
+          }
+        }
+      }`,
+      variables: { o: target.owner, n: target.name, p: target.pr },
+    });
+    if (initial.error) return { error: initial.error };
+    const found = initial.data.r0?.pullRequest;
+    if (initial.errors.length > 0 || !found || !Array.isArray(found.comments?.nodes) || !Array.isArray(found.reviews?.nodes) || !Array.isArray(found.reviewThreads?.nodes)) {
+      return failure('GitHub の応答を読み取れない');
+    }
+    const readPrState = pull => (typeof pull?.state === 'string'
+      ? { state: pull.state, mergedAt: pull.mergedAt ?? null, closedAt: pull.closedAt ?? null, mergeCommit: pull.mergeCommit ?? null }
+      : null);
+    let prState = readPrState(found);
+
+    const comments = [...found.comments.nodes];
+    let commentsPage = found.comments.pageInfo;
+    let commentsBatch = found.comments.nodes;
+    for (let page = 1; needsEarlier(commentsPage, commentsBatch, 'createdAt'); page += 1) {
+      if (page > PAGES) return failure('コメントが多すぎる');
+      const next = await graphql({
+        query: `query($o: String!, $n: String!, $p: Int!, $c: String!) {
+          rateLimit { remaining resetAt }
+          r0: repository(owner: $o, name: $n) {
+            pullRequest(number: $p) { ${PR_STATE} comments(last: 100, before: $c) { ${ISSUE_COMMENTS} } }
+          }
+        }`,
+        variables: { o: target.owner, n: target.name, p: target.pr, c: commentsPage.startCursor },
+      });
+      if (next.error) return { error: next.error };
+      const pull = next.data.r0?.pullRequest;
+      const part = pull?.comments;
+      if (next.errors.length > 0 || !Array.isArray(part?.nodes)) return failure('GitHub の応答を読み取れない');
+      prState = readPrState(pull) ?? prState;
+      comments.unshift(...part.nodes);
+      commentsBatch = part.nodes;
+      commentsPage = part.pageInfo;
+    }
+
+    const reviews = [...found.reviews.nodes];
+    let reviewsPage = found.reviews.pageInfo;
+    for (let page = 1; !registering && reviewsPage?.hasPreviousPage; page += 1) {
+      if (page > PAGES) return failure('コメントが多すぎる');
+      const next = await graphql({
+        query: `query($o: String!, $n: String!, $p: Int!, $c: String!) {
+          rateLimit { remaining resetAt }
+          r0: repository(owner: $o, name: $n) {
+            pullRequest(number: $p) { ${PR_STATE} reviews(last: 100, before: $c) { ${ALL_REVIEWS} } }
+          }
+        }`,
+        variables: { o: target.owner, n: target.name, p: target.pr, c: reviewsPage.startCursor },
+      });
+      if (next.error) return { error: next.error };
+      const pull = next.data.r0?.pullRequest;
+      const part = pull?.reviews;
+      if (next.errors.length > 0 || !Array.isArray(part?.nodes)) return failure('GitHub の応答を読み取れない');
+      prState = readPrState(pull) ?? prState;
+      reviews.unshift(...part.nodes);
+      reviewsPage = part.pageInfo;
+    }
+
+    const threads = [...found.reviewThreads.nodes];
+    let threadsPage = found.reviewThreads.pageInfo;
+    for (let page = 1; threadsPage?.hasNextPage; page += 1) {
+      if (page > PAGES) return failure('コメントが多すぎる');
+      const next = await graphql({
+        query: `query($o: String!, $n: String!, $p: Int!, $c: String!) {
+          rateLimit { remaining resetAt }
+          r0: repository(owner: $o, name: $n) {
+            pullRequest(number: $p) { ${PR_STATE} reviewThreads(first: 100, after: $c) { ${REVIEW_THREADS} } }
+          }
+        }`,
+        variables: { o: target.owner, n: target.name, p: target.pr, c: threadsPage.endCursor },
+      });
+      if (next.error) return { error: next.error };
+      const pull = next.data.r0?.pullRequest;
+      const part = pull?.reviewThreads;
+      if (next.errors.length > 0 || !Array.isArray(part?.nodes)) return failure('GitHub の応答を読み取れない');
+      prState = readPrState(pull) ?? prState;
+      threads.push(...part.nodes);
+      threadsPage = part.pageInfo;
+    }
+
+    const reviewComments = [];
+    for (const thread of threads) {
+      if (!Array.isArray(thread?.comments?.nodes)) return failure('GitHub の応答を読み取れない');
+      const items = [...thread.comments.nodes];
+      let pageInfo = thread.comments.pageInfo;
+      for (let page = 1; !registering && pageInfo?.hasPreviousPage; page += 1) {
+        if (page > PAGES) return failure('コメントが多すぎる');
+        if (!thread.id) return failure('GitHub の応答を読み取れない');
+        const next = await graphql({
+          query: `query($t: ID!, $c: String!) {
+            rateLimit { remaining resetAt }
+            r0: node(id: $t) { ... on PullRequestReviewThread { comments(last: 100, before: $c) { ${REVIEW_COMMENTS} } } }
+          }`,
+          variables: { t: thread.id, c: pageInfo.startCursor },
+        });
+        if (next.error) return { error: next.error };
+        const part = next.data.r0?.comments;
+        if (next.errors.length > 0 || !Array.isArray(part?.nodes)) return failure('GitHub の応答を読み取れない');
+        items.unshift(...part.nodes);
+        pageInfo = part.pageInfo;
+      }
+      reviewComments.push(...items);
+    }
+
+    return { value: { pr: prState, comments, reviews, reviewComments } };
+  };
+
   return {
     ask,
     complete,
+    prComments,
     run: ({ owner, name, run_id: id }) => rest(`repos/${owner}/${name}/actions/runs/${id}`),
     async runs(target, sha) {
       const whole = await listRuns(target, sha);

@@ -9,7 +9,7 @@ import { closeClosableChild } from './seat-close.mjs';
 import { HctError, notFound, usageError } from './errors.mjs';
 import { coreIsRunning, listTerminals, readAllSessions, readSessions, setLabels } from './hc.mjs';
 import { supportsLinks } from './hyperlinks.mjs';
-import { KINDS, dueOf, parseOptions, workTarget } from './kinds.mjs';
+import { KINDS, dueOf, normalizeWaitArgs, parseOptions, workTarget } from './kinds.mjs';
 import { plainText } from './layout.mjs';
 import { limitName, limitText } from './limits.mjs';
 import { KIND_NAMES, LINK_KINDS, editLinks, parseFilters, readLinks, serializeLinks } from './links.mjs';
@@ -117,6 +117,7 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
       --title は、何の作業かを一覧に表示する短い 1 行。--title "" で消す
       ないときは、PR の題名・プロジェクト名・待ちの題名・端末の題名・slug の順に使う
   hct wait <種類> <対象> --then "<再開時にすること>" [--slug <slug>] [--title <題名>] [--url <URL>] [--resume] [--again] [--merged]
+           [--comments[=<human|ci|bot|all>]] [--ci-actor <login>]...
       外部待ちを登録する。--then は必須
       GitHub の対象は登録前に確認し、すでに終わっていれば登録せずに結果を表示する
       --resume を付けると、終わったときに宛先のエージェントへ再開の指示を 1 度だけ送る
@@ -163,6 +164,10 @@ const HELP = `hct - 作業がどこで止まっているかを表示し、そこ
   review       あなたの確認。文章、PR、URL。答えだけがほしい質問は hct ask で登録する
   pr           PR のレビューとマージ。org/repo#番号 か URL
                承認・変更依頼・マージ・クローズのうち最初のもので終わる。--merged ならマージかクローズまで待つ
+               --comments（または --comments=human|ci|bot|all）で登録後の新着コメント（PR 会話・本文のあるレビュー・コード行コメントと旧スレッドへの返信）だけを待つ
+               --comments 単体は all（全員）。human は人間、ci は GitHub Actions と --ci-actor 指定、bot は CI 以外の Bot、all は全員（自分の投稿と編集だけ・空レビューは除外）
+               専用アカウントや外部 CI は --ci-actor <login> で CI 扱いにできる（human 側での誤発火も防ぐ）。標準の User アカウントによる自動投稿は自動では人間と区別できない
+               マージかクローズが先なら merged / closed で終わる。--merged と --comments は同時に使えない
   ci           CI。org/repo#番号、org/repo@コミットまたはブランチ、実行の URL
   release-pr   リリース PR のマージと、続く GitHub Actions。org/repo#番号 か URL
   release-tag  リリースタグの作成と、続く GitHub Actions。org/repo@タグ（末尾の * は前方一致）
@@ -452,8 +457,8 @@ async function answered(args) {
 async function wait(args) {
   const now = new Date();
   const { options, positionals: [kind, reference] } = parse(
-    args,
-    { then: string, slug: string, title: string, url: string, resume: flag, again: flag, merged: flag },
+    normalizeWaitArgs(args),
+    { then: string, slug: string, title: string, url: string, resume: flag, again: flag, merged: flag, comments: string, 'ci-actor': list },
     ['種類', '対象'],
   );
   if (options.again && kind !== 'work') throw usageError('--again は work の待ちだけに使える');
@@ -472,6 +477,8 @@ async function wait(args) {
     subject,
     resume: options.resume,
     merged: options.merged,
+    comments: options.comments,
+    ciActors: options['ci-actor'],
     now,
   });
   const work = kind === 'work' ? record.waiting_for.any[0].ref : null;
@@ -541,6 +548,7 @@ async function ok(args) {
     return;
   }
   process.stdout.write(`${changed ? '再開できる' : 'すでに再開できる'}: ${result.wait_id}（${clean(result.ext?.outcome)}）\n`);
+  if (result.ext?.outcome === 'commented' && result.ext?.note) process.stdout.write(`詳細: ${clean(result.ext.note)}\n`);
   if (result.ext?.reply) process.stdout.write(`利用者が hct view で入力した回答: ${quote(result.ext.note)}\n`);
   if (dueOf(result) !== null && result.ext?.note) process.stdout.write(`${clean(result.ext.note)}。先に現在の状況を確認する\n`);
   if (result.then?.instruction) process.stdout.write(`次にすること: ${clean(result.then.instruction)}\n`);

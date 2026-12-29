@@ -1,3 +1,5 @@
+import { clean } from './text.mjs';
+
 export const SETTLE_MS = 60_000;
 export const NO_RUN_MS = 10 * 60_000;
 
@@ -69,6 +71,110 @@ function reviewEndings(pr, baseline, counts) {
 }
 
 export const lastReview = pr => Math.max(0, ...(pr.reviews?.nodes ?? []).map(review => review.databaseId).filter(Number.isSafeInteger));
+
+const GITHUB_ACTIONS_BOT = 'github-actions';
+const HUMAN_ACTORS = new Set(['User', 'EnterpriseUserAccount']);
+const ACTOR_LABELS = { human: '人間', ci: 'CI', bot: 'Bot', unknown: '不明' };
+const COMMENT_SOURCES = { issue_comment: 'PR コメント', review: 'レビュー本文', review_comment: 'コードコメント' };
+const SAFE_GITHUB_URL = /^https:\/\/github\.com\/[^\s]+$/;
+
+const maxId = items => Math.max(0, ...(items ?? []).map(item => item?.databaseId).filter(Number.isSafeInteger));
+
+export const commentBaseline = data => ({
+  issue_comment_id: maxId(data?.comments),
+  review_id: maxId(data?.reviews),
+  review_comment_id: maxId(data?.reviewComments),
+});
+
+export function classifyCommentActor(author, ciActors = []) {
+  const login = typeof author?.login === 'string' ? author.login.trim() : '';
+  if (!author || !login || same(login, 'ghost')) return 'unknown';
+  const configured = new Set((ciActors ?? []).map(actor => actor.toLowerCase()));
+  if (author.__typename === 'Bot') {
+    const lower = login.toLowerCase();
+    return lower === GITHUB_ACTIONS_BOT || configured.has(lower) || configured.has(`${lower}[bot]`) ? 'ci' : 'bot';
+  }
+  if (HUMAN_ACTORS.has(author.__typename)) {
+    return configured.has(login.toLowerCase()) ? 'ci' : 'human';
+  }
+  return 'unknown';
+}
+
+const isSelfActor = (author, viewer) => HUMAN_ACTORS.has(author?.__typename) && same(author?.login, viewer);
+const matchesCommentFilter = (actorKind, filter) => (filter === 'all' ? true : actorKind === filter);
+const safeUrl = url => (typeof url === 'string' && SAFE_GITHUB_URL.test(url) && clean(url) === url ? url : undefined);
+const displayAuthor = author => {
+  const login = typeof author?.login === 'string' ? clean(author.login) : '';
+  if (!login || same(login, 'ghost')) return null;
+  return author.__typename === 'Bot' && !login.toLowerCase().endsWith('[bot]') ? `${login}[bot]` : login;
+};
+
+function commentNote({ actorKind, author, source, url }) {
+  const who = author ? `${ACTOR_LABELS[actorKind]}（${author}）` : ACTOR_LABELS[actorKind];
+  return [who + 'の' + COMMENT_SOURCES[source], url].filter(Boolean).join(' ');
+}
+
+export function judgePullRequestComments(pr, data, viewer, baseline = {}, comments = { from: 'all' }) {
+  if (typeof viewer !== 'string' || !viewer) return unreadable;
+  if (!data || !Array.isArray(data.comments) || !Array.isArray(data.reviews) || !Array.isArray(data.reviewComments)) return unreadable;
+  const from = comments?.from ?? 'all';
+  const ciActors = comments?.ci_actors ?? [];
+  const endings = [];
+  const collect = (items, { source, keyType, timeOf, baselineKey, accept = () => true }) => {
+    for (const item of items) {
+      if (!item || !Number.isSafeInteger(item.databaseId) || !accept(item)) continue;
+      if (isSelfActor(item.author, viewer)) continue;
+      const actorKind = classifyCommentActor(item.author, ciActors);
+      if (!matchesCommentFilter(actorKind, from)) continue;
+      const time = millis(timeOf(item));
+      if (!Number.isFinite(time)) continue;
+      const url = safeUrl(item.url);
+      const author = displayAuthor(item.author);
+      endings.push({
+        outcome: 'commented',
+        time,
+        level: false,
+        tie: Number.isSafeInteger(baseline[baselineKey]) && item.databaseId > baseline[baselineKey],
+        key: ['comment', keyType, item.databaseId],
+        note: commentNote({ actorKind, author, source, url }),
+        payload: {
+          ...(url ? { url } : {}),
+          comment_kind: source,
+          actor_kind: actorKind,
+          ...(author ? { author } : {}),
+          filter: from,
+        },
+      });
+    }
+  };
+  collect(data.comments, {
+    source: 'issue_comment',
+    keyType: 'issue',
+    timeOf: item => item.createdAt,
+    baselineKey: 'issue_comment_id',
+  });
+  collect(data.reviews, {
+    source: 'review',
+    keyType: 'review',
+    timeOf: item => item.submittedAt,
+    baselineKey: 'review_id',
+    accept: item => item.state !== 'PENDING' && typeof item.body === 'string' && item.body.trim().length > 0,
+  });
+  collect(data.reviewComments, {
+    source: 'review_comment',
+    keyType: 'review_comment',
+    timeOf: item => {
+      const created = millis(item.createdAt);
+      const submitted = millis(item.pullRequestReview?.submittedAt);
+      return Number.isFinite(submitted) && (!Number.isFinite(created) || submitted > created) ? submitted : created;
+    },
+    baselineKey: 'review_comment_id',
+    accept: item => item.state !== 'PENDING' && item.pullRequestReview?.state !== 'PENDING',
+  });
+  const end = closing(pr, baseline);
+  if (end) endings.push(end);
+  return { endings, notice: '' };
+}
 
 export function judgePullRequest(pr, viewer, baseline = {}) {
   const end = closing(pr, baseline);

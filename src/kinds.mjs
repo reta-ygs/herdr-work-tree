@@ -185,6 +185,83 @@ const releaseOutcomes = {
   cancelled: 'release.cancelled',
 };
 
+export const COMMENT_FILTERS = {
+  all: '全員',
+  human: '人間',
+  ci: 'CI',
+  bot: 'Bot',
+};
+
+const CI_ACTOR = /^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+const WAIT_VALUE_OPTIONS = new Set(['--then', '--slug', '--title', '--url', '--ci-actor']);
+
+export function normalizeWaitArgs(args) {
+  const result = [];
+  let commentsCount = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--') {
+      result.push(...args.slice(index));
+      break;
+    }
+    if (WAIT_VALUE_OPTIONS.has(arg)) {
+      result.push(arg);
+      if (index + 1 < args.length) {
+        result.push(args[index + 1]);
+        index += 1;
+      }
+      continue;
+    }
+    if (arg === '--comments' || arg.startsWith('--comments=')) {
+      commentsCount += 1;
+      if (commentsCount > 1) throw usageError('--comments は 1 回だけ指定する');
+    }
+    if (arg === '--comments') {
+      const next = args[index + 1];
+      if (next !== undefined && Object.hasOwn(COMMENT_FILTERS, next.toLowerCase())) {
+        result.push(`--comments=${next}`);
+        index += 1;
+      } else result.push('--comments=all');
+      continue;
+    }
+    result.push(arg);
+  }
+  return result;
+}
+
+export function parseComments(value) {
+  if (value === undefined || value === null) return null;
+  const text = clean(value).toLowerCase();
+  if (!Object.hasOwn(COMMENT_FILTERS, text)) {
+    throw usageError(`--comments は ${Object.keys(COMMENT_FILTERS).join(' / ')} のどれか: ${clean(value)}`);
+  }
+  return text;
+}
+
+export function parseCiActors(given = []) {
+  const normalized = given.map(value => {
+    const text = clean(value);
+    if (!CI_ACTOR.test(text)) throw usageError(`--ci-actor は GitHub のユーザー名か App 名（例: acme-ci、codecov[bot]）で指定する: ${text}`);
+    return text.toLowerCase();
+  });
+  return [...new Set(normalized)].sort();
+}
+
+export function commentConfig(wait) {
+  const raw = wait?.ext?.github?.comments;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (typeof raw.from !== 'string' || !Object.hasOwn(COMMENT_FILTERS, raw.from)) return null;
+  if (raw.ci_actors !== undefined && (!Array.isArray(raw.ci_actors) || !raw.ci_actors.every(actor => typeof actor === 'string' && CI_ACTOR.test(actor)))) return null;
+  const ciActors = raw.ci_actors ? [...new Set(raw.ci_actors.map(actor => actor.toLowerCase()))].sort() : [];
+  return { from: raw.from, ...(ciActors.length > 0 ? { ci_actors: ciActors } : {}) };
+}
+
+export function commentSummary(comments) {
+  if (!comments) return '';
+  const base = COMMENT_FILTERS[comments.from] ?? comments.from;
+  return comments.ci_actors?.length > 0 ? `${base}（CI 指定: ${comments.ci_actors.join(', ')}）` : base;
+}
+
 export const KINDS = {
   work: {
     label: '作業',
@@ -219,6 +296,7 @@ export const KINDS = {
     outcomes: {
       approved: 'pr.approved',
       changes: 'pr.changes_requested',
+      commented: 'pr.commented',
       merged: 'pr.merged',
       closed: 'pr.closed',
     },
@@ -302,7 +380,14 @@ export function githubTarget(wait) {
   if (!kind || wait.recurring === true || !owner || ['.', '..'].includes(name)) return null;
   if (!endingsOf(wait)?.every(({ leaf }) => leaf.match === undefined || leaf.match === null)) return null;
   const base = { kind, owner, name };
-  if (['pr', 'review', 'release-pr'].includes(kind)) return isNumber(github.pr) ? { ...base, part: 'pr', pr: github.pr } : null;
+  if (['pr', 'review', 'release-pr'].includes(kind)) {
+    if (!isNumber(github.pr)) return null;
+    if (kind === 'pr' && github.comments !== undefined) {
+      const comments = commentConfig(wait);
+      return comments ? { ...base, part: 'pr', pr: github.pr, comments } : null;
+    }
+    return { ...base, part: 'pr', pr: github.pr };
+  }
   if (kind === 'release-tag') {
     return isText(github.tag) ? { ...base, part: github.tag.endsWith('*') ? 'tags' : 'tag', tag: github.tag } : null;
   }
@@ -313,19 +398,35 @@ export function githubTarget(wait) {
   return isText(github.branch) ? { ...base, part: 'branch', branch: github.branch } : null;
 }
 
+const DEFAULT_PR_OUTCOMES = ['approved', 'changes', 'merged', 'closed'];
 const MERGE_OUTCOMES = ['merged', 'closed'];
+const COMMENT_OUTCOMES = ['commented', 'merged', 'closed'];
 
-export function expand(kind, reference, { merged = false, now = Date.now() } = {}) {
+export function expand(kind, reference, { merged = false, comments = null, ciActors = [], now = Date.now() } = {}) {
   const definition = Object.hasOwn(KINDS, kind) ? KINDS[kind] : null;
   if (!definition) throw usageError(`待ちの種類が不正: ${kind}（${Object.keys(KINDS).join(' / ')}）`);
   if (merged && kind !== 'pr') throw usageError('--merged は pr の待ちだけに使える');
+  if (comments !== null && comments !== undefined && kind !== 'pr') throw usageError('--comments は pr の待ちだけに使える');
+  if (merged && comments !== null && comments !== undefined) throw usageError('--merged と --comments は同時に使えない');
+  if (ciActors.length > 0 && (kind !== 'pr' || comments === null || comments === undefined)) {
+    throw usageError('--ci-actor は pr の --comments 待ちだけに使える');
+  }
+  const commentFilter = parseComments(comments);
+  const actors = parseCiActors(ciActors);
   const text = clean(reference);
   if (!text) throw usageError('待つ対象を指定する');
   const target = definition.parse(text, now);
+  const allowed = kind !== 'pr' ? null : commentFilter ? COMMENT_OUTCOMES : merged ? MERGE_OUTCOMES : DEFAULT_PR_OUTCOMES;
   return {
     ...target,
+    ...(commentFilter ? {
+      github: {
+        ...target.github,
+        comments: { from: commentFilter, ...(actors.length > 0 ? { ci_actors: actors } : {}) },
+      },
+    } : {}),
     waitingFor: {
-      any: Object.entries(definition.outcomes).filter(([outcome]) => !merged || MERGE_OUTCOMES.includes(outcome)).map(([, event]) => ({
+      any: Object.entries(definition.outcomes).filter(([outcome]) => !allowed || allowed.includes(outcome)).map(([, event]) => ({
         event,
         ref: target.ref,
         actor: definition.actor,
