@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { agentName, resumeCommand, sessionOf, swapCommand } from './agents.mjs';
-import { inspectFileReport } from './file-report.mjs';
+import { inspectFileReport, isEligibleSeat } from './file-report.mjs';
 import { readSession, setLabels } from './hc.mjs';
 import { assess, findTranscript, outcomeOf, summarizeLimits } from './limits.mjs';
 import { appendHistory, archiveNode, conversationOf, isBusy, isLive, keptLabels, listRecords, newRecord, ownerOf, placeOf, readRecord, readSeat, recordLabels, reportOf, resultState, samePlace, storedLinkUrls, withNode, writeRecord } from './nodes.mjs';
@@ -28,14 +28,59 @@ function folderOf(terminal) {
   }
 }
 
-function nextObserved(record, terminal) {
-  if (!record.generation || !['idle', 'done'].includes(terminal.status?.state)) return record.observed;
-  if (!Number.isInteger(terminal.turn) || terminal.turn <= 0 || !Number.isFinite(terminal.status_ms) || !Number.isFinite(terminal.created_ms)) {
+function nextPriorActive(previous, targetTurn) {
+  const fromActive = Number.isInteger(previous.activeTurn) && previous.activeTurn < targetTurn && Number.isFinite(previous.activeSince)
+    ? { turn: previous.activeTurn, at: previous.activeSince }
+    : null;
+  const fromPrior = Number.isInteger(previous.priorActiveTurn) && previous.priorActiveTurn < targetTurn && Number.isFinite(previous.priorActiveAt)
+    ? { turn: previous.priorActiveTurn, at: previous.priorActiveAt }
+    : null;
+  if (!fromActive) return fromPrior;
+  if (!fromPrior) return fromActive;
+  return fromActive.at >= fromPrior.at ? fromActive : fromPrior;
+}
+
+export function nextObserved(record, terminal) {
+  const state = terminal.status?.state;
+  if (!record.generation || !Number.isInteger(terminal.turn) || !Number.isFinite(terminal.status_ms) || !Number.isFinite(terminal.created_ms)) {
     return record.observed;
   }
   const previous = record.observed;
   const sameTerminal = previous && previous.address === terminal.address && previous.created_ms === terminal.created_ms && previous.generation === record.generation;
+  if (['working', 'blocked'].includes(state)) {
+    const baseTurn = record.turn ?? 0;
+    if (terminal.turn < baseTurn) return record.observed;
+    const activeTurn = terminal.turn + 1;
+    if (sameTerminal) {
+      if (activeTurn <= previous.turn || (Number.isInteger(previous.activeTurn) && activeTurn < previous.activeTurn)) return previous;
+      if (previous.activeTurn === activeTurn) {
+        const activeSince = Number.isFinite(previous.activeSince) ? Math.min(previous.activeSince, terminal.status_ms) : terminal.status_ms;
+        return activeSince === previous.activeSince ? previous : { ...previous, activeSince };
+      }
+      const prior = nextPriorActive(previous, activeTurn);
+      return {
+        ...previous,
+        activeTurn,
+        activeSince: terminal.status_ms,
+        ...(prior ? { priorActiveTurn: prior.turn, priorActiveAt: prior.at } : {}),
+      };
+    }
+    return {
+      address: terminal.address,
+      created_ms: terminal.created_ms,
+      generation: record.generation,
+      turn: baseTurn,
+      endedAt: record.requested_ms ?? null,
+      previousTurn: null,
+      previousEndedAt: null,
+      activeTurn,
+      activeSince: terminal.status_ms,
+    };
+  }
+  if (!['idle', 'done'].includes(state) || terminal.turn <= 0) return record.observed;
   if (sameTerminal && terminal.turn <= previous.turn) return previous;
+  const startedAt = sameTerminal && previous.activeTurn === terminal.turn && Number.isFinite(previous.activeSince) ? previous.activeSince : undefined;
+  const prior = sameTerminal ? nextPriorActive(previous, terminal.turn) : null;
   return {
     address: terminal.address,
     created_ms: terminal.created_ms,
@@ -44,6 +89,8 @@ function nextObserved(record, terminal) {
     endedAt: terminal.status_ms,
     previousTurn: sameTerminal ? previous.turn : (record.turn ?? 0),
     previousEndedAt: sameTerminal ? previous.endedAt : (record.requested_ms ?? null),
+    ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(prior ? { priorActiveTurn: prior.turn, priorActiveAt: prior.at } : {}),
   };
 }
 
@@ -215,46 +262,61 @@ export function parentsFirst(lost) {
   return [...lost].sort((a, b) => depth(a) - depth(b) || a.slug.localeCompare(b.slug));
 }
 
-export function describeNodes(all, now = Date.now()) {
+export function describeNodes(all, now = Date.now(), { seatOf = readSeat, conversationFor = conversationOf } = {}) {
   const nodes = new Map();
   const outcomes = [];
+  const markerCandidates = [];
   const records = listRecords();
   const lost = describeLost(all, records);
   for (const { slug, record, error } of records) {
     if (error || record.phase === 'closed') continue;
-    const terminal = terminalOf(settle(record, all), all);
+    const settled = settle(record, all);
+    const terminal = terminalOf(settled, all);
     if (!terminal) continue;
-    const seat = record.kind === 'seat' ? readSeat(slug) : null;
-    const { id: result, problem } = resultState(slug, record);
-    const marker = record.kind === 'seat' && record.generation ? inspectFileReport(slug, record) : null;
+    const seat = settled.kind === 'seat' ? seatOf(slug) : null;
+    const { id: result, problem } = resultState(slug, settled);
     nodes.set(terminal.address, {
       slug,
-      kind: record.kind,
-      agent: record.agent ?? null,
-      model: record.model ?? null,
-      session: record.sessions[record.agent] ?? null,
-      phase: record.phase,
-      previous: record.kind === 'seat' ? record.previous : [],
-      resumable: Boolean(findTranscript(record.agent, record.sessions[record.agent])),
-      swapping: record.swap ? swapCommand(slug, record.swap) : null,
-      empty: record.kind === 'seat' && seat?.phase === 'empty',
+      kind: settled.kind,
+      agent: settled.agent ?? null,
+      model: settled.model ?? null,
+      session: settled.sessions[settled.agent] ?? null,
+      phase: settled.phase,
+      previous: settled.kind === 'seat' ? settled.previous : [],
+      resumable: Boolean(findTranscript(settled.agent, settled.sessions[settled.agent])),
+      swapping: settled.swap ? swapCommand(slug, settled.swap) : null,
+      empty: settled.kind === 'seat' && seat?.phase === 'empty',
       exit: seat?.exit ?? null,
       signal: seat?.signal ?? null,
       unread: result !== null,
       result,
       problem,
-      markerProblem: marker?.state === 'invalid' ? marker.reason : null,
-      reported: result === null ? reportOf(slug, record) : null,
+      markerProblem: null,
+      markerUnconfirmed: null,
+      reported: result === null ? reportOf(slug, settled) : null,
       limit: null,
     });
-    for (const [agent, session] of Object.entries(record.sessions)) {
+    if (settled.kind === 'seat' && settled.generation) {
+      markerCandidates.push({ slug, settled, terminal, seat });
+    }
+    for (const [agent, session] of Object.entries(settled.sessions)) {
       const outcome = outcomeOf(agent, session);
-      if (outcome) outcomes.push({ ...outcome, agent, address: agent === record.agent ? terminal.address : null });
+      if (outcome) outcomes.push({ ...outcome, agent, address: agent === settled.agent ? terminal.address : null });
     }
   }
   const limits = assess(outcomes, now);
   for (const limit of limits) {
     if (limit?.address) nodes.get(limit.address).limit = limit;
+  }
+  for (const { slug, settled, terminal, seat } of markerCandidates) {
+    const node = nodes.get(terminal.address);
+    const conversation = seat?.alive ? conversationFor(settled) : null;
+    const canCheck = isEligibleSeat(settled, terminal, { core: all.core, seat, limit: node.limit, conversation });
+    const marker = inspectFileReport(slug, settled, canCheck ? terminal : null);
+    node.markerProblem = marker.state === 'invalid' ? marker.reason : null;
+    node.markerUnconfirmed = marker.state === 'unconfirmed'
+      ? { status: marker.status, reason: marker.reason, markerTime: marker.markerTime }
+      : null;
   }
   return {
     nodes,

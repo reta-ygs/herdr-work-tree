@@ -4,10 +4,11 @@ import path from 'node:path';
 import { buildBoard } from './board.mjs';
 import { judgeNow, known, markOf } from './closing.mjs';
 import { HctError, notFound, usageError } from './errors.mjs';
+import { isUnconfirmedRecovered } from './file-report.mjs';
 import { follow, listTerminals, readAllSessions, readSession } from './hc.mjs';
 import { limitName, limitText } from './limits.mjs';
 import { linkFacts } from './lookup.mjs';
-import { createNode, listRecords, readRecord, readText, sharedFile, stateDirectory, unreadResult, withNode, writeRecord, writeShared } from './nodes.mjs';
+import { createNode, listRecords, readRecord, readText, sharedDirectory, sharedFile, stateDirectory, unreadResult, withNode, writeRecord, writeShared } from './nodes.mjs';
 import { describeNodes } from './observe.mjs';
 import { foregroundPrograms, runsAgent } from './resume.mjs';
 import { howToFixResult } from './seats.mjs';
@@ -205,5 +206,67 @@ export async function why(slug) {
   const flatten = nodes => nodes.flatMap(node => [node, ...flatten(node.children)]);
   const node = terminal ? flatten(board.roots).find(entry => entry.address === terminal.address) : null;
   if (node) await judgeNow(board, known({ waits, reports, terminals, seats: seen }), node);
-  return { slug, node, lost: lost ?? null, seat: terminal ? seen.nodes.get(terminal.address) ?? null : null, waitsKnown: waits !== null };
+  return { slug, node, lost: lost ?? null, seat: terminal ? seen.nodes.get(terminal.address) ?? null : null, waitsKnown: waits !== null, reports };
+}
+
+function closingLines({ isCandidate, reason, remaining, unconfirmed }) {
+  if (isCandidate) return [`  閉じてよい理由: ${reason}`];
+  const textOf = list => list.map(({ text }) => text).join('、');
+  return [
+    ...(remaining.length > 0 ? [`  閉じる前に残っているもの: ${textOf(remaining)}`] : []),
+    ...(unconfirmed.length > 0 ? [`  閉じる前に確認できないもの: ${textOf(unconfirmed)}`] : []),
+  ];
+}
+
+export function whyLines({ slug, node, lost, seat, waitsKnown, reports = null }) {
+  if (lost?.starting) return [`${slug}: 起動中。ほかの hct が席を起動している`];
+  if (lost) {
+    return [
+      lost.phase === 'released'
+        ? `${slug}: 完了後に解放済み（会話履歴と引き継ぎを保持）`
+        : lost.phase === 'releasing'
+          ? `${slug}: 解放の途中で中断した（会話履歴と引き継ぎを保持）`
+          : `${slug}: 動いていない（${lost.reason ?? lost.error}）`,
+      ...(lost.phase === 'closing' ? [`閉じる途中。続き: ${lost.command}`] : [
+        ...(lost.command ? [`${['released', 'releasing'].includes(lost.phase) ? '復元' : '再開'}: ${lost.command}`] : []),
+        `不要なら: hct close ${slug}`,
+      ]),
+    ];
+  }
+  const { limit } = seat ?? {};
+  const isSeat = seat?.kind === 'seat';
+  const isStopped = node.status !== 'working' && !node.starting;
+  const lines = [
+    `${slug}: ${node.reason}`,
+    `  端末: ${node.address}（作成 ${node.created ?? '不明'}、親 ${node.parent?.slug ?? 'なし'}、${isSeat ? '席' : '席ではない'}）`,
+    `  エージェント: ${node.agent || '不明'}（${node.status ?? '報告なし'}）`,
+  ];
+  if (node.message) lines.push(`  表示: ${node.message}`);
+  if (seat?.empty) lines.push(`  席: エージェントなし${seat.signal ? `（シグナル ${seat.signal}）` : seat.exit === null ? '' : `（終了コード ${seat.exit}）`}`);
+  if (seat?.phase === 'releasing') lines.push('  解放の途中で中断した（空の席が残っている）');
+  if (seat?.swapping) lines.push(`  差し替えの途中。続き: ${seat.swapping}`);
+  if (seat?.session) lines.push(`  会話: ${seat.session}`);
+  if (limit) lines.push(`  上限: ${clean(limitName(limit))} ${limit.lifted ? `解除済み（${limit.evidence === 'reset' ? '解除時刻を過ぎた' : 'ほかの会話で使えている'}）` : limitText(limit)}`);
+  if (node.closing) lines.push(...closingLines(node.closing));
+  for (const wait of node.waits) lines.push(`  待ち: ${wait.waiting} ${wait.title} [${wait.short}]`);
+  if (!waitsKnown) lines.push('  待ち: 取得できない');
+  if (seat?.problem) lines.push(`  結果: 使えない。${seat.problem}。${howToFixResult(slug)}`);
+  else if (seat?.unread) lines.push(`  結果: hct result ${slug}`);
+  if (seat?.markerProblem) lines.push(`  報告マーカー: 使えない（${seat.markerProblem}）`);
+  else if (seat?.markerUnconfirmed && !isUnconfirmedRecovered(reports, slug, { address: node.address, created_ms: node.created, turn: node.turn }, seat.markerUnconfirmed)) {
+    const recover = seat.markerUnconfirmed.status === 'done'
+      ? `hct result ${slug} で内容を確認し、完了なら hct done ${slug}`
+      : `hct result ${slug} で内容を確認し、必要なら hct report <ファイル> --slug ${slug}`;
+    lines.push(`  報告マーカー: 未確認（${seat.markerUnconfirmed.reason}。${recover}）`);
+  }
+  if (!isSeat) return [...lines, ...(limit && !limit.lifted ? ['席ではないため hct swap は使えない。解除を待つか、引き継ぎを書かせてから席を作る'] : [])];
+  if (!isStopped || seat.swapping) return lines;
+  lines.push(`  引き継ぎ: ${sharedDirectory(slug)}/handoff.md`);
+  const end = `、または打ち切って閉じる hct close ${slug} --force`;
+  if (limit && !limit.lifted && limit.scope === 'model') lines.push(`次の操作: hct swap ${slug} ${seat.agent} --resume --model <別のモデル>、解除を待つ、hct swap ${slug} <別のエージェント>${end}`);
+  else if (limit && !limit.lifted) lines.push(`次の操作: 解除を待つ、hct swap ${slug} <別のエージェント>${end}`);
+  else if (limit || seat.empty) lines.push(`次の操作: hct swap ${slug} ${seat.agent}${seat.resumable ? ' --resume で会話を続ける' : ' で新しい会話を始める'}、または hct close ${slug}${seat.empty ? '' : ' --force'}`);
+  else if (node.status === 'error') lines.push(`次の操作: 画面を開いて確認する、hct swap ${slug} <エージェント>${end}`);
+  else if (node.status === 'blocked') lines.push(`次の操作: 画面を開いて答える${end}`);
+  return lines;
 }

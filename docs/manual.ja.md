@@ -810,7 +810,8 @@ hct memory-refusals --weeks 4 --json
   `generation` は起動時の指示と `hct role` に表示され、差し替えや新規会話での作り直しごとに新しくなる。
   `report.json` には `version`・`status`・`generation` 以外の項目を書けず、任意のパス・送信文・コマンド・宛先・ほかの席や Issue の完了は指定できない。
   ホスト側の `hct check`（定期確認または手動実行）が、その席が待機中または完了で、作業中・承認待ち・エラー・利用上限・会話変更・下書き（`result.md` が `report.json` より新しい）・過去ターンや前世代の報告でないことを確認してから受理する。
-  現在のターンで書かれたことを確認できない場合は未完了として扱い、受理しない。
+  現在のターンで書かれたことを確認できない場合は受理せず、`hct check` と `hct why <slug>` に未確認として表示する。
+  未確認のまま残ったときは、`hct result <slug>` で内容を確かめたうえで、完了なら `hct done <slug>`、結果の記録なら `hct report <ファイル> --slug <slug>` で明示的に記録する。
   `"status":"report"` は途中報告として扱い、完了扱いにはしない。
   親は `hct ls`・`hct next`・`hct view`・`hct result <slug>` で結果を受け取る。
   `"status":"done"` のときだけ、自分の slug（`work:<slug>`）の作業完了を記録する。

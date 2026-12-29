@@ -306,3 +306,77 @@ export async function check({ scheduled = false, run, now = Date.now, send = del
   if (released.length > 0) report.released = released;
   return report;
 }
+
+const RESUMES = { sent: '指示を送った', pending: '指示は未送信', unknown: '指示が届いたか不明' };
+
+function deliveryCategory(reason) {
+  switch (reason) {
+    case 'hc が動いていない': return 'hc が動いていない';
+    case 'hc に接続できない': return 'hc 接続失敗';
+    case '送信用の hc を起動できない': return 'hc 起動失敗';
+    case '送信を待つ時間が足りない': return '送信前の時間不足';
+    case '同じ宛先の順番待ち': return '順番待ち';
+    case 'hc の送信応答が時間切れ': return '応答時間切れ';
+    case '送信中に hc との接続が切れた': return '送信中の切断';
+    case 'hc の送信応答を読み取れない': return '応答形式不明';
+    case 'hc が送信エラーを返した': return '送信エラー';
+    default: return '宛先の確認・席の復元など';
+  }
+}
+
+export function formatCheckOutput(report, { scheduled = false } = {}) {
+  const sent = report.resumed.filter(({ state }) => state === 'sent').length;
+  const released = report.released ?? [];
+  const reports = report.reports ?? [];
+  const reportOnly = reports.filter(({ status }) => status === 'report').length;
+  const reportDone = reports.filter(({ done }) => done === 'done').length;
+  const reportPending = reports.filter(({ status, done }) => status === 'invalid' || status === 'unconfirmed' || done === 'pending').length;
+  const counts = [
+    `確認 ${report.checked}件`,
+    `終了 ${report.triggered.length}件`,
+    `確認できない ${report.unresolved.length}件`,
+    `再開の指示 ${sent}件`,
+    ...(report.restored.length > 0 ? [`席の作り直し ${report.restored.length}件`] : []),
+    ...(released.length > 0 ? [`解放 ${released.length}件`] : []),
+    ...(reportOnly > 0 ? [`結果の報告 ${reportOnly}件`] : []),
+    ...(reportDone > 0 ? [`作業完了 ${reportDone}件`] : []),
+    ...(reportPending > 0 ? [`結果処理の保留 ${reportPending}件`] : []),
+  ].join(' ・ ');
+  if (scheduled) {
+    if (report.triggered.length + report.unresolved.length + report.resumed.length + report.restored.length + released.length + reports.length === 0 && !report.error) {
+      return '';
+    }
+    const failures = new Map();
+    for (const { state, reason } of report.resumed) {
+      if (state === 'sent') continue;
+      const label = `${RESUMES[state]}（${deliveryCategory(reason)}）`;
+      failures.set(label, (failures.get(label) ?? 0) + 1);
+    }
+    const details = Array.from(failures, ([label, count]) => `${label} ${count}件`);
+    return `${[counts, ...details, report.error && 'GitHub の確認に失敗'].filter(Boolean).join(' ・ ')}\n`;
+  }
+  const reportLines = reports.flatMap(({ slug, status, markerStatus, done, reason, doneReason }) => {
+    if (status === 'invalid') return [`  報告マーカーを使えない: ${clean(slug)}（${clean(reason)}）`];
+    if (status === 'unconfirmed') {
+      const recover = markerStatus === 'done'
+        ? `hct result ${clean(slug)} で確認し、完了なら hct done ${clean(slug)}`
+        : `hct result ${clean(slug)} で確認し、必要なら hct report <ファイル> --slug ${clean(slug)} で記録`;
+      return [`  報告マーカーを確認できない: ${clean(slug)}（${clean(reason)}。${recover}）`];
+    }
+    if (status === 'report') return [`  結果報告を確認した: ${clean(slug)}`];
+    if (done === 'done') return [`  作業完了を記録した: ${clean(slug)}`];
+    if (done === 'pending') return [`  作業完了は未記録: ${clean(slug)}${doneReason ? `（${clean(doneReason)}）` : ''}`];
+    return [];
+  });
+  return [
+    counts,
+    ...(report.error ? [`GitHub を確認できない: ${report.error}`] : []),
+    ...report.triggered.map(({ id, outcome, note }) => `  再開できる: ${clean(id)}（${note ?? outcome}）`),
+    ...report.unresolved.map(({ id, reason }) => `  確認できない: ${clean(id)}（${reason}）`),
+    ...report.restored.map(slug => `  席を作り直した: ${slug}`),
+    ...released.map(slug => `  完了後に解放した: ${slug}（復元: hct up --restore ${slug}）`),
+    ...report.resumed.map(({ id, state, reason }) => `  ${RESUMES[state]}: ${clean(id)}${reason ? `（${reason}）` : ''}`),
+    ...reportLines,
+    '',
+  ].join('\n');
+}
